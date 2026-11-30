@@ -18,6 +18,7 @@ import SearchManagement from './MyApplicationEditor/SearchManagement';
 import ImportAppConfig from './MyApplicationEditor/ImportAppConfig';
 import DatabaseDesignManagement from '../dbmgt/DatabaseDesignManagement';
 import WorkflowAutomation from './MyApplicationEditor/WorkflowAutomation';
+import AppBuilderTutorPanel from '../aiskill/AppBuilderTutorPanel';
 
 // Section IDs matching EmAppApplicationBuilderSection enum
 const ApplicationBuilderSection = {
@@ -107,6 +108,7 @@ const MyApplicationEditor: React.FC = () => {
   const [menuId, setMenuId] = useState<string | null>(null);
   const [applicationData, setApplicationData] = useState<any>(null);
   const [currentSection, setCurrentSection] = useState<number>(() => getInitialCurrentSection(param));
+  const [tutorOpen, setTutorOpen] = useState(false);
   const lastSectionParamRef = React.useRef<string | undefined>(param);
 
   // Extract menu ID from route parameter; reset section when editor opens a different app (tab reuse).
@@ -263,8 +265,30 @@ const MyApplicationEditor: React.FC = () => {
         </div>
 
         {/* Content Area */}
-        <div className={`w-1 flex-auto h-full overflow-hidden rounded-r-md`}>
-          {renderSectionContent()}
+        <div className={`relative w-1 flex-auto h-full overflow-hidden rounded-r-md`}>
+          <div className={`h-full ${tutorOpen ? 'pr-[min(460px,calc(100%-100px))]' : ''}`}>
+            {renderSectionContent()}
+          </div>
+          {!tutorOpen && (
+            <button
+              type="button"
+              className={`absolute right-3 top-3 z-20 rounded-full px-3 py-2 text-xs shadow-md ${theme.button_default}`}
+              onClick={() => setTutorOpen(true)}
+              title="Open App Builder Tutor"
+            >
+              <i className="fa-solid fa-graduation-cap mr-1" aria-hidden />
+              Tutor
+            </button>
+          )}
+          {tutorOpen && (
+            <AppBuilderTutorPanel
+              applicationId={menuId}
+              applicationName={applicationData?.Name}
+              section={getSectionName(currentSection)}
+              sectionId={currentSection}
+              onClose={() => setTutorOpen(false)}
+            />
+          )}
         </div>
       </div>
   

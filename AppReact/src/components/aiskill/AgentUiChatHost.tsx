@@ -17,6 +17,8 @@ interface Props {
   onRunComplete?: () => void;
   squareChrome?: boolean;
   onHidePanel?: () => void;
+  /** Stack the chat and activity panels for narrow embedded surfaces such as the global Tutor. */
+  stackedLayout?: boolean;
 }
 
 /** Always Generic Chat. Extra panels come from subscribed tool libraries (see agentUiModules). */
@@ -35,6 +37,7 @@ const AgentUiChatHost: React.FC<Props> = ({
   onRunComplete,
   squareChrome,
   onHidePanel,
+  stackedLayout,
 }) => (
   <SharedAgentChat
     skillKey={skillKey}
@@ -51,6 +54,7 @@ const AgentUiChatHost: React.FC<Props> = ({
     onRunComplete={onRunComplete}
     squareChrome={squareChrome}
     onHidePanel={onHidePanel}
+    stackedLayout={stackedLayout}
   />
 );
 

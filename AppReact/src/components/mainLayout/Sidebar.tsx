@@ -27,7 +27,7 @@ const Sidebar: React.FC = () => {
   const [selectedMenuId, setSelectedMenuId] = useState<string | null>(null);
 
   // Dynamic agent nav items fetched from the DB (IsActive=1 agents)
-  const [activeAgentItems, setActiveAgentItems] = useState<Array<{ Id: string; Name: string; RouteCode: string }>>([]);
+  const [activeAgentItems, setActiveAgentItems] = useState<Array<{ Id: string; Name: string; RouteCode: string; SkillKey: string }>>([]);
 
   useEffect(() => {
     genericAgentSvc.GetActiveAgents().then(agents => {
@@ -37,6 +37,7 @@ const Sidebar: React.FC = () => {
         Id: `ai-agent-dynamic-${a.SkillKey}`,
         Name: a.AgentName,
         RouteCode: `/agent-chat?skillKey=${encodeURIComponent(a.SkillKey)}`,
+        SkillKey: a.SkillKey,
       })));
     });
   }, [menuRefreshTick]);

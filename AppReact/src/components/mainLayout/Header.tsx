@@ -15,6 +15,7 @@ import ThemeManagementPanel from '../admin/ThemeManagementPanel';
 import { appMessageService } from '../../webapi/appmessagesvc';
 import { dashboardService } from '../../webapi/dashboardsvc';
 import { APP_AI_REFRESH_UNREAD_MESSAGES } from '../message/messageUnreadRefresh';
+import { APP_BUILDER_TUTOR_SKILL_KEY } from '../aiskill/AppBuilderTutorPanel';
 
 const Header: React.FC = () => {
     const dispatch = useDispatch();
@@ -260,6 +261,26 @@ const Header: React.FC = () => {
                 </div>
             </div>
             <div className="flex items-center space-x-4">
+                {/* Global AI Tutor quick launch */}
+                <button
+                    type="button"
+                    onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        addTabAndNavigate(
+                            `/agent-chat?skillKey=${encodeURIComponent(APP_BUILDER_TUTOR_SKILL_KEY)}`,
+                            'AppBuilder Tutor',
+                            {},
+                            true,
+                        );
+                    }}
+                    className={`flex items-center gap-1.5 px-2 py-1.5 rounded ${theme.button_default}`}
+                    title="Open AI Tutor"
+                    aria-label="Open AI Tutor"
+                >
+                    <i className="fa-solid fa-graduation-cap" aria-hidden="true"></i>
+                    <span className="hidden xl:inline text-sm">Tutor</span>
+                </button>
                 {/* App Builder Agent shortcut */}
                 <button
                     onClick={() => addTabAndNavigate('/app-builder-agent', 'App Builder Agent', {})}
@@ -404,4 +425,4 @@ const Header: React.FC = () => {
     );
 };
 
-export default Header; 
+export default Header;

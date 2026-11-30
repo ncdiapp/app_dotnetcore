@@ -331,6 +331,8 @@ interface Props {
     /** Form dock: square panel chrome. Full Agent Chat page stays rounded. */
     squareChrome?: boolean;
     onHidePanel?: () => void;
+    /** Stack chat and activity vertically for narrow embedded surfaces. */
+    stackedLayout?: boolean;
 }
 
 const snippet = (s?: string | null, max = 300) =>
@@ -661,6 +663,7 @@ const SharedAgentChat: React.FC<Props> = ({
     onRunComplete,
     squareChrome,
     onHidePanel,
+    stackedLayout,
 }) => {
     const { addTabAndNavigate } = useTabNavigation();
     const { theme, t } = useTheme();
@@ -2221,7 +2224,8 @@ const SharedAgentChat: React.FC<Props> = ({
     const dockIconBtn = dockCompact ? 'w-6 h-6 rounded-[4px] text-xs' : 'w-8 h-8 rounded-[4px] text-sm';
     const showChatColumn = !dockCompact || dockSection === 'chat';
     const showDockSectionPanel = dockCompact && dockSection !== 'chat';
-    const showSideRail = (!formDock && sidebarOpen) || (formDock && dockFullscreen);
+    const showSideRail = !stackedLayout && ((!formDock && sidebarOpen) || (formDock && dockFullscreen));
+    const showToolPanel = stackedLayout || showSideRail || showDockSectionPanel;
     const lastTurnSteps = allActivities[allActivities.length - 1]?.steps ?? [];
     const filesPulse = isRunning && lastTurnSteps.some(s =>
         /file|write|export|document/i.test(s.toolName)
@@ -2300,11 +2304,11 @@ const SharedAgentChat: React.FC<Props> = ({
     return (
         <div
             ref={chatRootRef}
-            className={`w-full h-full flex flex-row overflow-hidden${formDock && dockFullscreen ? ` fixed inset-0 z-[11000] p-2 ${theme.default}` : ''}`}
+            className={`w-full h-full ${stackedLayout ? 'flex flex-col' : 'flex flex-row'} overflow-hidden${formDock && dockFullscreen ? ` fixed inset-0 z-[11000] p-2 ${theme.default}` : ''}`}
         >
             {/* ── Left: chat ── */}
             {showChatColumn && (
-            <div className={`w-1 flex-auto min-w-0 ${formDock ? '' : `border ${regionBorder}`} ${windowCard}`}>
+            <div className={`${stackedLayout ? 'w-full flex-1 min-h-0' : 'w-1 flex-auto'} min-w-0 ${formDock ? '' : `border ${regionBorder}`} ${windowCard}`}>
                 <div className={formDock ? formDockHeaderCls : `flex items-center gap-1 px-2 py-1.5 border-b shrink-0 ${regionBorder}`}>
                     {formDock ? (
                         <>
@@ -2936,18 +2940,18 @@ const SharedAgentChat: React.FC<Props> = ({
                     onPointerDown={startToolsResize}
                 />
             )}
-            {(showSideRail || showDockSectionPanel) && (
+            {showToolPanel && (
                 <div
                     data-agent-side-panel
                     style={resultFullscreen || showDockSectionPanel ? undefined : {
-                        width: openRender ? (renderWidth ?? Math.max(280, Math.round(((chatRootRef.current?.clientWidth ?? 900) - 8) / 2))) : toolsWidth,
+                        width: stackedLayout ? undefined : (openRender ? (renderWidth ?? Math.max(280, Math.round(((chatRootRef.current?.clientWidth ?? 900) - 8) / 2))) : toolsWidth),
                         maxWidth: '100%',
                         minWidth: 0,
                     }}
                     className={
                         resultFullscreen
                             ? `fixed inset-0 z-[12000] border flex flex-col min-w-0 min-h-0 overflow-hidden shadow-xl ${regionBorder} ${theme.mainContentSection}`
-                            : `${showDockSectionPanel ? 'w-1 flex-auto' : 'shrink-0'} flex flex-col min-w-0 min-h-0 overflow-hidden ${formDock && !dockFullscreen ? '' : `border ${regionBorder}`} ${windowCard}`
+                            : `${stackedLayout ? 'w-full h-44 shrink-0' : (showDockSectionPanel ? 'w-1 flex-auto' : 'shrink-0')} flex flex-col min-w-0 min-h-0 overflow-hidden ${formDock && !dockFullscreen ? '' : `border ${regionBorder}`} ${windowCard}`
                     }
                     role={resultFullscreen ? 'dialog' : undefined}
                     aria-modal={resultFullscreen ? true : undefined}

@@ -6,7 +6,8 @@ Status: DRAFT v0.1, **not yet verified in a running app.** Written from the UI s
 By the end you have a **Leave Request** data model in your own app, with the fields needed to ask for time off. You will not write code.
 
 ## What you need first
-- Lesson 1 done: you have an empty application called "My Leave Tracker".
+- Lesson 0 done: you understand the no-vibe-coding approach and selected a learning mode.
+- Lesson 1 done: you have a confirmed process plan and an empty application called "My Leave Tracker".
 - The AI model is configured for your tenant (otherwise the assistant is not available). **(verify)**
 
 ## Ideas in 60 seconds
