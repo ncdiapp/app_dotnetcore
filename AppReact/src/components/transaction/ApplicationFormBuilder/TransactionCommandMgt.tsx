@@ -1,5 +1,5 @@
 /**
- * Operation Task (Transaction Command) — Application Form Builder section.
+ * Data Model Operation (Transaction Command) — Application Form Builder section.
  * Ported from AngularJS ApplicationFormBuilder → TransactionCommandActionSetting (master-detail / list-edit data models).
  * API: GetOneHierarchyTransaction, SaveOneTransactionCommandActionList, CreateOneTransactionCommand.
  * Workflow automation (BusinessScopeId === EmAppTransactionScopeUsage.WorkflowAutomation) uses the dedicated Workflow Automation Editor (tree + composition).
@@ -19,6 +19,8 @@ import { appTransactionService } from '../../../webapi/apptransactionsvc';
 import { useAlertConfirm } from '../../common/AlertConfirmProvider';
 import { useEnumValues } from '../../../hooks/useEnumDictionary';
 import { CommandEditor } from './CommandEditor';
+import { CommandHelpModal, type CommandHelpSectionId } from './CommandHelpModal';
+import { buildCommandHelpAskPrompt } from './commandHelpPrompts';
 import {
   clearCommandEditCache,
   removeCommandFromCache,
@@ -29,16 +31,15 @@ import {
   getApplicationFormBuilderCommandActionTypeOptions,
   getTransactionCommandActionTypeDisplay,
 } from '../transactionCommandActionTypes';
+import { filterCommandActionTypeOptionsForPicker } from '../transactionCommandTypeTaxonomy';
 import { buildCommandFieldLookups } from './commandFieldLookup';
+import type { TransactionEditorConfigBridge } from './TransactionGraphicEditor';
 import { tw } from '../../../helper/themeHelper';
 import appHelper from '../../../helper/appHelper';
 
 const EmAppTransactionScopeUsageWorkflowAutomation = 2;
 const EmAppTransactionCommandTypePrintFromMessageTemplate = 74;
 const EmAppTransactionCommandTypeOpenLinkedSearch = 53;
-const EmAppTransactionCommandTypeOpenFormCreationWindow = 51;
-const EmAppTransactionCommandTypeOpenFormEditWindow = 55;
-
 function normalizeCommandList(list: any[]): any[] {
   const arr = Array.isArray(list) ? [...list] : [];
   arr.forEach((c: any) => {
@@ -61,6 +62,8 @@ export interface TransactionCommandActionEditorProps {
   /** Select this command after hierarchy load (e.g. external child command editor). */
   initialSelectedCommandId?: number | null;
   onRefresh?: () => void;
+  /** Same bridge as Data Model Design — Configurator request_form_reload / dirty gate. */
+  onConfigBridgeChange?: (bridge: TransactionEditorConfigBridge | null) => void;
 }
 
 const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorProps> = ({
@@ -70,12 +73,13 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
   transactionType = null,
   initialSelectedCommandId = null,
   onRefresh,
+  onConfigBridgeChange,
 }) => {
   const { theme } = useTheme();
   const dispatch = useDispatch();
   const { showError, showValidationMessages } = useErrorMessage();
   const { addTabAndNavigate } = useTabNavigation();
-  const { showConfirm } = useAlertConfirm();
+  const { showConfirm, showAlert } = useAlertConfirm();
   const emAppControlTypeEnum = useEnumValues('EmAppControlType');
   const CONTROL_TYPE_CHECKBOX = Number(emAppControlTypeEnum?.CheckBox ?? 13);
   const CONTROL_TYPE_DDL = Number(emAppControlTypeEnum?.DDL ?? 1);
@@ -85,6 +89,8 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [isModified, setIsModified] = useState(false);
   const [editTick, setEditTick] = useState(0);
+  /** Only bumped on loadTransaction (Refresh / Form Reload) — remount Call API mapping from DB. */
+  const [dbReloadToken, setDbReloadToken] = useState(0);
   const [dataReady, setDataReady] = useState(false);
   const [rootLevelTransFieldLookUpList, setRootLevelTransFieldLookUpList] = useState<any[]>([]);
   const [rootLevelConditionTransFieldLookUpList, setRootLevelConditionTransFieldLookUpList] = useState<any[]>([]);
@@ -92,6 +98,16 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
   const [transactionFieldLookUpList, setTransactionFieldLookUpList] = useState<any[]>([]);
   const [rootLevelAllFieldLookUpList, setRootLevelAllFieldLookUpList] = useState<any[]>([]);
   const [taskTab, setTaskTab] = useState<'public' | 'private'>('public');
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [helpSection, setHelpSection] = useState<CommandHelpSectionId>('');
+  /** Left operation-list width (px); drag the divider between list and editor. */
+  const LIST_WIDTH_DEFAULT = 360;
+  const LIST_WIDTH_MIN = 220;
+  const LIST_WIDTH_MAX = 640;
+  const [listWidthPx, setListWidthPx] = useState(LIST_WIDTH_DEFAULT);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const listResizeDragRef = useRef(false);
+  const [helpAskPrompt, setHelpAskPrompt] = useState(() => buildCommandHelpAskPrompt(null));
 
   /** Per-command unsaved edits while switching list selection; cleared on Refresh / Save+reload. */
   const commandEditCacheRef = useRef<Map<number, any>>(new Map());
@@ -104,10 +120,10 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
 
   const operationTypeOptions = useMemo(
     () =>
-      getApplicationFormBuilderCommandActionTypeOptions(transactionType ?? hierarchy?.TransactionOrganizedType ?? null).filter(
-        (x) =>
-          Number(x?.Id) !== EmAppTransactionCommandTypeOpenFormCreationWindow &&
-          Number(x?.Id) !== EmAppTransactionCommandTypeOpenFormEditWindow
+      filterCommandActionTypeOptionsForPicker(
+        getApplicationFormBuilderCommandActionTypeOptions(
+          transactionType ?? hierarchy?.TransactionOrganizedType ?? null
+        )
       ),
     [transactionType, hierarchy?.TransactionOrganizedType]
   );
@@ -173,9 +189,10 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
         setSelectedId(null);
       }
       setEditTick((t) => t + 1);
+      setDbReloadToken((t) => t + 1);
       setDataReady(true);
     } catch (e: any) {
-      showError(e?.message || 'Failed to load operation tasks');
+      showError(e?.message || 'Failed to load operations');
       setDataReady(true);
     } finally {
       dispatch(setIsNotBusy());
@@ -264,8 +281,8 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
   const currentEditAction =
     selectedId == null ? null : itemsForEdit.find((c: any) => Number(c.Id) === Number(selectedId)) ?? null;
 
-  const handleSave = useCallback(async () => {
-    if (!hierarchy?.Id) return;
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    if (!hierarchy?.Id) return false;
     const keepId = selectedId;
     const list = [...((commandCV.sourceCollection as any[]) || [])];
 
@@ -292,18 +309,64 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
         setIsModified(false);
         await loadTransaction(keepId);
         if (onRefresh) onRefresh();
+        return true;
       }
+      return false;
     } catch (e: any) {
-      showError(e?.message || 'Failed to save operation tasks');
+      showError(e?.message || 'Failed to save operations');
+      return false;
     } finally {
       dispatch(setIsNotBusy());
     }
   }, [hierarchy, selectedId, commandCV, dispatch, loadTransaction, onRefresh, showError, showValidationMessages]);
 
+  // Publish Save / Reload for Configurator (same contract as Data Model Design Refresh).
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
+  const loadTransactionRef = useRef(loadTransaction);
+  loadTransactionRef.current = loadTransaction;
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  useEffect(() => {
+    if (!onConfigBridgeChange) return;
+    onConfigBridgeChange({
+      isDirty: isModified,
+      save: async () => handleSaveRef.current(),
+      reloadFromDb: async () => {
+        await loadTransactionRef.current(selectedIdRef.current);
+      },
+    });
+    return () => {
+      onConfigBridgeChange(null);
+    };
+  }, [isModified, onConfigBridgeChange]);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!listResizeDragRef.current || !splitContainerRef.current) return;
+      const rect = splitContainerRef.current.getBoundingClientRect();
+      const next = e.clientX - rect.left;
+      const maxLeft = Math.max(LIST_WIDTH_MIN, rect.width - 320);
+      setListWidthPx(Math.min(Math.max(next, LIST_WIDTH_MIN), Math.min(LIST_WIDTH_MAX, maxLeft)));
+    };
+    const onUp = () => {
+      if (!listResizeDragRef.current) return;
+      listResizeDragRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    return () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
   const handleAddCommand = useCallback(async () => {
     if (!dataReady) return;
     if (!hierarchy?.Id) {
-      showError('Save the data model first before adding operation tasks.');
+      showError('Save the data model first before adding operations.');
       return;
     }
     if (isModified) {
@@ -321,7 +384,7 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
       CommandTransactionId: hierarchy.Id,
       ActionGuid: appHelper.guid(),
       ActionFlowOrder: maxOrder + 1,
-      Name: 'NewOperationTask' + (maxOrder + 1),
+      Name: 'NewOperation' + (maxOrder + 1),
       NextTransactionId: null,
       ActionType: 42,
       NotificationDestinationUserIdtransactionFiledId: null,
@@ -355,7 +418,7 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
       await loadTransaction(Number(created.Id));
       if (onRefresh) onRefresh();
     } catch (e: any) {
-      showError(e?.message || 'Failed to create operation task');
+      showError(e?.message || 'Failed to create operation');
     } finally {
       dispatch(setIsNotBusy());
     }
@@ -378,11 +441,11 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
     if (selectedId == null) return;
     const item = currentEditAction;
     if (item?.ActionAttribute?.IsWorkflowRootCommand) {
-      showError('Cannot delete the workflow root command here. Use Workflow Automation Editor.');
+      showError('Cannot delete the workflow root operation here. Use Workflow Automation Editor.');
       return;
     }
-    const confirmed = await showConfirm('Delete this operation task?', {
-      title: 'Delete operation task',
+    const confirmed = await showConfirm('Delete this operation?', {
+      title: 'Delete operation',
       confirmLabel: 'Delete',
       cancelLabel: 'Cancel',
       confirmButtonStyle: 'bg-red-500 hover:bg-red-600 text-white',
@@ -438,7 +501,7 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
 
   if (transactionId == null) {
     return (
-      <div className={`p-4 text-sm ${theme.label}`}>Save the data model first, then configure operation tasks.</div>
+      <div className={`p-4 text-sm ${theme.label}`}>Save the data model first, then configure operations.</div>
     );
   }
 
@@ -467,7 +530,22 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
   return (
     <div className="h-full w-full flex flex-col overflow-hidden gap-1">
       <div className={`flex items-center justify-between px-3 py-2 shrink-0 ${theme.mainContentSection}`}>
-        <div className={`text-md font-semibold ${theme.title}`}>Operation Task</div>
+        <div className="flex items-center gap-2">
+          <div className={`text-md font-semibold ${theme.title}`}>Data Model Operation</div>
+          <button
+            type="button"
+            onClick={() => {
+              setHelpAskPrompt(buildCommandHelpAskPrompt(currentEditAction?.ActionType));
+              setHelpSection('');
+              setHelpOpen(true);
+            }}
+            className={`w-7 h-7 inline-flex items-center justify-center rounded-full text-sm ${theme.button_default}`}
+            title="Data Model Operation help"
+            aria-label="Data Model Operation help"
+          >
+            <i className="fa-solid fa-circle-question" aria-hidden />
+          </button>
+        </div>
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
@@ -498,30 +576,42 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
       </div>
 
       <div
-        className={`w-full h-1 flex-auto flex gap-2 min-h-0 items-stretch px-3 py-3 overflow-hidden ${theme.mainContentSection}`}
+        ref={splitContainerRef}
+        className={`w-full h-1 flex-auto flex gap-0 min-h-0 items-stretch px-3 py-3 overflow-hidden ${theme.mainContentSection}`}
       >
         <div
-          className={`w-[480px] min-w-[280px] h-full min-h-0 flex flex-col border rounded overflow-hidden shrink-0 ${theme.param.border_mainContentSection ? tw.border(theme.param.border_mainContentSection) : ''}`}
+          className={`h-full min-h-0 flex flex-col border border-r-0 rounded-l overflow-hidden shrink-0 ${theme.param.border_mainContentSection ? tw.border(theme.param.border_mainContentSection) : ''}`}
+          style={{ width: listWidthPx, minWidth: LIST_WIDTH_MIN }}
         >
           <div
             className={`shrink-0 border-b ${theme.param.border_mainContentSection ? tw.border(theme.param.border_mainContentSection) : ''}`}
           >
-            <div className={`text-xs font-semibold px-2 py-1.5 ${theme.title}`}>Commands</div>
+            <div className={`text-xs font-semibold px-2 py-1.5 ${theme.title}`}>Data Model Operation</div>
             <div className="px-2 pb-2 flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setTaskTab('public')}
-                  className={`px-2.5 py-1 text-xs rounded-[4px] border ${taskTab === 'public' ? theme.button_default : theme.inputBox}`}
+                  className={`px-2.5 py-1 text-xs rounded-[4px] border ${
+                    taskTab === 'public'
+                      ? `${theme.tab_active} font-semibold`
+                      : `${theme.label} opacity-70 hover:opacity-100`
+                  }`}
+                  aria-pressed={taskTab === 'public'}
                 >
-                  Public Task
+                  Public Operation
                 </button>
                 <button
                   type="button"
                   onClick={() => setTaskTab('private')}
-                  className={`px-2.5 py-1 text-xs rounded-[4px] border ${taskTab === 'private' ? theme.button_default : theme.inputBox}`}
+                  className={`px-2.5 py-1 text-xs rounded-[4px] border ${
+                    taskTab === 'private'
+                      ? `${theme.tab_active} font-semibold`
+                      : `${theme.label} opacity-70 hover:opacity-100`
+                  }`}
+                  aria-pressed={taskTab === 'private'}
                 >
-                  Private Task
+                  Private Operation
                 </button>
               </div>
               <div className="flex items-center gap-2">
@@ -531,7 +621,7 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
                   className={`px-2.5 py-1 text-xs rounded-[4px] ${theme.button_default}`}
                 >
                   <i className="fa-solid fa-plus mr-1" aria-hidden />
-                  Add Task
+                  Add Operation
                 </button>
                 <button
                   type="button"
@@ -552,7 +642,7 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
               const isPublic = taskTab === 'public';
               const filtered = all.filter((c: any) => !!c?.ActionAttribute?.LinkToUI === isPublic);
               if (!filtered.length) {
-                return <div className={`p-3 text-xs ${theme.label}`}>No tasks.</div>;
+                return <div className={`p-3 text-xs ${theme.label}`}>No operations.</div>;
               }
               const itemBorderCls = theme.param.border_mainContentSection ? tw.border(theme.param.border_mainContentSection) : '';
               const hoverBgCls = theme.param.bg_default_hover ? tw.hover.bg(theme.param.bg_default_hover) : '';
@@ -608,6 +698,20 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
           </div>
         </div>
 
+        <div
+          className={`w-1.5 shrink-0 cursor-col-resize self-stretch min-h-0 border-x ${theme.inputBox} hover:opacity-90`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize operation list"
+          title="Drag to resize"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            listResizeDragRef.current = true;
+            document.body.style.cursor = 'col-resize';
+            document.body.style.userSelect = 'none';
+          }}
+        />
+
         <CommandEditor
           key={selectedId != null ? `cmd-${selectedId}` : 'cmd-none'}
           transactionId={transactionId}
@@ -625,8 +729,37 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
           onFlowOrderChanged={() => applyCommandListToGrid(commandCV.sourceCollection as any[])}
           onSelectChildCommand={(commandId) => selectCommandById(commandId)}
           onCommandAdded={handleCommandAdded}
+          listReloadToken={editTick}
+          mappingReloadToken={dbReloadToken}
+          panelClassName="border-l-0 rounded-l-none rounded-r"
+          onOpenTypeHelp={() => {
+            setHelpAskPrompt(buildCommandHelpAskPrompt(currentEditAction?.ActionType));
+            setHelpSection(
+              getTransactionCommandActionTypeDisplay(currentEditAction?.ActionType) ||
+                'Configure by Operation Type'
+            );
+            setHelpOpen(true);
+          }}
         />
       </div>
+
+      <CommandHelpModal
+        open={helpOpen}
+        initialSection={helpSection}
+        onClose={() => setHelpOpen(false)}
+        askPrompt={helpAskPrompt}
+        onAskConfigurator={async (prompt) => {
+          try {
+            await navigator.clipboard.writeText(prompt);
+            await showAlert(
+              'Prefab prompt copied to the clipboard.\n\nPaste it into the Configurator chat (Form design → Configurator panel).',
+              { title: 'Ask Configurator' }
+            );
+          } catch {
+            await showAlert(prompt, { title: 'Ask Configurator — copy this prompt' });
+          }
+        }}
+      />
     </div>
   );
 };

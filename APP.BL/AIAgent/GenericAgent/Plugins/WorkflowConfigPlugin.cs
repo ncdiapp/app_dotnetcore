@@ -1,0 +1,305 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using App.BL.AIAgent.GenericAgent.ApiProvider;
+using App.BL.AIAgent.GenericAgent.WorkflowConfig;
+using APP.Components.Dto;
+using APP.Components.EntityDto;
+using APP.Framework.Plugin;
+using Newtonsoft.Json.Linq;
+
+namespace App.BL.AIAgent.GenericAgent.Plugins
+{
+    /// <summary>
+    /// BuiltIn read / validate tools for Workflow Automation (App Workflow Agent, Phase 1 slice).
+    /// LibraryKey: platform-workflow-config. All tools here are side-effect free.
+    /// Writes live in <see cref="WorkflowConfigPlanPlugin"/> (plan store + one platform confirmation, design §14.2);
+    /// see <see cref="WorkflowContractCatalog.ToolInventory"/>.
+    /// </summary>
+    public class WorkflowConfigPlugin
+    {
+        private const int MaxSqlPreviewChars = 400;
+
+        [AgentTool("wf_get_contract",
+            "Versioned, SECTIONED contract of the Workflow Automation module (results are size-capped, so read it in parts). " +
+            "section: overview (default; lists the 27 supported Operation types, unsupported ones, implemented tools) | traps (known contract traps) | " +
+            "tools (implemented vs planned tool inventory) | edges (edge/condition/identifier semantics) | types (needs category: composition|data|messaging|api|importFile) | " +
+            "type (needs actionType; config fields and behaviour of one Operation). Call overview, traps and tools first; trust them over memory.")]
+        public string GetContract(
+            AgentToolContext context = null,
+            [AgentParam("overview | traps | tools | edges | types | type (default overview).")] string section = null,
+            [AgentParam("Required for section=type, e.g. 42.")] int? actionType = null,
+            [AgentParam("Required for section=types: composition | data | messaging | api | importFile.")] string category = null)
+        {
+            _ = context;
+            try { return ApiIntegrationConfigBL.Ok(WorkflowContractCatalog.BuildContract(section, actionType, category)); }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("wf_list",
+            "List Workflow Automation definitions (id, name, application). Filter by applicationId and/or name substring.")]
+        public string List(
+            AgentToolContext context = null,
+            [AgentParam("Application id; omit = all accessible applications.")] int? applicationId = null,
+            [AgentParam("Substring match on workflow name.")] string query = null,
+            [AgentParam("Max rows (default 50, max 200).")] int take = 50)
+        {
+            _ = context;
+            try
+            {
+                take = Math.Clamp(take <= 0 ? 50 : take, 1, 200);
+                var all = App.BL.AppTransactionBL.RetrieveSaasApplicationWorkflowAutomationList(applicationId)
+                    ?? new List<AppTransactionDto>();
+                var q = (query ?? "").Trim();
+                var rows = all
+                    .Where(t => t != null)
+                    .Where(t => q.Length == 0 || (t.TransactionName ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)
+                    .OrderBy(t => t.TransactionName, StringComparer.OrdinalIgnoreCase)
+                    .Take(take)
+                    .Select(t => new
+                    {
+                        workflowTransactionId = Convert.ToInt32(t.Id),
+                        name = t.TransactionName,
+                        saasApplicationId = t.SaasApplicationId
+                    })
+                    .ToList();
+                return ApiIntegrationConfigBL.Ok(new { count = rows.Count, take, applicationId, workflows = rows });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("wf_get_definition",
+            "Read one saved Workflow, size-capped. Returns the real executable task TREE built on the server (root -> children in Sort order, " +
+            "with skip / continueOnError / predictValue / emptyDisplay flags, external Transaction owner), the orphan command ids (defined but never " +
+            "run - NEVER describe them as children), compact command definitions and compact parameter list. Describe structure ONLY from tree + orphanCommandIds. " +
+            "Read-only.")]
+        public string GetDefinition(
+            AgentToolContext context = null,
+            [AgentParam("Workflow TransactionId (configuration id, not a run record id).")] int? workflowTransactionId = null,
+            [AgentParam("Include the parameter (root unit field) list. Default false: only the count.")] bool includeParameters = false,
+            [AgentParam("Max command definitions returned (default 60, max 200).")] int maxCommands = 60)
+        {
+            try
+            {
+                if (!TryResolveWorkflow(context, workflowTransactionId, out var tid, out var dto, out var err))
+                    return ApiIntegrationConfigBL.Fail(err);
+
+                maxCommands = Math.Clamp(maxCommands <= 0 ? 60 : maxCommands, 1, 200);
+                var commands = (dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
+                var root = commands.FirstOrDefault(c => c.ActionAttribute != null && c.ActionAttribute.IsWorkflowRootCommand);
+                var tree = WorkflowTreeBuilder.Build(commands, ResolveExternalCommands);
+
+                IEnumerable<AppTransactionFieldExDto> rootFields =
+                    (IEnumerable<AppTransactionFieldExDto>)dto.AppTransactionUnitList?.FirstOrDefault()?.AppTransactionFieldList
+                    ?? Array.Empty<AppTransactionFieldExDto>();
+                var allParams = rootFields.Where(f => f != null).ToList();
+                // Compact "fieldId:dbFieldName" strings, only on request (the default 18-field list costs ~4K chars of the tool-result cap).
+                var parameters = (includeParameters ? allParams : new List<AppTransactionFieldExDto>()).Select(f =>
+                    $"{Convert.ToInt32(f.Id)}:{f.DataBaseFieldName} \"{f.DisplayName}\"" +
+                    (f.IsTempVariable == true ? " [temp]" : "") +
+                    (f.IsLogicalDisplay == true ? " [batchLogDesc]" : "") +
+                    (string.IsNullOrEmpty(f.DefaultValue) ? "" : " default=" + (f.DefaultValue.Length <= 40 ? f.DefaultValue : f.DefaultValue.Substring(0, 40) + "…"))).ToList();
+
+                var definitions = commands.Take(maxCommands).Select(c =>
+                {
+                    var attr = c.ActionAttribute;
+                    var sql = c.NotificationMessage;
+                    return new
+                    {
+                        commandId = Convert.ToInt32(c.Id),
+                        name = c.Name,
+                        actionType = c.ActionType,
+                        type = WorkflowContractCatalog.NameOf(c.ActionType),
+                        support = c.ActionType.HasValue ? WorkflowContractCatalog.SupportStatusOf(c.ActionType.Value) : "unknown",
+                        isRoot = attr?.IsWorkflowRootCommand == true ? true : (bool?)null,
+                        dataTransferSettingId = c.DataTransferSettingId,
+                        isBatch = attr?.IsBatchCommand == true ? true : (bool?)null,
+                        batchSourceFromType = attr?.IsBatchCommand == true ? attr.BatchCommandSourceFromType : null,
+                        switchConditionFieldId = attr?.ChildCommandsSwitchConditionFieldId,
+                        sqlChars = c.ActionType == WorkflowContractCatalog.ExecuteSqlActionType ? (sql?.Length ?? 0) : (int?)null,
+                        sqlPreview = c.ActionType == WorkflowContractCatalog.ExecuteSqlActionType && !string.IsNullOrEmpty(sql)
+                            ? (sql.Length <= MaxSqlPreviewChars ? sql : sql.Substring(0, MaxSqlPreviewChars) + "…")
+                            : null,
+                        legacySqlStatementPresent = !string.IsNullOrWhiteSpace(attr?.SqlStatement) ? true : (bool?)null
+                    };
+                }).ToList();
+
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    workflowTransactionId = tid,
+                    name = dto.TransactionName,
+                    saasApplicationId = dto.SaasApplicationId,
+                    rootCommandId = root != null ? (int?)Convert.ToInt32(root.Id) : null,
+                    contractRevision = WorkflowContractCatalog.ContractRevision,
+                    revision = WorkflowRevision.Compute(commands),
+                    tree = tree.Tree,
+                    treeNodeCount = tree.NodeCount,
+                    treeTruncated = tree.Truncated,
+                    orphanCommandIds = tree.OrphanCommandIds,
+                    parameterCount = allParams.Count,
+                    parameters = includeParameters ? parameters : null,
+                    commandCount = commands.Count,
+                    commandsShown = definitions.Count,
+                    commands = definitions
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("wf_validate",
+            "Validate one saved Workflow against the real executor contract: root, dangling / cyclic / empty-display edges, unsupported " +
+            "ActionTypes, Execute SQL stored in the wrong column, missing Data Transfer binding for Call API / Data Transfer, missing import " +
+            "settings, incomplete Batch sources, external Transaction references. Read-only; run it after any change and report errors honestly.")]
+        public string Validate(
+            AgentToolContext context = null,
+            [AgentParam("Workflow TransactionId (configuration id).")] int? workflowTransactionId = null)
+        {
+            try
+            {
+                if (!TryResolveWorkflow(context, workflowTransactionId, out var tid, out var dto, out var err))
+                    return ApiIntegrationConfigBL.Fail(err);
+
+                var commands = (dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
+                var issues = WorkflowValidator.Validate(commands, ResolveExternalCommands);
+
+                var errors = issues.Count(i => i.Severity == "error");
+                var warnings = issues.Count(i => i.Severity == "warning");
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    workflowTransactionId = tid,
+                    contractRevision = WorkflowContractCatalog.ContractRevision,
+                    valid = errors == 0,
+                    errorCount = errors,
+                    warningCount = warnings,
+                    infoCount = issues.Count - errors - warnings,
+                    issues = issues.Select(i => new
+                    {
+                        severity = i.Severity,
+                        code = i.Code,
+                        message = i.Message,
+                        ownerTransactionId = i.OwnerTransactionId,
+                        commandId = i.CommandId,
+                        parentCommandId = i.ParentCommandId
+                    }).ToList()
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("wf_where_used",
+            "Find which OTHER Workflows run a command of this Workflow through an external Transaction edge (so deleting or changing that command would break them). " +
+            "Optionally restrict to one commandId. Covers external-edge references only (not Windows Scheduler tasks or menus). Read-only; run it before removing a command.")]
+        public string WhereUsed(
+            AgentToolContext context = null,
+            [AgentParam("Workflow TransactionId (configuration id).")] int? workflowTransactionId = null,
+            [AgentParam("Only references to this command id; omit = any command of the Workflow.")] int? commandId = null)
+        {
+            try
+            {
+                if (!TryResolveWorkflow(context, workflowTransactionId, out var tid, out var dto, out var err))
+                    return ApiIntegrationConfigBL.Fail(err);
+
+                var ids = commandId.HasValue ? new[] { commandId.Value } : null;
+                var refs = WorkflowUsageFinder.Find(context?.DataSourceId ?? 0, tid, ids, out var scanErr);
+                if (refs == null) return ApiIntegrationConfigBL.Fail(scanErr);
+
+                const int cap = 40;
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    workflowTransactionId = tid,
+                    commandId,
+                    referenceCount = refs.Count,
+                    usedByWorkflowIds = refs.Select(r => r.OwnerTransactionId).Distinct().ToList(),
+                    truncated = refs.Count > cap,
+                    references = refs.Take(cap).Select(r => new
+                    {
+                        ownerWorkflowId = r.OwnerTransactionId,
+                        ownerWorkflowName = r.OwnerName,
+                        ownerCommandId = r.OwnerCommandId,
+                        ownerCommandName = r.OwnerCommandName,
+                        targetCommandId = r.TargetCommandId,
+                        edgeDisplay = r.CommandDisplay
+                    }).ToList(),
+                    note = refs.Count == 0
+                        ? "No other Workflow references this through an external Transaction edge. Scheduler tasks and menus are not checked."
+                        : "Other Workflows run these commands; removing them breaks those Workflows. Prefer detach, or change the callers first."
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        // ── helpers ────────────────────────────────────────────────────────────
+
+        internal static IReadOnlyList<AppProjectWorkFlowActionExDto> ResolveExternalCommands(int transactionId)
+        {
+            try
+            {
+                var ext = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(transactionId, null);
+                return ext?.CommandActionList;
+            }
+            catch { return null; }
+        }
+
+        internal static bool TryResolveWorkflow(
+            AgentToolContext context, int? requested,
+            out int tid, out AppTransactionExDto dto, out string error)
+        {
+            tid = 0; dto = null; error = null;
+
+            var host = ReadHostWorkflowId(context);
+            if (host.HasValue && requested.HasValue && requested.Value > 0 && requested.Value != host.Value)
+            {
+                error = $"workflowTransactionId {requested.Value} does not match the Workflow bound to this chat ({host.Value}). " +
+                        "Open a new chat for the other workflow instead of crossing scopes.";
+                return false;
+            }
+
+            var id = (requested.HasValue && requested.Value > 0) ? requested.Value : host ?? 0;
+            if (id <= 0)
+            {
+                error = "workflowTransactionId is required (call wf_list to find it).";
+                return false;
+            }
+
+            dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(id, null);
+            if (dto == null)
+            {
+                error = $"Workflow {id} not found or not accessible.";
+                return false;
+            }
+            if (!(dto.BusinessScopeId.HasValue && dto.BusinessScopeId.Value == (int)EmAppTransactionScopeUsage.WorkflowAutomation))
+            {
+                error = $"Transaction {id} is not a Workflow Automation definition.";
+                return false;
+            }
+            tid = id;
+            return true;
+        }
+
+        /// <summary>True when a Data Transfer setting with that id exists (platform BL); false when it does not or cannot be read.</summary>
+        internal static bool DataTransferSettingExists(int id)
+        {
+            try
+            {
+                var d = App.BL.AppTransactionDataTransferSettingBL.RetrieveOneAppTransactionDataTransferSettingExDto(id);
+                return d != null && d.Id != null && Convert.ToInt32(d.Id) == id;
+            }
+            catch { return false; }
+        }
+
+        internal static int? ReadHostWorkflowId(AgentToolContext context)
+        {
+            var hostJson = FormHostContextStore.Get(context?.ChatSessionKey);
+            if (string.IsNullOrWhiteSpace(hostJson)) return null;
+            try
+            {
+                var root = JObject.Parse(hostJson);
+                var t = root["workflowTransactionId"] ?? root["WorkflowTransactionId"];
+                if (t == null || t.Type == JTokenType.Null) return null;
+                return int.TryParse(t.ToString(), out var v) && v > 0 ? v : null;
+            }
+            catch { return null; }
+        }
+    }
+}
+

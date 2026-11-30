@@ -87,4 +87,16 @@
     </Content>
   </ItemGroup>
 
+  <!-- Packaged AgentStarter seeds — synced into FileRepository/Company_{id}/AgentStarter/{skillKey}/ on Ensure.
+       Web SDK treats *.json as Content but *.md/*.ps1 as None, so Content Update alone never copied the KB.
+       Remove from both globs, then Include all as Content with CopyToOutput. -->
+  <ItemGroup>
+    <Content Remove="AgentStarterSeeds\**\*" />
+    <None Remove="AgentStarterSeeds\**\*" />
+    <Content Include="AgentStarterSeeds\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
 </Project>

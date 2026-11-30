@@ -31,6 +31,8 @@ import ClusterAnalysisViewLayoutEditor, {
 } from './ClusterAnalysisViewLayoutEditor';
 import { resolveAppViewTypeDisplay } from './emAppViewTypeEditorOptions';
 import DataSetEditor from '../dbmgt/DataSetEditor';
+import ConfiguratorAgentDock from '../aiskill/ConfiguratorAgentDock';
+import { isAdminUserFromContext, isEnableConfigurationModeForUser } from '../../helper/adminPermissionHelper';
 
 interface SearchEditorParam {
   id?: string | number | null;
@@ -136,6 +138,10 @@ const SearchEditor: React.FC<SearchEditorProps> = ({ ignoreRouteParam = false, s
   const tabs = useSelector((state: RootState) => state.tabnav.tabs);
   const activeTabKey = useSelector((state: RootState) => state.tabnav.activeTabKey);
   const previousActiveTabKey = useSelector((state: RootState) => state.tabnav.previousActiveTabKey);
+  const userContext = useSelector((state: RootState) => state.userSession.userContext);
+  const showConfigurator =
+    isEnableConfigurationModeForUser(userContext) && isAdminUserFromContext(userContext);
+  const [showAgentDock, setShowAgentDock] = useState(true);
   const { showError, showWarning, showInfo } = useErrorMessage();
   const { addTabAndNavigate } = useTabNavigation();
   const [paramObj, setParamObj] = useState<SearchEditorParam>({});
@@ -193,6 +199,7 @@ const SearchEditor: React.FC<SearchEditorProps> = ({ ignoreRouteParam = false, s
   const [filterColumnPickerOpen, setFilterColumnPickerOpen] = useState(false);
   const filterColumnPickerGridRef = useRef<any>(null);
   const activeViewSaveActionRef = useRef<(() => Promise<boolean>) | null>(null);
+  const [activeViewIsModified, setActiveViewIsModified] = useState(false);
   const suppressViewSavedAutoSelectRef = useRef(false);
 
   /** Resolved view type for the selected list row (API list may omit ViewType). */
@@ -1050,19 +1057,24 @@ const SearchEditor: React.FC<SearchEditorProps> = ({ ignoreRouteParam = false, s
     }
   }, [param, paramObj.id, paramObj.param1, paramObj.param2, ignoreRouteParam]);
 
-  const refresh = () => loadData();
+  const refresh = useCallback(async () => {
+    await loadData();
+  }, [loadData]);
 
-  const save = useCallback(async () => {
-    if (!currentSearch?.IsModified && !activeViewSaveActionRef.current) return;
+  /** A′: return true when editor is clean or save succeeded. */
+  const save = useCallback(async (): Promise<boolean> => {
+    if (!currentSearch?.IsModified && !activeViewIsModified && !clusterViewState?.IsModified) {
+      return true;
+    }
     dispatch(setIsBusy());
     try {
       if (activeViewSaveActionRef.current) {
         const ok = await activeViewSaveActionRef.current();
-        if (!ok) return;
+        if (!ok) return false;
       }
       if (!currentSearch?.IsModified) {
         showInfo('Saved');
-        return;
+        return true;
       }
       const payload: any = {
         ...currentSearch,
@@ -1079,16 +1091,18 @@ const SearchEditor: React.FC<SearchEditorProps> = ({ ignoreRouteParam = false, s
         }
         showInfo('Saved');
         await loadData();
-      } else {
-        const msgs = data?.ValidationResult?.Items?.map((i: any) => i.ErrorMessage).filter(Boolean) || [];
-        showError(msgs.length ? msgs.join('; ') : 'Save failed');
+        return true;
       }
+      const msgs = data?.ValidationResult?.Items?.map((i: any) => i.ErrorMessage).filter(Boolean) || [];
+      showError(msgs.length ? msgs.join('; ') : 'Save failed');
+      return false;
     } catch (e) {
       showError(e instanceof Error ? e.message : 'Save failed');
+      return false;
     } finally {
       dispatch(setIsNotBusy());
     }
-  }, [currentSearch, paramObj.id, dispatch, loadData, showError, showInfo]);
+  }, [currentSearch, activeViewIsModified, clusterViewState?.IsModified, paramObj.id, dispatch, loadData, showError, showInfo]);
 
   const saveAs = useCallback(async () => {
     if (!currentSearch?.Id) return;
@@ -1722,8 +1736,11 @@ const SearchEditor: React.FC<SearchEditorProps> = ({ ignoreRouteParam = false, s
 
   const showNewSearchWizard = newSearchWizardPhase !== 'off';
 
+  const effectiveSearchId = currentSearch?.Id != null ? Number(currentSearch.Id) : null;
+
   return (
-    <div className="w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden relative">
+    <div className={`w-full h-full flex overflow-hidden rounded-t-md rounded-b-md relative gap-1 ${theme.default}`}>
+    <div className={`w-1 flex-auto h-full flex flex-col overflow-hidden relative min-w-0 ${theme.mainContentSection}`}>
       <div className={`flex items-center justify-between px-3 mb-0.5 ${theme.mainContentSection}`}>
         <div className={`text-md font-semibold truncate min-w-0 ${theme.title}`}>{PAGE_TITLE}</div>
         <div className="flex items-center gap-2">
@@ -2116,6 +2133,7 @@ const SearchEditor: React.FC<SearchEditorProps> = ({ ignoreRouteParam = false, s
                     onRegisterSaveAction={(saveAction) => {
                       activeViewSaveActionRef.current = saveAction;
                     }}
+                    onDirtyChange={setActiveViewIsModified}
                     onSaved={handleViewSaved}
                   />
                 ) : (
@@ -2590,6 +2608,35 @@ const SearchEditor: React.FC<SearchEditorProps> = ({ ignoreRouteParam = false, s
           <div className="w-12 h-12 border-2 border-t-transparent border-current rounded-full animate-spin" />
         </div>
       )}
+    </div>
+    {showConfigurator && showAgentDock && effectiveSearchId != null && (
+      <div className="w-[360px] flex-none h-full overflow-hidden border-l">
+        <ConfiguratorAgentDock
+          kind="search"
+          searchId={effectiveSearchId}
+          searchName={currentSearch?.Name}
+          searchViewId={currentSearch?.SearchViewId ?? null}
+          dataSetId={currentSearch?.DataSetId ?? null}
+          saasApplicationId={currentSearch?.SaasApplicationId ?? null}
+          scope={`search:${effectiveSearchId}`}
+          onHidePanel={() => setShowAgentDock(false)}
+          isDirty={!!currentSearch?.IsModified || !!clusterViewState?.IsModified || activeViewIsModified}
+          onSaveDirty={save}
+          onReload={refresh}
+        />
+      </div>
+    )}
+    {showConfigurator && !showAgentDock && effectiveSearchId != null && (
+      <button
+        type="button"
+        className={`flex-none w-9 h-full text-xs border-0 outline-none ${theme.mainContentSection} hover:opacity-80`}
+        title="Show Configurator"
+        aria-label="Show Configurator"
+        onClick={() => setShowAgentDock(true)}
+      >
+        <i className="fa-solid fa-robot" aria-hidden />
+      </button>
+    )}
     </div>
   );
 };

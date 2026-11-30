@@ -105,6 +105,14 @@ public class SharedAgentController : SecureBaseController
                     ValidationItemType.Error, "Configurator chat does not belong to the signed-in user."));
                 return result;
             }
+            if (chatSessionKey.StartsWith(WorkflowConfigConstants.ChatKeyPrefix, StringComparison.OrdinalIgnoreCase)
+                && !WorkflowConfigConstants.IsWorkflowConfigChatKeyForUser(chatSessionKey, agentUserId))
+            {
+                result.ValidationResult.Items.Add(new ValidationItem(
+                    typeof(SharedAgentController), "GenericAgent_BadChat",
+                    ValidationItemType.Error, "Workflow chat does not belong to the signed-in user."));
+                return result;
+            }
             if (chatSessionKey.StartsWith(AgentInstructionDesignerConstants.ChatKeyPrefix, StringComparison.OrdinalIgnoreCase)
                 && !AgentInstructionDesignerConstants.IsDesignerChatKeyForUser(chatSessionKey, agentUserId))
             {
@@ -117,6 +125,8 @@ public class SharedAgentController : SecureBaseController
                 SessionBL.EnsureFormHostSession(chatSessionKey, agentUserId, agentDsId);
             if (FormConfigConstants.IsFormConfigChatKeyForUser(chatSessionKey, agentUserId))
                 SessionBL.EnsureFormConfigSession(chatSessionKey, agentUserId, agentDsId);
+            if (WorkflowConfigConstants.IsWorkflowConfigChatKeyForUser(chatSessionKey, agentUserId))
+                SessionBL.EnsureWorkflowConfigSession(chatSessionKey, agentUserId, agentDsId);
             if (AgentInstructionDesignerConstants.IsDesignerChatKeyForUser(chatSessionKey, agentUserId))
                 SessionBL.EnsureInstructionDesignerSession(chatSessionKey, agentUserId, agentDsId);
             if (agentUserId > 0 &&
@@ -582,6 +592,159 @@ public class SharedAgentController : SecureBaseController
                 typeof(SharedAgentController), "EnsureFormConfigChat",
                 ValidationItemType.Error, "App Configurator Agent is not installed for this tenant."));
             return result;
+        }
+        // Sync packaged AgentStarterSeeds → company AgentStarter, then fill chat source/ with any missing files.
+        var companyId = ai.CurrentWorkingCompanyId != null ? Convert.ToInt32(ai.CurrentWorkingCompanyId) : 0;
+        if (companyId > 0)
+        {
+            try { GenericAgentFileBL.EnsureRoot(key, companyId, FormConfigConstants.SkillKey); }
+            catch { /* seed sync must not block opening Configurator */ }
+        }
+        result.Object = key;
+        return result;
+    }
+
+    /// <summary>
+    /// Opens (or reuses) the Workflow editor's Configurator chat for ONE saved Workflow. Same managed agent
+    /// (app-workflow-configurator) as Agent Management; the chat key is bound to user + Workflow + scope.
+    /// </summary>
+    [HttpPost]
+    public OperationCallResult<string> EnsureWorkflowConfigChat([FromBody] FormHostChatRequestDto request)
+    {
+        var result = new OperationCallResult<string>();
+        if (request == null || request.TransactionId <= 0 || string.IsNullOrWhiteSpace(request.Scope))
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureWorkflowConfigChat",
+                ValidationItemType.Error, "TransactionId (the saved Workflow) and Scope are required."));
+            return result;
+        }
+        if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity ai || ai.UserId == null)
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureWorkflowConfigChat",
+                ValidationItemType.Error, "Sign in is required."));
+            return result;
+        }
+        var userId = Convert.ToInt32(ai.UserId);
+        var key = WorkflowConfigConstants.MakeChatKey(userId, request.TransactionId, request.Scope);
+        if (!SessionBL.EnsureWorkflowConfigSession(key, userId, ai.DataSourceId))
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureWorkflowConfigChat",
+                ValidationItemType.Error, "App Workflow Agent is not installed for this tenant (run the V095 migration)."));
+            return result;
+        }
+        result.Object = key;
+        return result;
+    }
+
+    [HttpPost]
+    public OperationCallResult<string> EnsureSearchViewConfigChat([FromBody] SearchViewConfigChatRequestDto request)
+    {
+        var result = new OperationCallResult<string>();
+        if (request == null || request.SearchId <= 0 || string.IsNullOrWhiteSpace(request.Scope))
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureSearchViewConfigChat",
+                ValidationItemType.Error, "SearchId and Scope are required."));
+            return result;
+        }
+        if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity ai || ai.UserId == null)
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureSearchViewConfigChat",
+                ValidationItemType.Error, "Sign in is required."));
+            return result;
+        }
+        var userId = Convert.ToInt32(ai.UserId);
+        var key = SearchViewConfigConstants.MakeChatKey(userId, request.SearchId, request.Scope);
+        if (!SessionBL.EnsureSearchViewConfigSession(key, userId, ai.DataSourceId))
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureSearchViewConfigChat",
+                ValidationItemType.Error, "Search View Config Agent is not installed for this tenant."));
+            return result;
+        }
+        var companyId = ai.CurrentWorkingCompanyId != null ? Convert.ToInt32(ai.CurrentWorkingCompanyId) : 0;
+        if (companyId > 0)
+        {
+            try { GenericAgentFileBL.EnsureRoot(key, companyId, SearchViewConfigConstants.SkillKey); }
+            catch { /* seed sync must not block opening Configurator */ }
+        }
+        result.Object = key;
+        return result;
+    }
+
+    [HttpPost]
+    public OperationCallResult<string> EnsureApiProviderConfigChat([FromBody] ApiProviderConfigChatRequestDto request)
+    {
+        var result = new OperationCallResult<string>();
+        if (request == null || string.IsNullOrWhiteSpace(request.Scope))
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureApiProviderConfigChat",
+                ValidationItemType.Error, "Scope is required."));
+            return result;
+        }
+        if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity ai || ai.UserId == null)
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureApiProviderConfigChat",
+                ValidationItemType.Error, "Sign in is required."));
+            return result;
+        }
+        var userId = Convert.ToInt32(ai.UserId);
+        var key = ApiProviderConfigConstants.MakeChatKey(userId, request.Scope);
+        if (!SessionBL.EnsureApiProviderConfigSession(key, userId, ai.DataSourceId))
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureApiProviderConfigChat",
+                ValidationItemType.Error, "API Provider Configurator Agent is not installed for this tenant."));
+            return result;
+        }
+        var companyId = ai.CurrentWorkingCompanyId != null ? Convert.ToInt32(ai.CurrentWorkingCompanyId) : 0;
+        if (companyId > 0)
+        {
+            try { GenericAgentFileBL.EnsureRoot(key, companyId, ApiProviderConfigConstants.SkillKey); }
+            catch { /* seed sync must not block opening Configurator */ }
+        }
+        result.Object = key;
+        return result;
+    }
+
+    [HttpPost]
+    public OperationCallResult<string> EnsureAppBuilderEditorChat([FromBody] AppBuilderEditorChatRequestDto request)
+    {
+        var result = new OperationCallResult<string>();
+        if (request == null || request.SaasApplicationId <= 0 || string.IsNullOrWhiteSpace(request.Scope))
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureAppBuilderEditorChat",
+                ValidationItemType.Error, "SaasApplicationId and Scope are required."));
+            return result;
+        }
+        if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity ai || ai.UserId == null)
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureAppBuilderEditorChat",
+                ValidationItemType.Error, "Sign in is required."));
+            return result;
+        }
+        var userId = Convert.ToInt32(ai.UserId);
+        var key = AppBuilderEditorConstants.MakeChatKey(userId, request.SaasApplicationId, request.Scope);
+        if (!SessionBL.EnsureAppBuilderEditorSession(key, userId, ai.DataSourceId))
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureAppBuilderEditorChat",
+                ValidationItemType.Error, "App Builder Agent is not installed for this tenant."));
+            return result;
+        }
+        var companyId = ai.CurrentWorkingCompanyId != null ? Convert.ToInt32(ai.CurrentWorkingCompanyId) : 0;
+        if (companyId > 0)
+        {
+            try { GenericAgentFileBL.EnsureRoot(key, companyId, AppBuilderEditorConstants.SkillKey); }
+            catch { /* seed sync must not block opening editor agent */ }
         }
         result.Object = key;
         return result;

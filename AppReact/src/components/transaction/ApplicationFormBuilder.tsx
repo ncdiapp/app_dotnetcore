@@ -1,6 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useSelector } from 'react-redux';
 import { useTheme } from '../../redux/hooks/useTheme';
-import TransactionGraphicEditor from './ApplicationFormBuilder/TransactionGraphicEditor';
+import TransactionGraphicEditor, {
+  type TransactionEditorConfigBridge,
+} from './ApplicationFormBuilder/TransactionGraphicEditor';
 import TransactionFormulaEditor from './ApplicationFormBuilder/TransactionFormulaEditor';
 import TransactionDataLoadManagement from './ApplicationFormBuilder/TransactionDataLoadManagement';
 import TransactionConditionLockEditor from './ApplicationFormBuilder/TransactionConditionLockEditor';
@@ -9,8 +12,11 @@ import TransactionReportEditor from './ApplicationFormBuilder/TransactionReportE
 import TransactionCommandActionEditor from './ApplicationFormBuilder/TransactionCommandMgt';
 import TransactionNavigationEditor from './TransactionNavigationEditor';
 import FormDesign from '../formMgt/FormDesign';
+import ConfiguratorAgentDock from '../aiskill/ConfiguratorAgentDock';
 import appHelper from '../../helper/appHelper';
+import { isAdminUserFromContext, isEnableConfigurationModeForUser } from '../../helper/adminPermissionHelper';
 import { PopupStackLayer, usePopupZIndex } from '../formMgt/popupStack';
+import type { RootState } from '../../redux/store';
 
 // TransactionOrganizedType: 1 = Master Detail (Form Model), 3 = List Edit
 const EmTransactionOrganizedType = { MasterDetail: 1, List: 3 } as const;
@@ -41,7 +47,7 @@ interface ApplicationFormBuilderProps {
     layoutItemId?: string | number;
     isGrid?: boolean;
   } | null;
-  /** Operation Task editor: select this command on load (Angular initialSelectedCommandId). */
+  /** Data Model Operation editor: select this operation on load (Angular initialSelectedCommandId). */
   initialSelectedCommandId?: number | null;
 }
 
@@ -96,6 +102,18 @@ const ApplicationFormBuilder: React.FC<ApplicationFormBuilderProps> = ({
   initialSelectedCommandId = null,
 }) => {
   const { theme } = useTheme();
+  const userContext = useSelector((s: RootState) => s.userSession?.userContext);
+  const showConfigurator =
+    isEnableConfigurationModeForUser(userContext) && isAdminUserFromContext(userContext);
+  const [showAgentDock, setShowAgentDock] = useState(true);
+  const [txConfigBridge, setTxConfigBridge] = useState<TransactionEditorConfigBridge | null>(null);
+  /** Configurator dock width (px); drag divider between content and dock. */
+  const CONFIG_DOCK_DEFAULT = 360;
+  const CONFIG_DOCK_MIN = 280;
+  const CONFIG_DOCK_MAX = 720;
+  const [configDockWidthPx, setConfigDockWidthPx] = useState(CONFIG_DOCK_DEFAULT);
+  const contentDockSplitRef = useRef<HTMLDivElement | null>(null);
+  const configDockResizeDragRef = useRef(false);
   // Must stack above linked form popups (EmbeddedLinkedPopupFrame starts at 10000+).
   // Hardcoded z-[9999] opened behind "Open Fit Round" / other form popups.
   const popupFloorZ = useMemo(
@@ -134,12 +152,35 @@ const ApplicationFormBuilder: React.FC<ApplicationFormBuilderProps> = ({
     setResolvedTransactionId(transactionId ?? null);
   }, [transactionId]);
 
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!configDockResizeDragRef.current || !contentDockSplitRef.current) return;
+      const rect = contentDockSplitRef.current.getBoundingClientRect();
+      // Dragging the left edge of the dock: width = containerRight - mouseX
+      const next = rect.right - e.clientX;
+      const maxDock = Math.max(CONFIG_DOCK_MIN, rect.width - 280);
+      setConfigDockWidthPx(Math.min(Math.max(next, CONFIG_DOCK_MIN), Math.min(CONFIG_DOCK_MAX, maxDock)));
+    };
+    const onUp = () => {
+      if (!configDockResizeDragRef.current) return;
+      configDockResizeDragRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    return () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
   // Section definitions with icons (matching AngularJS structure)
   const allSections = [
     { code: FormBuilderSection.Form, name: 'Editing Form Design', icon: 'fa-file-pen' },
     { code: FormBuilderSection.PrintForm, name: 'Printing Form Design', icon: 'fa-file-pdf' },
     { code: FormBuilderSection.TransactionGraphicEditor, name: 'Data Model Design', icon: 'fa-diagram-project' },
-    { code: FormBuilderSection.TransactionCommandActionSetting, name: 'Operation Task', icon: 'fa-play-circle' },
+    { code: FormBuilderSection.TransactionCommandActionSetting, name: 'Data Model Operation', icon: 'fa-play-circle' },
     { code: FormBuilderSection.TransactionFormulaSetting, name: 'Calculation Validation Flow', icon: 'fa-calculator' },
     { code: FormBuilderSection.TransactionDataLoadSetting, name: 'Data Load Settings', icon: 'fa-download' },
     { code: FormBuilderSection.TransactionConditionLockEditor, name: 'Conditional Lock or Hide', icon: 'fa-eye' },
@@ -152,7 +193,7 @@ const ApplicationFormBuilder: React.FC<ApplicationFormBuilderProps> = ({
   // When TransactionOrganizedType === 3 (List Edit), left menu shows only 3 items (matching AngularJS)
   const listEditSectionCodes = [
     FormBuilderSection.TransactionGraphicEditor,      // Data Model Design
-    FormBuilderSection.TransactionCommandActionSetting, // Operation Task
+    FormBuilderSection.TransactionCommandActionSetting, // Data Model Operation
     FormBuilderSection.TransactionDataTransferSetting,  // Internal Data Transfer Data Model
   ];
   const sections = useMemo(() => {
@@ -216,6 +257,7 @@ const ApplicationFormBuilder: React.FC<ApplicationFormBuilderProps> = ({
           initialNeedToEditUnitId={initialNeedToEditUnitId}
           onTransactionIdResolved={(id) => setResolvedTransactionId(id)}
           onFormIdResolved={(id) => setResolvedFormId(id)}
+          onConfigBridgeChange={setTxConfigBridge}
           onOpenFormDesign={(isAuto) => {
             setFormDesignInitialAutoLayout(isAuto ?? null);
             setCurrentSection(FormBuilderSection.Form);
@@ -241,7 +283,7 @@ const ApplicationFormBuilder: React.FC<ApplicationFormBuilderProps> = ({
       );
     }
 
-    // Operation Task (Transaction Command)
+    // Data Model Operation (Transaction Command)
     if (currentSection === FormBuilderSection.TransactionCommandActionSetting) {
       return (
         <div className="h-full flex flex-col overflow-hidden">
@@ -252,6 +294,7 @@ const ApplicationFormBuilder: React.FC<ApplicationFormBuilderProps> = ({
             transactionType={transactionType ?? null}
             initialSelectedCommandId={initialSelectedCommandId ?? null}
             onRefresh={childOnRefresh}
+            onConfigBridgeChange={setTxConfigBridge}
           />
         </div>
       );
@@ -428,9 +471,59 @@ const ApplicationFormBuilder: React.FC<ApplicationFormBuilderProps> = ({
             </div>
           </div>
 
-          {/* Content Area */}
-          <div className={`w-1 flex-auto h-full overflow-hidden rounded-r-md`}>
-            {renderSectionContent()}
+          {/* Content Area + Configurator dock */}
+          <div
+            ref={contentDockSplitRef}
+            className={`w-1 flex-auto h-full overflow-hidden rounded-r-md flex gap-1 ${theme.default}`}
+          >
+            <div className={`w-1 flex-auto h-full min-w-0 overflow-hidden ${theme.mainContentSection}`}>
+              {renderSectionContent()}
+            </div>
+            {showConfigurator && showAgentDock && effectiveTransactionId != null && (
+              <>
+                <div
+                  className={`w-[6px] shrink-0 cursor-col-resize border-l border-r self-stretch min-h-0 ${theme.inputBox} ${theme.mainContentSection}`}
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize Configurator"
+                  title="Drag to resize"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    configDockResizeDragRef.current = true;
+                    document.body.style.cursor = 'col-resize';
+                    document.body.style.userSelect = 'none';
+                  }}
+                />
+                <div
+                  className="flex-none h-full overflow-hidden border-l"
+                  style={{ width: configDockWidthPx, minWidth: CONFIG_DOCK_MIN }}
+                >
+                  <ConfiguratorAgentDock
+                    kind="form"
+                    transactionId={Number(effectiveTransactionId)}
+                    transactionName={modelName}
+                    scope={`editor:tx:${effectiveTransactionId}`}
+                    onHidePanel={() => setShowAgentDock(false)}
+                    isDirty={!!txConfigBridge?.isDirty}
+                    onSaveDirty={txConfigBridge?.save}
+                    onReload={async () => {
+                      await txConfigBridge?.reloadFromDb?.();
+                    }}
+                  />
+                </div>
+              </>
+            )}
+            {showConfigurator && !showAgentDock && effectiveTransactionId != null && (
+              <button
+                type="button"
+                className={`flex-none w-9 h-full text-xs border-0 outline-none ${theme.mainContentSection} hover:opacity-80`}
+                title="Show Configurator"
+                aria-label="Show Configurator"
+                onClick={() => setShowAgentDock(true)}
+              >
+                <i className="fa-solid fa-robot" aria-hidden />
+              </button>
+            )}
           </div>
         </div>
       </div>

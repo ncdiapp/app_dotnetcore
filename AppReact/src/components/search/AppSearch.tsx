@@ -15,6 +15,7 @@ import { getHeaders } from '../../helper/apiServiceHelper';
 
 import { SearchFilter } from './SearchFilter';
 import { SearchView } from './SearchView';
+import ConfiguratorAgentDock from '../aiskill/ConfiguratorAgentDock';
 
 import { useTheme } from '../../redux/hooks/useTheme';
 import appHelper from '../../helper/appHelper';
@@ -335,8 +336,9 @@ const AppSearch = React.forwardRef<AppSearchHandle, AppSearchProps>(({ embeddedP
         if (override !== undefined && override !== null) {
           if (Array.isArray(override)) {
             revised.Values = override;
-          } else if (typeof override === "string") {
-            revised.Values = parseDelimitedTextValues(override);
+          } else if (typeof override === "string" || typeof override === "number" || typeof override === "boolean") {
+            // Linked-search mappings pass form DictOneToOneFields scalars (id or text).
+            revised.Values = parseDelimitedTextValues(String(override));
           } else if (typeof override === 'object') {
             if (Array.isArray(override.values)) revised.Values = override.values;
             if (typeof override.valuesText === "string") {
@@ -530,12 +532,15 @@ const AppSearch = React.forwardRef<AppSearchHandle, AppSearchProps>(({ embeddedP
             ...element,
             Values: element.Values || [],
           };
-          const override = dictDcuValueOverrides?.[element.SearcDCUID as any];
+          const dcuKeyPreview = element?.SearcDCUID != null ? String(element.SearcDCUID) : "";
+          const override =
+            (dcuKeyPreview ? dictDcuValueOverrides?.[dcuKeyPreview as any] : undefined) ??
+            dictDcuValueOverrides?.[element.SearcDCUID as any];
           if (override !== undefined && override !== null) {
             if (Array.isArray(override)) {
               revised.Values = override;
-            } else if (typeof override === "string") {
-              revised.Values = parseDelimitedTextValues(override);
+            } else if (typeof override === "string" || typeof override === "number" || typeof override === "boolean") {
+              revised.Values = parseDelimitedTextValues(String(override));
             } else if (typeof override === "object") {
               if (Array.isArray(override.values)) revised.Values = override.values;
               if (typeof override.valuesText === "string") {
@@ -764,8 +769,13 @@ const AppSearch = React.forwardRef<AppSearchHandle, AppSearchProps>(({ embeddedP
         const isNotToExecuteSearch = Boolean(paramObj.isNotToExecuteSearch);
 
         if (isAutoExecute && !isNotToExecuteSearch && searchDto && viewDto) {
+          // Pass criteria explicitly — setTimeout would otherwise close over stale dataModel.dictDcuValue.
+          const criteriaForSearch =
+            dictCreteriaIdValue && typeof dictCreteriaIdValue === 'object'
+              ? dictCreteriaIdValue
+              : undefined;
           setTimeout(() => {
-            executeSearchWithDto(searchDto, viewDto);
+            executeSearchWithDto(searchDto, viewDto, criteriaForSearch);
           }, 200);
         }
 
@@ -811,19 +821,53 @@ const AppSearch = React.forwardRef<AppSearchHandle, AppSearchProps>(({ embeddedP
       }
     }
 
+    const incomingCriteria =
+      paramObj?.dictCreteriaIdValue && typeof paramObj.dictCreteriaIdValue === 'object'
+        ? (paramObj.dictCreteriaIdValue as Record<string, any>)
+        : null;
+
     if (dataModelKey) {
       cachedDataModel = getDataModelFromCache(dataModelKey);
       if (cachedDataModel) {
         // Only use cache if it's for the same searchId
         if (cachedDataModel.searchid === currentSearchId || cachedDataModel.uiControl?.initialSearchId === currentSearchId) {
-          setDataModel(cachedDataModel);
+          // Linked search / form mappings: always overlay current dictCreteriaIdValue so a
+          // form field change (e.g. CustomerId 1→5) is not stuck on the previous open's cache.
+          const mergedDict = {
+            ...(cachedDataModel.dictDcuValue ?? {}),
+            ...(incomingCriteria ?? {}),
+          };
+          const nextModel = {
+            ...cachedDataModel,
+            dictDcuValue: mergedDict,
+          };
+          setDataModel(nextModel);
+
+          if (
+            embeddedParamObj &&
+            incomingCriteria &&
+            Object.keys(incomingCriteria).length > 0 &&
+            nextModel.searchDto &&
+            nextModel.searchViewDto &&
+            !paramObj.isNotToExecuteSearch
+          ) {
+            const isAutoExecute =
+              nextModel.searchDto.IsAutoExecute || nextModel.searchDto.IsAutoExcute;
+            if (isAutoExecute) {
+              const sd = nextModel.searchDto;
+              const vd = nextModel.searchViewDto;
+              setTimeout(() => {
+                void executeSearchWithDto(sd, vd, mergedDict);
+              }, 200);
+            }
+          }
           return;
         }
       }
     }
 
     await loadDataFromServer(
-      (paramObj?.dictCreteriaIdValue ?? null) as any,
+      (incomingCriteria ?? null) as any,
       (paramObj?.dictViewColumnIdAndValue_For_LinkTargetParameterDefaultValue ?? null) as any
     );
   };
@@ -900,6 +944,8 @@ const AppSearch = React.forwardRef<AppSearchHandle, AppSearchProps>(({ embeddedP
   // Match Angular: EnableConfigurationMode must be explicitly true + admin.
   const enableConfigurationMode = isEnableConfigurationModeForUser(userContext);
   const isAdminUser = isAdminUserFromContext(userContext);
+  const [showAgentDock, setShowAgentDock] = useState(true);
+  const [configReloadToken, setConfigReloadToken] = useState(0);
   
   // Check if views exist and have more than 1
   const hasMultipleViews = dataModel.views && dataModel.views.length > 1;
@@ -911,6 +957,7 @@ const AppSearch = React.forwardRef<AppSearchHandle, AppSearchProps>(({ embeddedP
   const isEmbeddedChromeHidden = Boolean(
     paramObj?.isHideHeaderAndFooter ?? paramObj?.IsHideHeaderAndFooter,
   );
+  const showConfigurator = enableConfigurationMode && isAdminUser && !isEmbeddedChromeHidden;
   const shouldShowCriteriaButtons = dataModel.uiControl.isShowCriterias && !dataModel.searchDto?.IsHideAllToolsBar;
   
   // State for User Views dropdown
@@ -1017,10 +1064,10 @@ const AppSearch = React.forwardRef<AppSearchHandle, AppSearchProps>(({ embeddedP
     }));
   }, [searchId, isSavedSearch, initialViewId, paramObj.isNotToExecuteSearch, paramObj.flatDataSetTreeOnHide]);
 
-  // Initialize component and reload when searchId changes
+  // Initialize component and reload when searchId changes (or Configurator requests reload)
   useEffect(() => {
     loadData();
-  }, [searchId, isSavedSearch, initialViewId]);
+  }, [searchId, isSavedSearch, initialViewId, configReloadToken]);
 
   useEffect(() => {
     if (!isEshopCategorySearch) {
@@ -1303,8 +1350,17 @@ const AppSearch = React.forwardRef<AppSearchHandle, AppSearchProps>(({ embeddedP
     };
   });
 
+  const runtimeSearchId = dataModel.searchid ?? paramObj.searchId ?? searchId ?? null;
+  const runtimeSearchIdNum =
+    runtimeSearchId != null && String(runtimeSearchId).trim() !== ''
+      ? Number(runtimeSearchId)
+      : null;
+
   return (
-    <div className={`w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden`}>
+    // Outer uses theme.default so gap-1 shows a chrome strip between search body and AI dock
+    // (same idea as LandingPage p-4). Critical inside white Linked Search popups.
+    <div className={`w-full h-full flex overflow-hidden rounded-t-md rounded-b-md gap-1 ${theme.default}`}>
+    <div className={`w-1 flex-auto h-full flex flex-col overflow-hidden min-w-0 ${theme.mainContentSection}`}>
       <div className={`flex items-center justify-between px-3 mb-1 py-2 ${theme.mainContentSection}`}>
         <div className="flex items-center gap-2">
           {!isEmbeddedChromeHidden ? (
@@ -1701,9 +1757,36 @@ const AppSearch = React.forwardRef<AppSearchHandle, AppSearchProps>(({ embeddedP
         </div>
       )}
     </div>
+    {showConfigurator && showAgentDock && runtimeSearchIdNum != null && !Number.isNaN(runtimeSearchIdNum) && (
+      <div className="w-[360px] flex-none h-full overflow-hidden border-l">
+        <ConfiguratorAgentDock
+          kind="search"
+          searchId={runtimeSearchIdNum}
+          searchName={dataModel.currentSearchName || dataModel.searchDto?.Name}
+          searchViewId={dataModel.searchViewDto?.Id ?? dataModel.searchDto?.SearchViewId ?? null}
+          dataSetId={dataModel.searchDto?.DataSetId ?? dataModel.searchDto?.BlqueryId ?? null}
+          saasApplicationId={dataModel.searchDto?.SaasApplicationId ?? null}
+          scope={`search:${runtimeSearchIdNum}`}
+          onHidePanel={() => setShowAgentDock(false)}
+          onReload={() => setConfigReloadToken((n) => n + 1)}
+        />
+      </div>
+    )}
+    {showConfigurator && !showAgentDock && runtimeSearchIdNum != null && !Number.isNaN(runtimeSearchIdNum) && (
+      <button
+        type="button"
+        className={`flex-none w-9 h-full text-xs border-0 outline-none ${theme.mainContentSection} hover:opacity-80`}
+        title="Show Configurator"
+        aria-label="Show Configurator"
+        onClick={() => setShowAgentDock(true)}
+      >
+        <i className="fa-solid fa-robot" aria-hidden />
+      </button>
+    )}
+    </div>
   );
 });
 
 AppSearch.displayName = 'AppSearch';
 
-export default AppSearch; 
+export default AppSearch;

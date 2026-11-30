@@ -291,15 +291,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
                 if (target == null)
                 {
-                    var maxRootSort = working
-                        .Where(f => !f.ChildTransactionUnitId.HasValue && f.CaculationFlowSort.HasValue)
-                        .Select(f => f.CaculationFlowSort.Value)
-                        .DefaultIfEmpty(0)
-                        .Max();
+                    // Match TransactionFormulaEditor.findMaxFormulaSort: max across ALL rows
+                    // including grid placeholders (ChildTransactionUnitId set). Excluding them
+                    // made new formulas restart at Sort=1 and collide with placeholders.
                     target = new AppTransactionUnitFormulaDto
                     {
                         TransactionUnitId = Convert.ToInt32(unit.Id),
-                        CaculationFlowSort = maxRootSort + 1
+                        CaculationFlowSort = NextFormulaSort(working)
                     };
                     working.Add(target);
                 }
@@ -312,16 +310,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             target.FormulaExpression = resolve.ResolvedExpression;
             target.AssignToTransFieldId = resolve.AssignToFieldId;
             target.TransactionUnitId = Convert.ToInt32(unit.Id);
-            // Prefer sort among root (non-grid-placeholder) formulas so Assignment runs with root flow.
             if (!target.CaculationFlowSort.HasValue || target.CaculationFlowSort.Value <= 0)
-            {
-                var maxRootSort = working
-                    .Where(f => !f.ChildTransactionUnitId.HasValue && f.CaculationFlowSort.HasValue)
-                    .Select(f => f.CaculationFlowSort.Value)
-                    .DefaultIfEmpty(0)
-                    .Max();
-                target.CaculationFlowSort = maxRootSort + 1;
-            }
+                target.CaculationFlowSort = NextFormulaSort(working.Where(f => !ReferenceEquals(f, target)));
             if (!string.IsNullOrWhiteSpace(warningMessage))
                 target.WarningMessage = warningMessage;
             if (warningHighlightFieldId.HasValue)
@@ -985,7 +975,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return key;
             });
 
-            // Already-bracketed tokens: map display-ish content to FormulaDisplayName if possible
+            // Already-bracketed tokens: map display-ish content to FormulaDisplayName, then protect
+            // so the bare-identifier pass cannot re-wrap [TempLocation_4034] into [[TempLocation_4034]]
+            // (which InFormat's \[.+?\] then turns into transactionfieldid_4034]).
+            var protectedTokens = new Dictionary<string, string>();
+            string ProtectToken(string token)
+            {
+                var key = $"__B{protectedTokens.Count}__";
+                protectedTokens[key] = token;
+                return key;
+            }
+
             work = BracketToken.Replace(work, m =>
             {
                 var inner = m.Value;
@@ -997,9 +997,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 {
                     var tok = Token(hit);
                     result.FieldMap.Add(new { role = "ref", fieldId = hit.Id, from = inner, token = tok });
-                    return tok;
+                    return ProtectToken(tok);
                 }
-                return inner; // leave as-is (may already be correct)
+                return ProtectToken(inner); // leave as-is (may already be correct) and keep protected
             });
 
             // Bare identifiers / multi-word display names: longest-first match
@@ -1048,9 +1048,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
 
                 var tok = Token(c.Field);
-                work = rx.Replace(work, tok);
+                work = rx.Replace(work, ProtectToken(tok));
                 result.FieldMap.Add(new { role = "ref", fieldId = c.Field.Id, from = alias, token = tok });
             }
+
+            foreach (var kv in protectedTokens)
+                work = work.Replace(kv.Key, kv.Value);
 
             foreach (var kv in protectedMap)
                 work = work.Replace(kv.Key, kv.Value);
@@ -1190,7 +1193,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         static string Token(AppTransactionFieldExDto f) =>
             !string.IsNullOrWhiteSpace(f.FormulaDisplayName)
                 ? f.FormulaDisplayName
-                : $"[{f.DataBaseFieldName}_{f.Id}]";
+                : (f.IsTempVariable == true
+                    ? $"[{f.DataBaseFieldName}]"
+                    : $"[{f.DataBaseFieldName}_{f.Id}]");
 
         /// <summary>
         /// Convert Formula Editor / agent display tokens to runtime storage form.
@@ -1503,6 +1508,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         static string JoinErrors(APP.Framework.Validation.ValidationResult vr) =>
             vr?.Items == null ? "Save failed"
             : string.Join("; ", vr.Items.Select(i => i.Message).Where(m => !string.IsNullOrWhiteSpace(m)));
+
+        /// <summary>
+        /// Same as TransactionFormulaEditor.findMaxFormulaSort: max(CaculationFlowSort)+1 over the full list
+        /// (includes ChildTransactionUnitId placeholder rows).
+        /// </summary>
+        static int NextFormulaSort(IEnumerable<AppTransactionUnitFormulaDto> formulas) =>
+            (formulas ?? Enumerable.Empty<AppTransactionUnitFormulaDto>())
+                .Where(f => f?.CaculationFlowSort.HasValue == true)
+                .Select(f => f.CaculationFlowSort.Value)
+                .DefaultIfEmpty(0)
+                .Max() + 1;
 
         static string Ok(object payload) => JsonConvert.SerializeObject(payload, Formatting.Indented);
 

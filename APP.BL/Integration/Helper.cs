@@ -98,6 +98,10 @@ namespace ExchangeBL
                     string key = oneKV.Key;
                     string value = oneKV.Value;
 
+                    // UI/agent may persist CurrentUserSessionId: null — skip empty headers (Add(null) / Replace on null NRE)
+                    if (string.IsNullOrWhiteSpace(key) || value == null)
+                        continue;
+
                     value = ReplaceAllEnvionmentVariableKeyWithValues(dictEnvironmentVariable, value);
 
                     httpClient.DefaultRequestHeaders.Add(key, value);
@@ -168,11 +172,13 @@ namespace ExchangeBL
 
                 if (httpResponse.IsSuccessStatusCode)
                 {
-                    lstResponse.Add(strResponse);
+                    // Single entry point of third-party responses: always JSON object/array (plain text is wrapped).
+                    lstResponse.Add(ApiResponseNormalizer.NormalizeSuccessBody(strResponse));
                 }
                 else
                 {
-                    throw new Exception(strResponse);
+                    // Keep original HTTP status + raw body; message stays the raw body.
+                    throw new ApiCallException((int)httpResponse.StatusCode, strResponse);
                 }
 
               
@@ -459,6 +465,9 @@ namespace ExchangeBL
 
         public static string ReplaceAllEnvionmentVariableKeyWithValues(Dictionary<string, string> dictEnvironmentVariable, string value)
         {
+            if (value == null)
+                return null;
+
             if (dictEnvironmentVariable != null && dictEnvironmentVariable.Keys.Count > 0)
             {
                 dictEnvironmentVariable.ForAll(environmentVariable =>

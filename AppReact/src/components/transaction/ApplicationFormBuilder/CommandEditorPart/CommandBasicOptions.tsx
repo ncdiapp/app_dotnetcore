@@ -2,34 +2,38 @@ import React from 'react';
 import { useTheme } from '../../../../redux/hooks/useTheme';
 import type { CommandEditorHostContext } from '../commandEditorContext';
 import { isWorkflowAutomationEditorContext } from '../commandEditorContext';
-
-type OperationTypeOption = { Id: any; Display: string };
+import type { CommandTypeTaxonomyContext } from '../../transactionCommandTypeTaxonomy';
+import { CommandOperationTypeTreePicker } from './CommandOperationTypeTreePicker';
 
 export function CommandBasicOptions(props: {
   action: any;
-  operationTypeOptions: OperationTypeOption[];
+  taxonomyContext: CommandTypeTaxonomyContext;
   rootLevelConditionTransFieldLookUpList: any[];
   hostContext?: CommandEditorHostContext;
   onMarkChange: () => void;
   onRefreshGridCell: () => void;
   onFlowOrderChanged: () => void;
+  /** Opens Data Model Operation help (typically Per-type section). */
+  onOpenTypeHelp?: () => void;
 }) {
   const { theme } = useTheme();
   const {
     action,
-    operationTypeOptions,
+    taxonomyContext,
     rootLevelConditionTransFieldLookUpList,
     hostContext = 'applicationFormBuilder',
     onMarkChange,
     onRefreshGridCell,
     onFlowOrderChanged,
+    onOpenTypeHelp,
   } = props;
   const hideFlowOrder = isWorkflowAutomationEditorContext(hostContext);
+  const actionTypeNum = action?.ActionType != null ? Number(action.ActionType) : null;
 
   return (
     <>
       <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
-        <label className={`text-xs ${theme.label}`}>Operation Task Name</label>
+        <label className={`text-xs ${theme.label}`}>Operation Name</label>
         <input
           type="text"
           autoComplete="off"
@@ -43,23 +47,31 @@ export function CommandBasicOptions(props: {
         />
       </div>
 
-      <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
-        <label className={`text-xs ${theme.label}`}>Operation Type</label>
-        <select
-          value={action.ActionType ?? 42}
-          onChange={(e) => {
-            action.ActionType = Number(e.target.value);
+      <div className="grid grid-cols-[14rem_1fr] items-start gap-2 py-1">
+        <div className="flex items-center gap-1.5 pt-1.5">
+          <label className={`text-xs ${theme.label}`}>Operation Type</label>
+          {onOpenTypeHelp ? (
+            <button
+              type="button"
+              onClick={onOpenTypeHelp}
+              className={`w-5 h-5 inline-flex items-center justify-center rounded-full text-[10px] ${theme.button_default}`}
+              title="Help: Operation Types"
+              aria-label="Help: Operation Types"
+            >
+              <i className="fa-solid fa-circle-question" aria-hidden />
+            </button>
+          ) : null}
+        </div>
+        <CommandOperationTypeTreePicker
+          actionType={actionTypeNum ?? 42}
+          taxonomyContext={taxonomyContext}
+          onChange={(actionTypeId) => {
+            // Bind EmAppTransactionCommandType only — never command Id / Flow Order
+            action.ActionType = Number(actionTypeId);
             onMarkChange();
             onRefreshGridCell();
           }}
-          className={`w-72 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
-        >
-          {operationTypeOptions.map((opt) => (
-            <option key={String(opt.Id)} value={opt.Id}>
-              {opt.Display}
-            </option>
-          ))}
-        </select>
+        />
       </div>
 
       {!hideFlowOrder ? (
@@ -113,7 +125,7 @@ export function CommandBasicOptions(props: {
               onRefreshGridCell();
             }}
           />
-          <span className={theme.label}>Is Public Task (Link To UI)</span>
+          <span className={theme.label}>Is Public Operation (Link To UI)</span>
         </label>
 
         {!!action.ActionAttribute?.LinkToUI && (

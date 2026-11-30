@@ -13,6 +13,57 @@ export type ApiParamMappingRow = {
   SourceFiledId: number | null;
 };
 
+/**
+ * Unit order for field DDLs: Root → Root Sibling → Child (depth-first under each).
+ * Matches Angular Data Transfer mapping picker hierarchy.
+ */
+export function collectUnitsInHierarchyOrder(unitList: any[] | null | undefined): any[] {
+  const list = Array.isArray(unitList) ? unitList : [];
+  const roots: any[] = [];
+  const siblings: any[] = [];
+  const topOthers: any[] = [];
+
+  list.forEach((u) => {
+    if (!u) return;
+    if (u.IsMasterSiblingUnit) siblings.push(u);
+    else if (u.ParentTransactionUnitId == null || u.ParentTransactionUnitId === undefined) roots.push(u);
+    else topOthers.push(u);
+  });
+
+  const out: any[] = [];
+  const seen = new Set<number>();
+
+  const pushUnit = (u: any) => {
+    if (!u || u.Id == null) return;
+    const id = Number(u.Id);
+    if (seen.has(id)) return;
+    seen.add(id);
+    out.push(u);
+  };
+
+  const visitChildren = (u: any) => {
+    (u?.Children || []).forEach((c: any) => {
+      pushUnit(c);
+      visitChildren(c);
+    });
+  };
+
+  // 1) Root unit(s)
+  roots.forEach((u) => pushUnit(u));
+  // 2) Root sibling units
+  siblings.forEach((u) => pushUnit(u));
+  // 3) Children under root, then under siblings (depth-first)
+  roots.forEach((u) => visitChildren(u));
+  siblings.forEach((u) => visitChildren(u));
+  // Leftovers (flat lists that already include children at top level)
+  topOthers.forEach((u) => {
+    pushUnit(u);
+    visitChildren(u);
+  });
+
+  return out;
+}
+
 export function buildSourceTransactionFieldLookups(srcTransactionData: any): {
   allSrcTransactionFieldList: TransactionFieldLookup[];
   allSrcTransactionInputParamList: { Id: string; Display: string }[];
@@ -20,7 +71,8 @@ export function buildSourceTransactionFieldLookups(srcTransactionData: any): {
 } {
   const allSrcTransactionFieldList: TransactionFieldLookup[] = [];
   const allSrcTransactionInputParamList: { Id: string; Display: string }[] = [];
-  const unitList = srcTransactionData?.AppTransactionUnitList || [];
+  const rawUnitList = srcTransactionData?.AppTransactionUnitList || [];
+  const unitList = collectUnitsInHierarchyOrder(rawUnitList);
 
   unitList.forEach((unit: any) => {
     (unit.AppTransactionFieldList || []).forEach((field: any) => {
@@ -48,11 +100,19 @@ function findMappingByInputParamName(mappingData: any[], paramName: string) {
   return mappingData.find((x) => x.Name === paramName) ?? null;
 }
 
+function isBlankTargetFieldFlag(value: any): boolean {
+  return value === true || value === 1 || value === '1' || value === 'true';
+}
+
 function findMappingByJsonPath(mappingData: any[], jsonPropertyPathName: string, isResponseMapping: boolean) {
+  const wantResponse = !!isResponseMapping;
+  const path = String(jsonPropertyPathName || '');
   return (
-    mappingData.find(
-      (x) => x.JsonPropertyPathName === jsonPropertyPathName && x.IsBlankTargetField === (isResponseMapping || false),
-    ) ?? null
+    mappingData.find((x) => {
+      const rowPath = String(x?.JsonPropertyPathName ?? x?.jsonPropertyPathName ?? '');
+      const rowIsResponse = isBlankTargetFieldFlag(x?.IsBlankTargetField ?? x?.isBlankTargetField);
+      return rowPath === path && rowIsResponse === wantResponse;
+    }) ?? null
   );
 }
 
@@ -87,12 +147,22 @@ function processTreeNodeMappings(
 }
 
 export function buildFromDataModelToApiMappingState(settingData: any, srcTransactionData: any) {
-  settingData.orgAppTransactionSaveAsMappingList = settingData.AppTransactionSaveAsMappingList || [];
-  const orgMappings = settingData.orgAppTransactionSaveAsMappingList as any[];
+  const fromSaveAs = Array.isArray(settingData.AppTransactionSaveAsMappingList)
+    ? settingData.AppTransactionSaveAsMappingList
+    : [];
+  // Fallback if SaveAs list missing but retrieve split lists are present.
+  const fromApiResponse = Array.isArray(settingData.ApiResponseMappingList)
+    ? settingData.ApiResponseMappingList
+    : [];
+  const fromPayload = Array.isArray(settingData.DataTransferMappingList)
+    ? settingData.DataTransferMappingList
+    : [];
+  const orgMappings = (fromSaveAs.length ? fromSaveAs : [...fromPayload, ...fromApiResponse]) as any[];
+  settingData.orgAppTransactionSaveAsMappingList = orgMappings;
 
   const nameMappings = orgMappings.filter((m) => m.Name);
-  const payloadMappings = orgMappings.filter((m) => !m.IsBlankTargetField);
-  const responseMappings = orgMappings.filter((m) => m.IsBlankTargetField);
+  const payloadMappings = orgMappings.filter((m) => !isBlankTargetFieldFlag(m.IsBlankTargetField ?? m.isBlankTargetField));
+  const responseMappings = orgMappings.filter((m) => isBlankTargetFieldFlag(m.IsBlankTargetField ?? m.isBlankTargetField));
 
   const targetApiParamMappingList: ApiParamMappingRow[] = [];
   (settingData.TargetApiInputParameterList || []).forEach((paramName: string) => {

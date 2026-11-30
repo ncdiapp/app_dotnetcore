@@ -21,7 +21,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         readonly TransactionModifierPlugin _modifier = new TransactionModifierPlugin();
 
         [AgentTool("get_current_transaction_config",
-            "Inspect one open form's transaction configuration (units, fields, commands, linked searches). " +
+            "Inspect one open form's transaction configuration (units, fields with sqlToken/messageToken/formulaToken, " +
+            "rootPrimaryKeys, commands, linked searches). " +
             "When HostContext.multiTransaction=true, pass transactionId from HostContext.forms / find_fields.")]
         public string GetCurrentTransactionConfig(
             AgentToolContext context,
@@ -40,8 +41,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("get_unit_fields",
-            "List fields for one unit of the open transaction. Prefer unitId; unitName is a fallback. " +
-            "Do NOT guess unitId when looking up a field by name — use find_fields instead.")]
+            "List fields for one unit of the open transaction (same catalog as Query Builder / Message / Formula token buttons). " +
+            "Each field includes sqlToken/messageToken [TF_{fieldId}_{dbName}], formulaToken, isPrimaryKey, unitKind. " +
+            "Prefer unitId; unitName is a fallback. Do NOT guess unitId — use find_fields.")]
         public string GetUnitFields(
             AgentToolContext context,
             [AgentParam("Unit id from HostContext / get_current_transaction_config / find_fields.")] int? unitId = null,
@@ -55,20 +57,26 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 AppCacheManagerBL.RefreshOnetHierarchyTranscation(txnId);
                 var tx = AppTransactionBL.GetHierarchyTranscationFromDatabase(txnId);
                 if (tx == null) return Fail($"Transaction {txnId} not found.");
-                var units = EntityMapWiring.FlattenUnits(
-                    tx.AppTransactionUnitList ?? Enumerable.Empty<AppTransactionUnitExDto>());
+                var unitMeta = BuildUnitTokenMeta(tx);
                 AppTransactionUnitExDto unit = null;
+                FieldUnitTokenMeta meta = null;
                 if (unitId.HasValue)
-                    unit = units.FirstOrDefault(u => Convert.ToInt32(u.Id) == unitId.Value);
+                {
+                    meta = unitMeta.FirstOrDefault(m => m.UnitId == unitId.Value);
+                    unit = meta?.Unit;
+                }
                 else if (!string.IsNullOrWhiteSpace(unitName))
-                    unit = units.FirstOrDefault(u =>
-                        EntityMapWiring.UnitOrTableMatches(u.UnitDisplayName, unitName) ||
-                        EntityMapWiring.UnitOrTableMatches(u.DataBaseTableName, unitName));
-                if (unit == null)
+                {
+                    meta = unitMeta.FirstOrDefault(m =>
+                        EntityMapWiring.UnitOrTableMatches(m.Unit.UnitDisplayName, unitName) ||
+                        EntityMapWiring.UnitOrTableMatches(m.Unit.DataBaseTableName, unitName));
+                    unit = meta?.Unit;
+                }
+                if (unit == null || meta == null)
                     return Fail("Unit not found. Pass unitId from find_fields or get_current_transaction_config.");
 
                 var fields = (unit.AppTransactionFieldList ?? Enumerable.Empty<AppTransactionFieldExDto>())
-                    .Select(SummarizeField)
+                    .Select(f => SummarizeField(f, meta))
                     .ToList();
                 return JsonConvert.SerializeObject(new
                 {
@@ -77,26 +85,56 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     unitId = unit.Id,
                     unitName = unit.UnitDisplayName,
                     table = unit.DataBaseTableName,
-                    fields
+                    unitKind = meta.UnitKind,
+                    fields,
+                    note = "sqlToken/messageToken match Query Builder & Message template buttons; formulaToken matches Command Formula keypad. Never invent [rootid]."
                 }, Formatting.Indented);
             }
             catch (Exception ex) { return Fail(ex.Message); }
         }
 
         [AgentTool("find_fields",
-            "Search the open form(s) for fields by display name or DB column name across ALL units. " +
-            "Use this when the user asks which table/column a field is on — do NOT guess unitId. " +
-            "Template multi-transaction hosts: results grouped by transaction then unit. " +
-            "Single transaction: grouped by unit only. If multiple matches, list them all or ask_user.")]
+            "Search fields by display name or DB column across units. " +
+            "Default: open HostContext form(s). Optional transactionId searches that Data Model " +
+            "(required for Data Transfer target fields on destinationTransactionId — never invent targetFieldId). " +
+            "Returns sqlToken/messageToken/formulaToken/isPrimaryKey. Do NOT guess unitId/fieldId. " +
+            "For root PK SQL WHERE, prefer isPrimaryKey=true on unitKind=rootMaster.")]
         public string FindFields(
             AgentToolContext context,
             [AgentParam("Display name or DB column name to search (e.g. Country Of Origin, Country_Of_Origin).", isRequired: true)]
-            string name = null)
+            string name = null,
+            [AgentParam("Optional Data Model transactionId (e.g. Data Transfer destination). When set, search that TX instead of only HostContext.")]
+            int? transactionId = null)
         {
             if (string.IsNullOrWhiteSpace(name))
                 return Fail("name is required.");
-            if (!TryResolveHostTransactions(context, out var hosts, out var err))
-                return Fail(err);
+
+            List<HostTxnInfo> hosts;
+            if (transactionId.HasValue && transactionId.Value > 0)
+            {
+                string txName = null;
+                try
+                {
+                    var txOnly = AppTransactionBL.GetHierarchyTranscationFromDatabase(transactionId.Value);
+                    txName = txOnly?.TransactionName;
+                }
+                catch { /* ignore */ }
+                hosts = new List<HostTxnInfo>
+                {
+                    new HostTxnInfo
+                    {
+                        TransactionId = transactionId.Value,
+                        TransactionName = txName,
+                        FormRole = "explicit"
+                    }
+                };
+            }
+            else
+            {
+                if (!TryResolveHostTransactions(context, out var hostList, out var err))
+                    return Fail(err);
+                hosts = hostList;
+            }
 
             try
             {
@@ -111,23 +149,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     var tx = AppTransactionBL.GetHierarchyTranscationFromDatabase(host.TransactionId);
                     if (tx == null) continue;
 
-                    var units = EntityMapWiring.FlattenUnits(
-                        tx.AppTransactionUnitList ?? Enumerable.Empty<AppTransactionUnitExDto>());
+                    var unitMeta = BuildUnitTokenMeta(tx);
                     var unitGroups = new List<object>();
 
-                    foreach (var u in units)
+                    foreach (var meta in unitMeta)
                     {
+                        var u = meta.Unit;
                         var hits = (u.AppTransactionFieldList ?? Enumerable.Empty<AppTransactionFieldExDto>())
                             .Where(f => FieldNameMatches(f, needle))
-                            .Select(f => new
-                            {
-                                fieldId = f.Id,
-                                name = f.DisplayName,
-                                dbName = f.DataBaseFieldName,
-                                controlType = f.ControlType,
-                                entityId = f.EntityId,
-                                isVisible = f.IsVisible
-                            })
+                            .Select(f => SummarizeField(f, meta))
                             .ToList();
                         if (hits.Count == 0) continue;
                         matchCount += hits.Count;
@@ -136,6 +166,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                             unitId = u.Id,
                             unitName = u.UnitDisplayName,
                             table = u.DataBaseTableName,
+                            unitKind = meta.UnitKind,
                             fields = hits
                         });
                     }
@@ -294,63 +325,598 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             return ApplyVisibilityAndFlags(txnId, fieldId, fieldName, unitName, changes);
         }
 
+        [AgentTool("create_transaction_field",
+            "UI Add Temp Field: create an IsTempVariable field on a unit (no ALTER TABLE / no DB column). " +
+            "Use for API response staging then formula-merge into Notes. Prefer unitId; omit unitId = root unit. " +
+            "Preview → ask_user → confirmed=true → request_form_reload. Idempotent on same displayName.")]
+        public string CreateTransactionField(
+            AgentToolContext context,
+            [AgentParam("Field display name, e.g. Sunrise Time.", isRequired: true)] string displayName = null,
+            [AgentParam("Unit id (prefer from get_current_transaction_config). Omit = root unit.")] int? unitId = null,
+            [AgentParam("Unit name/table fallback.")] string unitName = null,
+            [AgentParam("EmAppControlType; default TextBox=2.")] int? controlType = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigUnitFieldService.CreateTempField(
+                txnId, displayName, unitId, unitName, controlType, confirmed, dryRun);
+        }
+
+        [AgentTool("add_existing_table_fields",
+            "UI Add Table Existing Field: map existing DB columns on the unit table to AppTransactionFields. " +
+            "columnNamesJson = JSON array of column names. Columns must already exist on the table — " +
+            "if missing, call alter_table (ADD COLUMN) first, then this tool. " +
+            "Preview → ask_user → confirmed=true → request_form_reload.")]
+        public string AddExistingTableFields(
+            AgentToolContext context,
+            [AgentParam("JSON array of DB column names, e.g. [\"LocationName\",\"SunriseTime\"].", isRequired: true)]
+            string columnNamesJson = null,
+            [AgentParam("Unit id (prefer). Omit = root unit.")] int? unitId = null,
+            [AgentParam("Unit name/table fallback.")] string unitName = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigUnitFieldService.AddExistingTableFields(
+                txnId, unitId, unitName, columnNamesJson, confirmed, dryRun);
+        }
+
+        [AgentTool("remove_transaction_field",
+            "UI Remove Field: delete an AppTransactionField definition (and layout/mapping refs). " +
+            "Does NOT DROP the database column. Prefer set_field_visibility for soft-hide when unsure. " +
+            "Preview → ask_user → confirmed=true → request_form_reload.")]
+        public string RemoveTransactionField(
+            AgentToolContext context,
+            [AgentParam("Field id from find_fields.", isRequired: true)] int? fieldId = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Optional when fieldId uniquely identifies; required if ambiguous.")] int? transactionId = null)
+        {
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err, fieldId))
+                return Fail(err);
+            return FormConfigUnitFieldService.RemoveTransactionField(txnId, fieldId, confirmed, dryRun);
+        }
+
+        [AgentTool("alter_table",
+            "UI Alter Table: run a single ALTER TABLE statement (prefer ADD COLUMN). DDL only — " +
+            "after ADD COLUMN, call add_existing_table_fields with the new column name(s). " +
+            "Example alterSql: ALTER TABLE [dbo].[Crm126_Opportunity] ADD LocationName NVARCHAR(200) NULL. " +
+            "Preview → ask_user → confirmed=true → add_existing_table_fields → request_form_reload.")]
+        public string AlterTable(
+            AgentToolContext context,
+            [AgentParam("Table name, e.g. Crm126_Opportunity or dbo.Crm126_Opportunity.", isRequired: true)]
+            string tableName = null,
+            [AgentParam("Single ALTER TABLE statement beginning with ALTER TABLE.", isRequired: true)]
+            string alterSql = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigUnitFieldService.AlterTable(txnId, tableName, alterSql, confirmed, dryRun);
+        }
+
         [AgentTool("get_commands",
-            "List commands configured on the open transaction.")]
+            "List Operation Task commands on the open transaction (id, name, actionType).")]
         public string GetCommands(
             AgentToolContext context,
             [AgentParam("Required when HostContext lists multiple transactions.")] int? transactionId = null)
         {
             if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
                 return Fail(err);
-            try
-            {
-                var tx = AppTransactionBL.GetHierarchyTranscationFromDatabase(txnId);
-                if (tx == null) return Fail($"Transaction {txnId} not found.");
-                var cmds = (tx.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>())
-                    .Select(c => new
-                    {
-                        id = c.Id,
-                        name = c.Name ?? c.DisplayName
-                    }).ToList();
-                return JsonConvert.SerializeObject(new { ok = true, transactionId = txnId, commands = cmds }, Formatting.Indented);
-            }
-            catch (Exception ex) { return Fail(ex.Message); }
+            return FormConfigCommandDataTransferService.GetCommands(txnId);
+        }
+
+        [AgentTool("get_command_detail",
+            "Full detail for one Operation Task command (options / ActionAttribute / SQL text fields).")]
+        public string GetCommandDetail(
+            AgentToolContext context,
+            [AgentParam("Command id.", isRequired: true)] int? commandId = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!commandId.HasValue) return Fail("commandId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigCommandDataTransferService.GetCommandDetail(txnId, commandId.Value);
+        }
+
+        [AgentTool("upsert_command",
+            "Create or update a Data Model Operation. Preview → ask_user → confirmed=true → request_form_reload. " +
+            "actionType MUST be EmAppTransactionCommandType (NOT Link Target 1=Edit/2=Create). " +
+            "Common: 50=Refresh, 49=Save, 42=Execute SQL, 43=Data Transfer, 59=Call API, " +
+            "200=Composition, 54=Close Window, 60/61/62=Send Message, 57=Command Formula, 205=Validate Required. " +
+            "For actionType 43 (Execute Data Transfer): optionsJson.dataTransferSettingId = setting id from " +
+            "upsert_data_transfer / get_data_transfers (UI Data Transfer Setting column — NOT ParamId1). " +
+            "Optional isNeedToOpenNewForm:true (UI Need To Open Form). " +
+            "For actionType 42: put SQL in notificationMessage; resolve live tokens via find_fields/get_unit_fields/get_current_transaction_config " +
+            "(sqlToken like [TF_3499_OpportunityId]). UPDATE/DELETE must WHERE the current row — usually rootPrimaryKeys[].sqlToken. " +
+            "Never invent [rootid] or omit WHERE. Message templates use messageToken. " +
+            "For actionType 57 (Command Formula): put expression in optionsJson.executionFormulaUI (ActionAttribute) — NOT notificationMessage. " +
+            "Resolve left side via find_fields → formulaToken ([DbColumn_fieldId]); datetime = [Now] or [Today]. " +
+            "Example: [Notes_3499] = [Now]. Never Format(Now(),…), bare Notes=, or update_unit_formula (that is Calculation Flow). " +
+            "For actionType 53 (Navigate To Search): optionsJson.linkedSearchId MUST be an existing unit Linked Search binding id " +
+            "from get_linked_searches / upsert_linked_search return — never invent 1 or AppSearch.SearchId. " +
+            "If get_linked_searches is empty: list_available_searches → upsert_linked_search first. " +
+            "For actionType 200: create Private children first, then optionsJson.childActionList:[{commandId,sort},…]. " +
+            "Empty ChildActionList = empty Child Operations grid; do not put SQL on the composition parent. " +
+            "For Send Message/SMS 60–63: destination field ids + notificationMessage body; 60–62 also need notificationSubject " +
+            "(or rich text: isUseRichTextMessageTemplate:true + messageTemplateId). " +
+            "Message body: use real line breaks in JSON (escaped as \\n in JSON → real newline after parse), or HTML <br />. " +
+            "Never put the two characters backslash-n as visible text — that shows as \\n in the sent email. " +
+            "63 SMS: smsMessageToPhoneNumberFiledId (or phoneNumberFieldId); body only (no subject UI). " +
+            "61 Email: emailAddressFieldId. 60 UserId: userIdFieldId. 62 Partner: partnerIdFieldId and/or toEmailAddress. " +
+            "Optional 60–62: isAttachAllFormFilesToMessage. Message Link childActionList is Partner (62) only — not 61. " +
+            "optionsJson: linkToUI, isShowOnTopMenu, isAutoExecuteOnFormOpen, actionFlowOrder, childActionList, " +
+            "executionFormulaUI (57), linkedSearchId (53), notificationSubject, smsMessageToPhoneNumberFiledId (63), " +
+            "isUseRichTextMessageTemplate, isAttachAllFormFilesToMessage, actionAttribute{…}. Does NOT execute the command.")]
+        public string UpsertCommand(
+            AgentToolContext context,
+            [AgentParam("Existing command id for update; omit to create.")] int? commandId = null,
+            [AgentParam("Command display name (required on create).")] string name = null,
+            [AgentParam("EmAppTransactionCommandType int (required on create). Examples: Refresh=50, Save=49, ExecuteSQLStatement=42, CommandFormula=57. NEVER use 1 (that is Link Target Edit, not a command type).")] int? actionType = null,
+            [AgentParam("SQL body for type 42, or message/notification body for messaging types. NOT for type 57 — use optionsJson.executionFormulaUI. Use [TF_{fieldId}_{dbName}] from sqlToken/messageToken — never [rootid].")] string notificationMessage = null,
+            [AgentParam("JSON options: linkToUI, childActionList, executionFormulaUI (57), notificationSubject, destination field ids (60–63), isUseRichTextMessageTemplate, messageTemplateId, isAttachAllFormFilesToMessage, toEmailAddress (62), actionAttribute{…}.")] string optionsJson = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            var kbErr = AgentCommandsKbSessionStore.RequireLoadedOrError(context?.ChatSessionKey);
+            if (kbErr != null) return Fail(kbErr);
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigCommandDataTransferService.UpsertCommand(
+                txnId, commandId, name, actionType, notificationMessage, optionsJson, confirmed, dryRun);
+        }
+
+        [AgentTool("delete_command",
+            "Delete an Operation Task command. Preview → ask_user → confirmed=true. Then request_form_reload.")]
+        public string DeleteCommand(
+            AgentToolContext context,
+            [AgentParam("Command id.", isRequired: true)] int? commandId = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!commandId.HasValue) return Fail("commandId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigCommandDataTransferService.DeleteCommand(txnId, commandId.Value, confirmed, dryRun);
+        }
+
+        [AgentTool("get_data_transfers",
+            "List Internal Data Transfer settings on the open transaction.")]
+        public string GetDataTransfers(
+            AgentToolContext context,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigCommandDataTransferService.GetDataTransfers(txnId);
+        }
+
+        [AgentTool("get_data_transfer_detail",
+            "Detail + mappings + mappingHints + sourceFields/destinationFields catalogs (fieldId,name,dbName,unitName). " +
+            "For DM→DM use only destinationFields[].fieldId as targetFieldId — never invent ids.")]
+        public string GetDataTransferDetail(
+            AgentToolContext context,
+            [AgentParam("DataTransfer setting id.", isRequired: true)] int? dataTransferId = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!dataTransferId.HasValue) return Fail("dataTransferId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigCommandDataTransferService.GetDataTransferDetail(txnId, dataTransferId.Value);
+        }
+
+        [AgentTool("upsert_data_transfer",
+            "Create/update Internal Data Transfer. Types: 1=ToMessageTemplate, 2=DataModel→DataModel (default create), " +
+            "3=Api→DataModel, 4=DataModel→Api. Type 2/3 require destinationTransactionId. " +
+            "mappingsJson FULL REPLACE: [{sourceFieldId,targetFieldId,…}]; [] clears; omit=unchanged. " +
+            "targetFieldId MUST be a field on destinationTransactionId (get_data_transfer_detail.destinationFields " +
+            "or find_fields(name, transactionId=destination)). Never invent ids or copy sourceFieldId as target. " +
+            "Invalid ids are rejected. Creating a setting alone does NOT set Operation→Data Transfer Setting (stays None). " +
+            "Pass bindToCommandId (Execute Data Transfer command id, e.g. 38) to set command.DataTransferSettingId in the same save; " +
+            "optional isNeedToOpenNewForm. Or call upsert_command(optionsJson.dataTransferSettingId) after. " +
+            "Do NOT claim command bound until get_command_detail shows dataTransferSettingId. " +
+            "Type 4: internalCode=API op id. Preview→ask_user→confirmed=true→request_form_reload.")]
+        public string UpsertDataTransfer(
+            AgentToolContext context,
+            [AgentParam("Existing id for update; omit to create.")] int? dataTransferId = null,
+            [AgentParam("Description / name (required on create).")] string description = null,
+            [AgentParam("Internal code; for API types = API operation id string.")] string internalCode = null,
+            [AgentParam("EmAppTransactionDataTransferType: 1 MessageTemplate, 2 DM↔DM, 3 Api→DM, 4 DM→Api.")] int? transferTypeId = null,
+            [AgentParam("Destination transaction id (DM target for types 2/3).")] int? destinationTransactionId = null,
+            [AgentParam("JSON array full-replace of mappings; [] clears; omit = leave unchanged.")] string mappingsJson = null,
+            [AgentParam("Execute Data Transfer command id to bind (sets UI Data Transfer Setting). Preferred over a separate upsert_command).")]
+            int? bindToCommandId = null,
+            [AgentParam("When bindToCommandId is set: UI Need To Open Form (default true for DM→DM).")] bool? isNeedToOpenNewForm = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            var kbErr = AgentCommandsKbSessionStore.RequireLoadedOrError(context?.ChatSessionKey);
+            if (kbErr != null) return Fail(kbErr);
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigCommandDataTransferService.UpsertDataTransfer(
+                txnId, dataTransferId, description, internalCode, transferTypeId,
+                destinationTransactionId, mappingsJson, confirmed, dryRun,
+                bindToCommandId, isNeedToOpenNewForm);
+        }
+
+        [AgentTool("delete_data_transfer",
+            "Delete a Data Transfer setting. Preview → ask_user → confirmed=true → request_form_reload.")]
+        public string DeleteDataTransfer(
+            AgentToolContext context,
+            [AgentParam("DataTransfer setting id.", isRequired: true)] int? dataTransferId = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!dataTransferId.HasValue) return Fail("dataTransferId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigCommandDataTransferService.DeleteDataTransfer(txnId, dataTransferId.Value, confirmed, dryRun);
+        }
+
+        [AgentTool("get_data_loads",
+            "List Transaction Data Load rules on the open transaction (optional filter by unitId).")]
+        public string GetDataLoads(
+            AgentToolContext context,
+            [AgentParam("Optional TransactionUnitId filter.")] int? unitId = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigDataLoadService.GetDataLoads(txnId, unitId);
+        }
+
+        [AgentTool("get_data_load_detail",
+            "Detail for one Data Load: header, conditionMappings, fieldMappings, and dataset columns when DataSetId is set.")]
+        public string GetDataLoadDetail(
+            AgentToolContext context,
+            [AgentParam("DataLoad id.", isRequired: true)] int? dataLoadId = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!dataLoadId.HasValue) return Fail("dataLoadId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigDataLoadService.GetDataLoadDetail(txnId, dataLoadId.Value);
+        }
+
+        [AgentTool("list_available_datasets",
+            "List tenant datasets for Data Load DataSetId picking (optional nameContains, take).")]
+        public string ListAvailableDatasets(
+            AgentToolContext context,
+            [AgentParam("Optional name/description filter.")] string nameContains = null,
+            [AgentParam("Max rows (default 50, max 200).")] int? take = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigDataLoadService.ListAvailableDatasets(txnId, nameContains, take);
+        }
+
+        [AgentTool("get_dataset_columns",
+            "List query columns for a dataset (use as dbColumnName in Data Load mappings).")]
+        public string GetDatasetColumns(
+            AgentToolContext context,
+            [AgentParam("Dataset id.", isRequired: true)] int? dataSetId = null)
+        {
+            if (!dataSetId.HasValue) return Fail("dataSetId is required.");
+            return FormConfigDataLoadService.GetDatasetColumns(dataSetId.Value);
+        }
+
+        [AgentTool("upsert_data_load",
+            "Create/update Transaction Data Load (header + optional conditionMappingsJson / fieldMappingsJson). " +
+            "Create requires unitId, loadName, dataSetId. loadOrder (UI Sort/Load Order) optional on create — defaults to max existing + 1. " +
+            "Each mappings JSON is full-replace for that side; [] clears; omit leaves that side unchanged. " +
+            "condition: [{transactionFieldId, dbColumnName, whereClause}]; field: [{transactionFieldId, dbColumnName}]. " +
+            "Preview → ask_user → confirmed=true → request_form_reload.")]
+        public string UpsertDataLoad(
+            AgentToolContext context,
+            [AgentParam("Existing DataLoad id for update; omit to create.")] int? dataLoadId = null,
+            [AgentParam("TransactionUnitId (required on create).")] int? unitId = null,
+            [AgentParam("Load name (required on create).")] string loadName = null,
+            [AgentParam("Description.")] string description = null,
+            [AgentParam("Dataset id (required on create).")] int? dataSetId = null,
+            [AgentParam("Load Order / Sort Order. On create, omit to auto-assign max existing + 1.")] int? loadOrder = null,
+            [AgentParam("Auto-run when opening edit form.")] bool? isAutoExecutedWhenOpenEditForm = null,
+            [AgentParam("Auto-run before initial cascading.")] bool? isAutoExecuteBeforeInitialCascading = null,
+            [AgentParam("JSON array full-replace of condition mappings; [] clears; omit = leave.")] string conditionMappingsJson = null,
+            [AgentParam("JSON array full-replace of field value mappings; [] clears; omit = leave.")] string fieldMappingsJson = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            var kbErr = AgentCommandsKbSessionStore.RequireLoadedOrError(context?.ChatSessionKey);
+            if (kbErr != null) return Fail(kbErr);
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigDataLoadService.UpsertDataLoad(
+                txnId, dataLoadId, unitId, loadName, description, dataSetId, loadOrder,
+                isAutoExecutedWhenOpenEditForm, isAutoExecuteBeforeInitialCascading,
+                conditionMappingsJson, fieldMappingsJson, confirmed, dryRun);
+        }
+
+        [AgentTool("delete_data_load",
+            "Delete a Transaction Data Load rule. Preview → ask_user → confirmed=true → request_form_reload.")]
+        public string DeleteDataLoad(
+            AgentToolContext context,
+            [AgentParam("DataLoad id.", isRequired: true)] int? dataLoadId = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!dataLoadId.HasValue) return Fail("dataLoadId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigDataLoadService.DeleteDataLoad(txnId, dataLoadId.Value, confirmed, dryRun);
+        }
+
+        [AgentTool("get_message_templates",
+            "List transaction Message Templates (AppMessage MessgaeScopeType=MessageTemplate) for the open TX. " +
+            "Use messageTemplateId with upsert_command actionType 74 (Print From Message Template).")]
+        public string GetMessageTemplates(
+            AgentToolContext context,
+            [AgentParam("Optional name/subject filter.")] string nameContains = null,
+            [AgentParam("Max rows (default 100, max 200).")] int? take = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigMessageTemplateService.GetMessageTemplates(txnId, nameContains, take);
+        }
+
+        [AgentTool("get_message_template_detail",
+            "Detail for one Message Template (subject, body, name/Bcclist, tokens hints).")]
+        public string GetMessageTemplateDetail(
+            AgentToolContext context,
+            [AgentParam("Message template Id.", isRequired: true)] int? messageTemplateId = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!messageTemplateId.HasValue) return Fail("messageTemplateId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigMessageTemplateService.GetMessageTemplateDetail(txnId, messageTemplateId.Value);
+        }
+
+        [AgentTool("upsert_message_template",
+            "Create/update a transaction Message Template (not a sent message). " +
+            "Create: pass subject and/or name (name→Bcclist picker label), body (HTML/text with messageToken). " +
+            "Then bind with upsert_command actionType 74 optionsJson.messageTemplateId. " +
+            "Preview → ask_user → confirmed=true → request_form_reload.")]
+        public string UpsertMessageTemplate(
+            AgentToolContext context,
+            [AgentParam("Existing template id for update; omit to create.")] int? messageTemplateId = null,
+            [AgentParam("Display name stored in Bcclist (picker prefers this).")] string name = null,
+            [AgentParam("Subject (required if name empty on create).")] string subject = null,
+            [AgentParam("Template body HTML/text; use find_fields messageToken.")] string body = null,
+            [AgentParam("Optional To list (usually empty for templates).")] string toList = null,
+            [AgentParam("Optional Cc list.")] string ccList = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            var kbErr = AgentCommandsKbSessionStore.RequireLoadedOrError(context?.ChatSessionKey);
+            if (kbErr != null) return Fail(kbErr);
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigMessageTemplateService.UpsertMessageTemplate(
+                txnId, messageTemplateId, name, subject, body, toList, ccList, confirmed, dryRun);
+        }
+
+        [AgentTool("delete_message_template",
+            "Delete a transaction Message Template. Preview → ask_user → confirmed=true → request_form_reload.")]
+        public string DeleteMessageTemplate(
+            AgentToolContext context,
+            [AgentParam("Message template Id.", isRequired: true)] int? messageTemplateId = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!messageTemplateId.HasValue) return Fail("messageTemplateId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigMessageTemplateService.DeleteMessageTemplate(
+                txnId, messageTemplateId.Value, confirmed, dryRun);
         }
 
         [AgentTool("get_linked_searches",
-            "List Linked Search configurations on units of the open transaction.")]
+            "List unit Linked Search bindings (AppTransactionUnitLinkedSearch). " +
+            "Each item.linkedSearchId is for upsert_command actionType 53 — NOT AppSearch.SearchId. " +
+            "Also returns filterMappings (Search Filter→Form Field) and availableSearchFilters for mapping. " +
+            "To map form CustomerId → search Customer filter: upsert_linked_search(linkedSearchId, filterMappingsJson) — NOT command ParamId1.")]
         public string GetLinkedSearches(
             AgentToolContext context,
             [AgentParam("Required when HostContext lists multiple transactions.")] int? transactionId = null)
         {
             if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
                 return Fail(err);
-            try
-            {
-                AppCacheManagerBL.RefreshOnetHierarchyTranscation(txnId);
-                var tx = AppTransactionBL.GetHierarchyTranscationFromDatabase(txnId);
-                if (tx == null) return Fail($"Transaction {txnId} not found.");
-                var units = EntityMapWiring.FlattenUnits(
-                    tx.AppTransactionUnitList ?? Enumerable.Empty<AppTransactionUnitExDto>());
-                var list = new List<object>();
-                foreach (var u in units)
-                {
-                    foreach (var ls in u.AppTransactionUnitLinkedSearchList
-                             ?? Enumerable.Empty<AppTransactionUnitLinkedSearchExDto>())
-                    {
-                        list.Add(new
-                        {
-                            unitId = u.Id,
-                            unitName = u.UnitDisplayName,
-                            id = ls.Id,
-                            name = ls.Name,
-                            searchId = ls.SearchId
-                        });
-                    }
-                }
-                return JsonConvert.SerializeObject(new { ok = true, transactionId = txnId, linkedSearches = list }, Formatting.Indented);
-            }
-            catch (Exception ex) { return Fail(ex.Message); }
+            return FormConfigCommandDataTransferService.GetLinkedSearches(txnId);
+        }
+
+        [AgentTool("list_available_searches",
+            "List real AppSearch definitions for this transaction's SaasApplication (searchId, name, searchViewId, dataSetId). " +
+            "Use BEFORE upsert_linked_search — pass searchId only (never dataSetId / transactionId / unitId / invent 1). " +
+            "Optional nameContains filter. Returns up to take rows (default 40).")]
+        public string ListAvailableSearches(
+            AgentToolContext context,
+            [AgentParam("Optional case-insensitive name filter.")] string nameContains = null,
+            [AgentParam("Max rows (default 40, max 100).")] int? take = null,
+            [AgentParam("Required when HostContext lists multiple transactions.")] int? transactionId = null)
+        {
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigCommandDataTransferService.ListAvailableSearches(txnId, nameContains, take);
+        }
+
+        [AgentTool("upsert_linked_search",
+            "Create/update unit Linked Search binding (AppTransactionUnitLinkedSearch). " +
+            "UPDATE existing: get_linked_searches → pass linkedSearchId (required) + filterMappingsJson. " +
+            "Never create a second binding for the same searchId when one already exists on the unit. " +
+            "Create only when get_linked_searches has no row for that search: list_available_searches → upsert_linked_search(unitId, searchId, name). " +
+            "Search Mapping (UI Search Filter←Form Field): filterMappingsJson=" +
+            "[{\"searchFilter\":\"Customer\",\"formField\":\"CustomerId\"}]. " +
+            "To undo/clear mappings only: filterMappingsJson=[] on the same linkedSearchId — NEVER delete_linked_search + recreate. " +
+            "NEVER command ParamId1 / invent linkedSearchId. " +
+            "Defaults: Action=3, UsageType=102, SearchViewId from AppSearch, Sort=max+1. " +
+            "Preview → ask_user → confirmed=true → request_form_reload.")]
+        public string UpsertLinkedSearch(
+            AgentToolContext context,
+            [AgentParam("Unit id (prefer root master unitId from get_current_transaction_config).", isRequired: true)] int? unitId = null,
+            [AgentParam("Existing linked-search binding id for update.")] int? linkedSearchId = null,
+            [AgentParam("Display name for the binding.")] string name = null,
+            [AgentParam("AppSearch.SearchId from list_available_searches (required on create).")] int? searchId = null,
+            [AgentParam("EmAppLinkedSearchAction: 1=AddGridRows, 2=UpdateFormData, 3=Open Search (default).")] int? action = null,
+            [AgentParam("Optional extra DTO fields as JSON.")] string changesJson = null,
+            [AgentParam("Search Mapping JSON array: {searchFieldId,transactionFieldId} or {searchFilter,formField}. Pass [] to clear all mappings without deleting the Linked Search.")] string filterMappingsJson = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            var kbErr = AgentCommandsKbSessionStore.RequireLoadedOrError(context?.ChatSessionKey);
+            if (kbErr != null) return Fail(kbErr);
+            if (!unitId.HasValue) return Fail("unitId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigCommandDataTransferService.UpsertLinkedSearch(
+                txnId, unitId.Value, linkedSearchId, name, searchId, action, changesJson, filterMappingsJson, confirmed, dryRun);
+        }
+
+        [AgentTool("delete_linked_search",
+            "Delete a unit Linked Search binding. Preview → ask_user → confirmed=true → request_form_reload.")]
+        public string DeleteLinkedSearch(
+            AgentToolContext context,
+            [AgentParam("Linked search id.", isRequired: true)] int? linkedSearchId = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!linkedSearchId.HasValue) return Fail("linkedSearchId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            return FormConfigCommandDataTransferService.DeleteLinkedSearch(txnId, linkedSearchId.Value, confirmed, dryRun);
+        }
+
+        [AgentTool("get_link_targets",
+            "List AppFormLinkTarget menus on a Transaction Unit (usageType 101=LinkToForm, 5=System page). " +
+            "Prefer unitId. Distinct from Linked Search.")]
+        public string GetLinkTargets(
+            AgentToolContext context,
+            [AgentParam("Unit id (preferred).")] int? unitId = null,
+            [AgentParam("Optional usageType filter (101 or 5).")] int? usageType = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            if (!unitId.HasValue)
+                return Fail("unitId is required. Pass from get_current_transaction_config.");
+            if (!UnitBelongsToOpenTxn(txnId, unitId.Value))
+                return Fail($"unitId {unitId} is not on transaction {txnId}.");
+            return AppFormLinkTargetConfigService.List(
+                (int)EmAppLinkTargetSourceType.TransactionUnit, unitId.Value, usageType);
+        }
+
+        [AgentTool("get_link_target_detail",
+            "Full AppFormLinkTarget row (mappings, destination TX/Search/route, DT id, popup…).")]
+        public string GetLinkTargetDetail(
+            AgentToolContext context,
+            [AgentParam("LinkTarget id.", isRequired: true)] int? linkTargetId = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!linkTargetId.HasValue) return Fail("linkTargetId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out _, out var err))
+                return Fail(err);
+            return AppFormLinkTargetConfigService.Detail(linkTargetId.Value);
+        }
+
+        [AgentTool("upsert_link_target",
+            "Create/update Transaction Unit Link Target menu. usageType default 101 (LinkToForm) needs linkTargetTransactionId; " +
+            "5 needs linkTargetUrlOrRouteCode. actionType: 1=Edit 2=Create 3=Delete 5=Preview 13=CreateFromExisting. " +
+            "Preview → ask_user → confirmed=true → request_form_reload.")]
+        public string UpsertLinkTarget(
+            AgentToolContext context,
+            [AgentParam("Unit id.", isRequired: true)] int? unitId = null,
+            [AgentParam("Existing linkTargetId for update.")] int? linkTargetId = null,
+            [AgentParam("101=LinkToForm (default), 5=System page/route.")] int? usageType = null,
+            [AgentParam("1=Edit 2=Create 3=Delete 5=Preview 13=CreateFromExisting.")] int? actionType = null,
+            [AgentParam("Menu caption.")] string navigationActionName = null,
+            [AgentParam("Destination transaction id (LinkToForm).")] int? linkTargetTransactionId = null,
+            [AgentParam("Destination transaction group id.")] int? linkTargetTransactionGroupId = null,
+            [AgentParam("Destination search id (rare on TX unit).")] int? linkTargetSearchId = null,
+            [AgentParam("Route/URL for system page.")] string linkTargetUrlOrRouteCode = null,
+            [AgentParam("Optional Data Transfer setting id.")] int? dataTransferSettingId = null,
+            [AgentParam("Sort order.")] int? sort = null,
+            [AgentParam("Open as popup.")] bool? isPopup = null,
+            [AgentParam("Popup width.")] int? popupWidth = null,
+            [AgentParam("Popup height.")] int? popupHeight = null,
+            [AgentParam("Icon class name.")] string iconName = null,
+            [AgentParam("Menu group name.")] string groupName = null,
+            [AgentParam("Source column type enum.")] int? sourceColumnType = null,
+            [AgentParam("Source column 1 (TX field map).")] string sourceColumn1 = null,
+            [AgentParam("Source column 2.")] string sourceColumn2 = null,
+            [AgentParam("Source column 3.")] string sourceColumn3 = null,
+            [AgentParam("Target column 1.")] string targetColumn1 = null,
+            [AgentParam("Target column 2.")] string targetColumn2 = null,
+            [AgentParam("Target column 3.")] string targetColumn3 = null,
+            [AgentParam("Layout display mode.")] int? layoutDisplayMode = null,
+            [AgentParam("OtherSettings JSON.")] string otherSettingsJson = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!unitId.HasValue) return Fail("unitId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            if (!UnitBelongsToOpenTxn(txnId, unitId.Value))
+                return Fail($"unitId {unitId} is not on transaction {txnId}.");
+            return AppFormLinkTargetConfigService.Upsert(
+                (int)EmAppLinkTargetSourceType.TransactionUnit, unitId.Value, linkTargetId,
+                usageType, actionType, navigationActionName,
+                linkTargetTransactionId, linkTargetTransactionGroupId, linkTargetSearchId,
+                linkTargetUrlOrRouteCode, dataTransferSettingId, sort, isPopup, popupWidth, popupHeight,
+                iconName, groupName, sourceColumnType,
+                sourceColumn1, sourceColumn2, sourceColumn3,
+                targetColumn1, targetColumn2, targetColumn3,
+                null, null, null, null, null, null,
+                layoutDisplayMode, otherSettingsJson, confirmed, dryRun);
+        }
+
+        [AgentTool("delete_link_target",
+            "Delete a Transaction Unit Link Target. Preview → ask_user → confirmed=true → request_form_reload.")]
+        public string DeleteLinkTarget(
+            AgentToolContext context,
+            [AgentParam("Unit id that owns the menu.", isRequired: true)] int? unitId = null,
+            [AgentParam("LinkTarget id.", isRequired: true)] int? linkTargetId = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null,
+            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+        {
+            if (!unitId.HasValue) return Fail("unitId is required.");
+            if (!linkTargetId.HasValue) return Fail("linkTargetId is required.");
+            if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
+                return Fail(err);
+            if (!UnitBelongsToOpenTxn(txnId, unitId.Value))
+                return Fail($"unitId {unitId} is not on transaction {txnId}.");
+            return AppFormLinkTargetConfigService.Delete(
+                (int)EmAppLinkTargetSourceType.TransactionUnit, unitId.Value, linkTargetId.Value, confirmed, dryRun);
+        }
+
+        static bool UnitBelongsToOpenTxn(int transactionId, int unitId)
+        {
+            AppCacheManagerBL.RefreshOnetHierarchyTranscation(transactionId);
+            var tx = AppTransactionBL.GetHierarchyTranscationFromDatabase(transactionId);
+            if (tx == null) return false;
+            var units = EntityMapWiring.FlattenUnits(
+                tx.AppTransactionUnitList ?? Enumerable.Empty<AppTransactionUnitExDto>());
+            return units.Any(u => Convert.ToInt32(u.Id) == unitId);
         }
 
         [AgentTool("get_unit_formulas",
@@ -574,8 +1140,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         static object BuildConfigSnapshot(AppTransactionExDto tx)
         {
-            var units = EntityMapWiring.FlattenUnits(
-                tx.AppTransactionUnitList ?? Enumerable.Empty<AppTransactionUnitExDto>());
+            var unitMeta = BuildUnitTokenMeta(tx);
+            var rootPrimaryKeys = unitMeta
+                .Where(m => m.UnitKind == "rootMaster")
+                .SelectMany(m => (m.Unit.AppTransactionFieldList ?? Enumerable.Empty<AppTransactionFieldExDto>())
+                    .Where(f => f.IsPrimaryKey)
+                    .Select(f => SummarizeField(f, m)))
+                .ToList();
+
             return new
             {
                 ok = true,
@@ -584,30 +1156,135 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 transactionId = tx.Id,
                 transactionName = tx.TransactionName,
                 saasApplicationId = tx.SaasApplicationId,
-                units = units.Select(u => new
+                rootPrimaryKeys,
+                tokenGuide = new
                 {
-                    unitId = u.Id,
-                    name = u.UnitDisplayName,
-                    table = u.DataBaseTableName,
-                    fieldCount = u.AppTransactionFieldList?.Count ?? 0,
-                    fields = (u.AppTransactionFieldList ?? Enumerable.Empty<AppTransactionFieldExDto>())
-                        .Select(SummarizeField).ToList()
+                    sqlAndMessage = "[TF_{fieldId}_{dbName}] — Query Builder Form Root / Grid buttons and Message template field buttons (sqlToken / messageToken).",
+                    formula = "[DbColumn_fieldId] on rootMaster; [Table.DbColumn_fieldId] on masterSibling/childGrid (formulaToken). Store in optionsJson.executionFormulaUI for actionType 57.",
+                    builtinsSql = new[] { "[CurrentUserId]", "[CurrentPartnerId]", "[CurrentUserName]", "GETDATE()", "GETUTCDATE()" },
+                    builtinsMessage = new[] { "[Today]", "[CurrentDatetime]", "[CurrentUserName]", "[CurrentUserId]", "[CurrentPartnerId]", "[CurrentPkValue]", "[ApplicationURL]" },
+                    builtinsFormula = new[] { "[Now]", "[Today]", "[CurrentUserId]", "[CurrentPartnerId]", "[CurrentUserIPAddress]" },
+                    neverInvent = new[] { "[rootid]", "[TF_ColumnOnly]", "bare column without TF_ prefix for runtime form values", "Format(Now(),…)", "Notes = … (use formulaToken)" }
+                },
+                units = unitMeta.Select(m => new
+                {
+                    unitId = m.Unit.Id,
+                    name = m.Unit.UnitDisplayName,
+                    table = m.Unit.DataBaseTableName,
+                    unitKind = m.UnitKind,
+                    parentTable = m.ParentTable,
+                    fieldCount = m.Unit.AppTransactionFieldList?.Count ?? 0,
+                    fields = (m.Unit.AppTransactionFieldList ?? Enumerable.Empty<AppTransactionFieldExDto>())
+                        .Select(f => SummarizeField(f, m)).ToList()
                 }).ToList()
             };
         }
 
-        static object SummarizeField(AppTransactionFieldExDto f) => new
+        sealed class FieldUnitTokenMeta
         {
-            fieldId = f.Id,
-            name = f.DisplayName,
-            dbName = f.DataBaseFieldName,
-            controlType = f.ControlType,
-            entityId = f.EntityId,
-            isVisible = f.IsVisible,
-            isReadonly = f.IsReadonly,
-            isAllowEmpty = f.IsAllowEmpty,
-            defaultValue = f.DefaultValue
-        };
+            public int UnitId;
+            public AppTransactionUnitExDto Unit;
+            public string UnitKind; // rootMaster | masterSibling | childGrid
+            public string ParentTable;
+        }
+
+        /// <summary>
+        /// Mirrors Command Query Builder / Message / Formula unit layering
+        /// (Form Root Level Fields vs Grid {unit} Columns vs sibling units).
+        /// </summary>
+        static List<FieldUnitTokenMeta> BuildUnitTokenMeta(AppTransactionExDto tx)
+        {
+            var list = new List<FieldUnitTokenMeta>();
+            foreach (var root in tx.AppTransactionUnitList ?? Enumerable.Empty<AppTransactionUnitExDto>())
+            {
+                if (root?.Id == null) continue;
+                var kind = root.IsMasterSiblingUnit == true ? "masterSibling" : "rootMaster";
+                list.Add(new FieldUnitTokenMeta
+                {
+                    UnitId = Convert.ToInt32(root.Id),
+                    Unit = root,
+                    UnitKind = kind,
+                    ParentTable = null
+                });
+                foreach (var child in root.Children ?? Enumerable.Empty<AppTransactionUnitExDto>())
+                {
+                    if (child?.Id == null) continue;
+                    list.Add(new FieldUnitTokenMeta
+                    {
+                        UnitId = Convert.ToInt32(child.Id),
+                        Unit = child,
+                        UnitKind = "childGrid",
+                        ParentTable = root.DataBaseTableName
+                    });
+                }
+            }
+            return list;
+        }
+
+        static string ResolveDbColumn(AppTransactionFieldExDto f) =>
+            !string.IsNullOrWhiteSpace(f?.DataBaseFieldName)
+                ? f.DataBaseFieldName
+                : (!string.IsNullOrWhiteSpace(f?.DisplayName) ? f.DisplayName : $"Field_{f?.Id}");
+
+        /// <summary>Same string Query Builder inserts for SQL / Message template field buttons.</summary>
+        static string BuildSqlOrMessageToken(AppTransactionFieldExDto f)
+        {
+            if (f?.Id == null) return null;
+            return $"[TF_{f.Id}_{ResolveDbColumn(f)}]";
+        }
+
+        /// <summary>Same string Command Formula keypad inserts (Angular FormulaDisplayName).</summary>
+        static string BuildFormulaToken(AppTransactionFieldExDto f, FieldUnitTokenMeta meta)
+        {
+            if (f?.Id == null) return null;
+            var db = ResolveDbColumn(f);
+            var isTemp = f.IsTempVariable == true;
+            var unitTable = meta?.Unit?.DataBaseTableName ?? meta?.Unit?.UnitDisplayName ?? "";
+            if (meta != null && (meta.UnitKind == "childGrid" || meta.UnitKind == "masterSibling"))
+            {
+                var prefix = string.IsNullOrWhiteSpace(unitTable) ? "" : unitTable + ".";
+                return isTemp ? $"[{prefix}{db}]" : $"[{prefix}{db}_{f.Id}]";
+            }
+            return isTemp ? $"[{db}]" : $"[{db}_{f.Id}]";
+        }
+
+        static string BuildShortLabel(AppTransactionFieldExDto f, FieldUnitTokenMeta meta)
+        {
+            var db = ResolveDbColumn(f);
+            if (meta == null) return db;
+            if (meta.UnitKind == "childGrid")
+                return $"Grid:{(meta.ParentTable ?? meta.Unit?.DataBaseTableName ?? "")}.{db}";
+            if (meta.UnitKind == "masterSibling")
+                return $"{meta.Unit?.DataBaseTableName ?? meta.Unit?.UnitDisplayName}.{db}";
+            return db;
+        }
+
+        static object SummarizeField(AppTransactionFieldExDto f, FieldUnitTokenMeta meta)
+        {
+            var sqlToken = BuildSqlOrMessageToken(f);
+            return new
+            {
+                fieldId = f.Id,
+                name = f.DisplayName,
+                dbName = f.DataBaseFieldName,
+                shortLabel = BuildShortLabel(f, meta),
+                controlType = f.ControlType,
+                entityId = f.EntityId,
+                isVisible = f.IsVisible,
+                isReadonly = f.IsReadonly,
+                isAllowEmpty = f.IsAllowEmpty,
+                isPrimaryKey = f.IsPrimaryKey,
+                isTempVariable = f.IsTempVariable == true,
+                unitId = meta?.UnitId,
+                unitKind = meta?.UnitKind,
+                // Query Builder / Message template field button value
+                sqlToken,
+                messageToken = sqlToken,
+                // Command Formula keypad value (different syntax)
+                formulaToken = BuildFormulaToken(f, meta),
+                defaultValue = f.DefaultValue
+            };
+        }
 
         sealed class HostTxnInfo
         {

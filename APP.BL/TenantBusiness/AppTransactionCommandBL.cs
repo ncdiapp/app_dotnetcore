@@ -1603,7 +1603,9 @@ namespace App.BL
                     rootCommand.ProgressStatus = "";
 
 
-                    var dictTransactionIdAndName = AppTransactionBL.RetrieveAllAppTransactionDto(false).ToDictionary(o => (int)o.Id, o => o.TransactionName);
+                    // Include Workflow-scope transactions: an external task may belong to ANOTHER Workflow (the editor's external picker lists them too);
+                    // without them the "Data Model" column of such a task was blank.
+                    var dictTransactionIdAndName = AppTransactionBL.RetrieveAllAppTransactionDto(false, null, true).ToDictionary(o => (int)o.Id, o => o.TransactionName);
 
                     PrepareOneWorkflowCommandTreeNode(workflowCommandList, rootCommand, dictTransactionIdAndName, aAppTransactionExDto.TransactionName);
 
@@ -2224,6 +2226,19 @@ namespace App.BL
                 if (tgtFormData != null)
                 {
                     DataTransferCommand_ExecuteTargetTransactionCommand(actionDto, toReturn, tgtFormData, rootCommandDto);
+
+                    // Angular: Need To Open Form opens the prepared NEW destination (unsaved) — not a DB insert.
+                    // If TargetTransactionCommand already saved and set TransactionRId, client opens that saved row.
+                    // Otherwise TransactionRId stays null and client opens create + GetNewFormDataFromDataTransfer.
+                    if (actionDto.ActionAttribute != null && actionDto.ActionAttribute.IsNeedToOpenNewForm == true)
+                    {
+                        toReturn.Object.IsNeedToOpenTransactionForm = true;
+                        toReturn.Object.CommandActionExDto = actionDto;
+                        if (toReturn.Object.TransactionId == null)
+                            toReturn.Object.TransactionId = tgtFormData.TransactionId;
+                        if (toReturn.Object.FormTitleDisplay == null)
+                            toReturn.Object.FormTitleDisplay = tgtFormData.FormTitleDisplay;
+                    }
                 }
                 else
                 {
@@ -2283,6 +2298,16 @@ namespace App.BL
                     if (tgtFormData != null)
                     {
                         DataTransferCommand_ExecuteTargetTransactionCommand(actionDto, toReturn, tgtFormData, null);
+
+                        if (actionDto.ActionAttribute != null && actionDto.ActionAttribute.IsNeedToOpenNewForm == true)
+                        {
+                            toReturn.Object.IsNeedToOpenTransactionForm = true;
+                            toReturn.Object.CommandActionExDto = actionDto;
+                            if (toReturn.Object.TransactionId == null)
+                                toReturn.Object.TransactionId = tgtFormData.TransactionId;
+                            if (toReturn.Object.FormTitleDisplay == null)
+                                toReturn.Object.FormTitleDisplay = tgtFormData.FormTitleDisplay;
+                        }
                     }
                     else
                     {
@@ -3056,8 +3081,9 @@ namespace App.BL
 
 
                 object rootKeyValue = appformDataDto.RootPrimaryKeyValue;
+                string notificationBody = AppMessageBL.NormalizeAgentLiteralNewlines(action.NotificationMessage);
                 string subject = AppProjectWorkFlowDataFormSynchBL.ReplaceMessageTemplatePlaceHolderWithActualValue(rootKeyValue, allFreshRootValue, action.NotificationSubject, currentDatetime, currentUserName, workflowName, taskName, taskStatus, appTransactionExDto, null, action.MessageTemplateId, true);
-                string messageBody = AppProjectWorkFlowDataFormSynchBL.ReplaceMessageTemplatePlaceHolderWithActualValue(rootKeyValue, allFreshRootValue, action.NotificationMessage, currentDatetime, currentUserName, workflowName, taskName, taskStatus, appTransactionExDto, null, action.MessageTemplateId, false);
+                string messageBody = AppProjectWorkFlowDataFormSynchBL.ReplaceMessageTemplatePlaceHolderWithActualValue(rootKeyValue, allFreshRootValue, notificationBody, currentDatetime, currentUserName, workflowName, taskName, taskStatus, appTransactionExDto, null, action.MessageTemplateId, false);
 
 
 
@@ -3109,8 +3135,9 @@ namespace App.BL
 
 
                 object rootKeyValue = appformDataDto.RootPrimaryKeyValue;
+                string notificationBody = AppMessageBL.NormalizeAgentLiteralNewlines(action.NotificationMessage);
                 string subject = AppProjectWorkFlowDataFormSynchBL.ReplaceMessageTemplatePlaceHolderWithActualValue(rootKeyValue, allFreshRootValue, action.NotificationSubject, currentDatetime, currentUserName, workflowName, taskName, taskStatus, appTransactionExDto, null, action.MessageTemplateId, true);
-                string messageBody = AppProjectWorkFlowDataFormSynchBL.ReplaceMessageTemplatePlaceHolderWithActualValue(rootKeyValue, allFreshRootValue, action.NotificationMessage, currentDatetime, currentUserName, workflowName, taskName, taskStatus, appTransactionExDto, null, action.MessageTemplateId, false);
+                string messageBody = AppProjectWorkFlowDataFormSynchBL.ReplaceMessageTemplatePlaceHolderWithActualValue(rootKeyValue, allFreshRootValue, notificationBody, currentDatetime, currentUserName, workflowName, taskName, taskStatus, appTransactionExDto, null, action.MessageTemplateId, false);
 
 
 
@@ -3169,8 +3196,9 @@ namespace App.BL
                 }
 
                 object rootKeyValue = appformDataDto.RootPrimaryKeyValue;
+                string notificationBody = AppMessageBL.NormalizeAgentLiteralNewlines(action.NotificationMessage);
                 string subject = AppProjectWorkFlowDataFormSynchBL.ReplaceMessageTemplatePlaceHolderWithActualValue(rootKeyValue, allFreshRootValue, action.NotificationSubject, currentDatetime, currentUserName, workflowName, taskName, taskStatus, appTransactionExDto, childRowData, action.MessageTemplateId, true);
-                string messageBody = AppProjectWorkFlowDataFormSynchBL.ReplaceMessageTemplatePlaceHolderWithActualValue(rootKeyValue, allFreshRootValue, action.NotificationMessage, currentDatetime, currentUserName, workflowName, taskName, taskStatus, appTransactionExDto, childRowData, action.MessageTemplateId, false);
+                string messageBody = AppProjectWorkFlowDataFormSynchBL.ReplaceMessageTemplatePlaceHolderWithActualValue(rootKeyValue, allFreshRootValue, notificationBody, currentDatetime, currentUserName, workflowName, taskName, taskStatus, appTransactionExDto, childRowData, action.MessageTemplateId, false);
 
                 if (action.ActionAttribute.ChildActionList != null && action.ActionAttribute.ChildActionList.Count > 0)
                 {
@@ -3431,7 +3459,8 @@ namespace App.BL
 
                 object rootKeyValue = appformDataDto.RootPrimaryKeyValue;
                 string subject = "SMS Message";
-                string messageBody = AppProjectWorkFlowDataFormSynchBL.ReplaceMessageTemplatePlaceHolderWithActualValue(rootKeyValue, allFreshRootValue, action.NotificationMessage, currentDatetime, currentUserName, workflowName, taskName, taskStatus, appTransactionExDto, childRowData, action.MessageTemplateId, false);
+                string notificationBody = AppMessageBL.NormalizeAgentLiteralNewlines(action.NotificationMessage);
+                string messageBody = AppProjectWorkFlowDataFormSynchBL.ReplaceMessageTemplatePlaceHolderWithActualValue(rootKeyValue, allFreshRootValue, notificationBody, currentDatetime, currentUserName, workflowName, taskName, taskStatus, appTransactionExDto, childRowData, action.MessageTemplateId, false);
 
                 var messageDto = new AppMessageDto();
                 messageDto.ToList = phoneNumber;
@@ -4469,10 +4498,7 @@ namespace App.BL
             }
             else if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.ExecuteFormDataTransfer)
             {
-                //DataModelDateTimeConverterBL.ConvertMasterDetailFromClientToUtc(toReturn.Object.FormData);
                 AppTransactionCommandBL.ExecuteCommand_DataTransfer(actionDto, toReturn, rootCommandDto);
-
-                //DataModelDateTimeConverterBL.ConvertMasterDetailFromUtcToClient(toReturn.Object.FormData);
             }
             else if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.DataModelAllFormulaCalculation)
             {
@@ -5305,7 +5331,7 @@ namespace App.BL
                     if (aValidationResult.HasErrors)
                     {
                         aValidationResult.Items.Clear();
-                        var item = new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Error", ValidationItemType.Error, "Failed to Execute Command.");
+                        var item = new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Error", ValidationItemType.Error, "Failed to Execute Operation.");
                         item.CommandId = (int)commandDto.Id;
                         item.TransactionId = (int)transactionExDto.Id;
                         item.TransactionRId = transactionRId;

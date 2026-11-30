@@ -159,8 +159,17 @@ namespace ExchangeBL
                             }
 
                             dto.PostResponseDto.ResponseJsonData = responses.FirstOrDefault();
-                            JsonSchema jsonSchema = JsonSchemaBL.GenerateSchemFromSample(dto.PostResponseDto.ResponseJsonData);
-                            dto.PostResponseDto.ResponseJsonSchema = jsonSchema.ToJson();
+
+                            // Helper already normalizes non-JSON responses to JSON; only an empty body (e.g. 204) can reach here without JSON.
+                            if (!string.IsNullOrWhiteSpace(dto.PostResponseDto.ResponseJsonData))
+                            {
+                                JsonSchema jsonSchema = JsonSchemaBL.GenerateSchemFromSample(dto.PostResponseDto.ResponseJsonData);
+                                dto.PostResponseDto.ResponseJsonSchema = jsonSchema.ToJson();
+                            }
+                            else
+                            {
+                                dto.PostResponseDto.ResponseJsonSchema = null;
+                            }
 
                             validationResult.Merge(AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto).ValidationResult);
 

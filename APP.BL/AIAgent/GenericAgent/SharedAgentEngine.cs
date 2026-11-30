@@ -16,6 +16,7 @@ using App.BL.GenericAgent;
 using App.BL.TenantBusiness;
 using APP.Components.Dto;
 using APP.Components.EntityDto;
+using APP.Framework;
 using APP.Framework.Plugin;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.SemanticKernel;
@@ -174,12 +175,38 @@ Skip the block for yes/no, finished answers, or any turn that did not call data_
                 if (hasFormHost)
                 {
                     var isConfigurator = false;
+                    var isAppBuilderHost = false;
+                    int? hostSaasAppId = null;
+                    string hostAppName = null;
                     try
                     {
-                        var mode = Newtonsoft.Json.Linq.JObject.Parse(hostContextJson.Trim())["mode"]?.ToString();
+                        var hostObj = Newtonsoft.Json.Linq.JObject.Parse(hostContextJson.Trim());
+                        var mode = hostObj["mode"]?.ToString();
                         isConfigurator = string.Equals(mode, "configurator", StringComparison.OrdinalIgnoreCase);
+                        hostSaasAppId = (hostObj["saasApplicationId"] ?? hostObj["SaasApplicationId"])?.Value<int?>();
+                        hostAppName = (hostObj["applicationName"] ?? hostObj["ApplicationName"])?.Value<string>();
+                        var surface = hostObj["surface"]?.ToString();
+                        isAppBuilderHost =
+                            string.Equals(mode, "appBuilder", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(surface, "myApplicationEditor", StringComparison.OrdinalIgnoreCase);
                     }
                     catch { /* treat as form-data host */ }
+
+                    // My Application Editor: never create a sibling SaasApplication package.
+                    if (isAppBuilderHost && hostSaasAppId.HasValue && hostSaasAppId.Value > 0)
+                    {
+                        systemPrompt += $@"
+
+## Current application (HostContext) — MANDATORY
+You are inside My Application Editor for SaasApplicationId={hostSaasAppId.Value}"
+                            + (string.IsNullOrWhiteSpace(hostAppName) ? "" : $" ({hostAppName})")
+                            + $@".
+✗ Do NOT call create_app_package to make a new application — it will only return this same Id.
+✓ Pass saasApplicationId={hostSaasAppId.Value} to execute_approved_schema, create_entity_*, create_search*, add_*_to_menu.
+✓ ""New transaction"" means a new Transaction under THIS application, not a new Application package.
+
+";
+                    }
 
                     if (isConfigurator)
                     {
@@ -236,7 +263,9 @@ A render button click arrives as a user message. If the user picked a row or a f
                     LoginUserType    = identity.HasValue ? identity.Value.CurrentLoginUserType : 0,
                     IsDeterministic  = string.Equals(skillSet.ExecutionMode, "Deterministic", StringComparison.OrdinalIgnoreCase),
                     WorkflowId       = string.IsNullOrEmpty(workflowId) ? Guid.NewGuid().ToString("N") : workflowId,
-                    ChatSessionKey   = resolvedChatKey
+                    ChatSessionKey   = resolvedChatKey,
+                    // Capture before tools run on Task.Run (HttpContext cleared). Prefer HostContext.serverRoot.
+                    AppBaseUrl       = ResolveAgentAppBaseUrl(hostContextJson)
                 };
                 agentLoopScope = AgentLoopLog.Begin(context.SessionId, skillKey, resolvedChatKey);
                 AgentLoopLog.Write("RUN_START", "");
@@ -1031,7 +1060,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                     var result = await AppAgentToolEngine.Dispatch(toolType, toolConfig, strArgs, context, ct, instancePool, row.ToolName)
                                                          .ConfigureAwait(false);
                     result = DataAnalyze.AgentDataAnalyzeHook.MaybeCacheAndRewrite(context, toolType, row.ToolName, result, strArgs);
-                    return AttachCallNotes(CapResult(result, cap), callNotes);
+                    return AttachCallNotes(CapResultForTool(row.ToolName, result, cap, context), callNotes);
                 },
                 functionName: SanitizeName(row.ToolName),
                 description:  row.Description ?? row.ToolName,
@@ -1446,6 +1475,47 @@ A render button click arrives as a user message. If the user picked a row or a f
             return result;
         }
 
+        /// <summary>
+        /// Prefer HostContext.serverRoot / appBaseUrl from the SPA; else capture current HTTP request
+        /// authority (scheme://host:port) while still on the request thread.
+        /// </summary>
+        private static string ResolveAgentAppBaseUrl(string hostContextJson)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(hostContextJson))
+                {
+                    var root = JObject.Parse(hostContextJson);
+                    foreach (var key in new[] { "serverRoot", "ServerRoot", "appBaseUrl", "AppBaseUrl" })
+                    {
+                        var t = root[key];
+                        if (t == null || t.Type == JTokenType.Null) continue;
+                        var s = t.ToString()?.Trim().TrimEnd('/');
+                        if (!string.IsNullOrWhiteSpace(s)
+                            && Uri.TryCreate(s, UriKind.Absolute, out var hostUri)
+                            && hostUri.IsAbsoluteUri
+                            && !string.IsNullOrWhiteSpace(hostUri.Host))
+                        {
+                            // Prefer authority when SPA sent a full URL; keep as-is if already authority-like
+                            return hostUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+                        }
+                    }
+                }
+            }
+            catch { /* ignore bad host JSON */ }
+
+            try
+            {
+                var requestRoot = ServerContext.CurrentRequestRoot;
+                if (!string.IsNullOrWhiteSpace(requestRoot)
+                    && Uri.TryCreate(requestRoot, UriKind.Absolute, out var reqUri))
+                    return reqUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+            }
+            catch { /* no HTTP context */ }
+
+            return "";
+        }
+
         private static string CapResult(string? s, int max)
         {
             if (string.IsNullOrEmpty(s) || s.Length <= max) return s ?? "";
@@ -1455,6 +1525,28 @@ A render button click arrives as a user message. If the user picked a row or a f
             if (trimmed.StartsWith("{") || trimmed.StartsWith("["))
                 return $"{{\"note\":\"Result truncated ({omitted} chars omitted)\",\"preview\":{Newtonsoft.Json.JsonConvert.ToString(preview)}}}";
             return preview + $"… [{omitted} chars truncated]";
+        }
+
+        /// <summary>
+        /// Caps tool results, but never clips a full <c>commands-knowledge.md</c> <c>file_read</c>
+        /// body (agent MaxToolResultChars is often 4–8K; KB is ~60K). If a KB body is still clipped
+        /// by a future change, clear AlreadyLoaded so the next read can retry.
+        /// </summary>
+        private static string CapResultForTool(string toolName, string? result, int max, AgentToolContext context)
+        {
+            if (AgentCommandsKbSessionStore.LooksLikeFullKbFileReadResult(toolName, result))
+                return result ?? "";
+
+            var capped = CapResult(result, max);
+            if (!string.IsNullOrEmpty(result)
+                && capped.Length < result.Length
+                && result.IndexOf(AgentCommandsKbSessionStore.KbFileName, StringComparison.OrdinalIgnoreCase) >= 0
+                && context != null
+                && !string.IsNullOrWhiteSpace(context.ChatSessionKey))
+            {
+                AgentCommandsKbSessionStore.Clear(context.ChatSessionKey);
+            }
+            return capped;
         }
 
         private static bool MessageHasFunctionCall(ChatMessageContent msg)

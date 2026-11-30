@@ -84,6 +84,50 @@ IF COL_LENGTH('dbo.AppGenericAgentSession', 'AgentID') IS NOT NULL
                 nameof(EnsureInstructionDesignerSession));
         }
 
+        /// <summary>Insert empty Search View Config chat if missing. Key search-view-config:{userId}:…</summary>
+        public static bool EnsureSearchViewConfigSession(string sessionKey, int userId, int dataSourceId)
+        {
+            if (!SearchViewConfigConstants.IsSearchViewConfigChatKeyForUser(sessionKey, userId) || dataSourceId <= 0)
+                return false;
+            return EnsureHostedSkillSession(
+                sessionKey, userId, dataSourceId,
+                SearchViewConfigConstants.SkillKey,
+                nameof(EnsureSearchViewConfigSession));
+        }
+
+        /// <summary>Insert empty Workflow Config chat if missing. Key workflow-config:{userId}:…</summary>
+        public static bool EnsureWorkflowConfigSession(string sessionKey, int userId, int dataSourceId)
+        {
+            if (!WorkflowConfigConstants.IsWorkflowConfigChatKeyForUser(sessionKey, userId) || dataSourceId <= 0)
+                return false;
+            return EnsureHostedSkillSession(
+                sessionKey, userId, dataSourceId,
+                WorkflowConfigConstants.SkillKey,
+                nameof(EnsureWorkflowConfigSession));
+        }
+
+        /// <summary>Insert empty API Provider Config chat if missing. Key api-config:{userId}:…</summary>
+        public static bool EnsureApiProviderConfigSession(string sessionKey, int userId, int dataSourceId)
+        {
+            if (!ApiProviderConfigConstants.IsApiProviderConfigChatKeyForUser(sessionKey, userId) || dataSourceId <= 0)
+                return false;
+            return EnsureHostedSkillSession(
+                sessionKey, userId, dataSourceId,
+                ApiProviderConfigConstants.SkillKey,
+                nameof(EnsureApiProviderConfigSession));
+        }
+
+        /// <summary>Insert empty App Builder Editor chat if missing. Key app-builder-editor:{userId}:…</summary>
+        public static bool EnsureAppBuilderEditorSession(string sessionKey, int userId, int dataSourceId)
+        {
+            if (!AppBuilderEditorConstants.IsAppBuilderEditorChatKeyForUser(sessionKey, userId) || dataSourceId <= 0)
+                return false;
+            return EnsureHostedSkillSession(
+                sessionKey, userId, dataSourceId,
+                AppBuilderEditorConstants.SkillKey,
+                nameof(EnsureAppBuilderEditorSession));
+        }
+
         static bool EnsureHostedSkillSession(
             string sessionKey, int userId, int dataSourceId, string skillKey, string logName)
         {
@@ -799,6 +843,9 @@ ELSE
                         P(fixture, "@S", agentId),
                         P(fixture, "@U", userId)
                     });
+                // Always drop in-memory KB mark for this key (even if DB row missing) —
+                // Refresh keeps SessionKey; history is gone so a new file_read must return full body.
+                AgentCommandsKbSessionStore.Clear(sessionKey.Trim());
                 if (n > 0)
                 {
                     AgentSchemaCacheBL.ClearSession(sessionKey.Trim());
@@ -833,6 +880,7 @@ ELSE
                         P(fixture, "@S", agentId),
                         P(fixture, "@U", userId)
                     });
+                AgentCommandsKbSessionStore.Clear(sessionKey.Trim());
                 if (n > 0)
                 {
                     AgentSchemaCacheBL.ClearSession(sessionKey.Trim());

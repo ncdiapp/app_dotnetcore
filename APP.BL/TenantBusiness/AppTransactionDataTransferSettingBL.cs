@@ -17,6 +17,7 @@ using APP.Components.Dto;
 using APP.Components.EntityConverter;
 using APP.Components.EntityDto;
 using Google.Protobuf.WellKnownTypes;
+using ExchangeBL;
 
 using APP.Framework;
 namespace App.BL
@@ -192,6 +193,33 @@ namespace App.BL
             return aSettingExDto;
         }
 
+        /// <summary>
+        /// Request payload JSON schema of an API operation: saved JsonSchema, else derived in memory from JsonSampleData (not saved).
+        /// Used by Data Transfer (Data Model → API) design-time structure and run-time payload building.
+        /// </summary>
+        public static string ResolveRequestPayloadJsonSchema(AppIntergrationSettingParameterExDto operationDto)
+        {
+            if (operationDto == null) return null;
+
+            if (!string.IsNullOrWhiteSpace(operationDto.JsonSchema))
+                return operationDto.JsonSchema;
+
+            if (!string.IsNullOrWhiteSpace(operationDto.JsonSampleData)
+                && JsonSchemaBL.IsValidJson(operationDto.JsonSampleData))
+            {
+                try
+                {
+                    return JsonSchemaBL.GenerateSchemFromSample(operationDto.JsonSampleData).ToJson();
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
         private static void InitializeFromDataModelToApiDataTransfer_InitApiProperties(AppTransactionDataTransferSettingExDto aSettingExDto, AppTransactionExDto srcTransactionDto)
         {
             aSettingExDto.TargetApiOperationId = ControlTypeValueConverter.ConvertValueToInt(aSettingExDto.InternalCode);
@@ -269,16 +297,20 @@ namespace App.BL
                 }
                 else
                 {
-                    if (!string.IsNullOrWhiteSpace(operationDto.JsonSchema))
+                    // POST/PUT: request payload structure. Fall back to JsonSampleData when JsonSchema was never saved
+                    // (e.g. Send Request not run yet), so the Before-mapping tree is not empty.
+                    string requestSchema = ResolveRequestPayloadJsonSchema(operationDto);
+
+                    if (!string.IsNullOrWhiteSpace(requestSchema))
                     {
-                        var rootNodeDto = AppTransactionBL.PrepareApiDataStrucureFromJsonSchema(operationDto.JsonSchema);
+                        var rootNodeDto = AppTransactionBL.PrepareApiDataStrucureFromJsonSchema(requestSchema);
                         AppIntergrationSettingBL.InitApiNodeAbolutePath(rootNodeDto, null);
 
                         if (srcTransactionDto.TransactionOrganizedType.HasValue)
                         {
                             if ((operationDto.HttpMethd == "Post"
                                   || operationDto.HttpMethd == "Put")
-                                   && !string.IsNullOrWhiteSpace(operationDto.JsonSchema)
+                                   && !string.IsNullOrWhiteSpace(requestSchema)
                                    )
                             {
                                 if (srcTransactionDto.TransactionOrganizedType.Value == (int)EmTransactionOrganizedType.MasterDetail)
@@ -322,13 +354,31 @@ namespace App.BL
                         aSettingExDto.TargetApiResponseDataStructure = new List<ApiDataStructureNodeDto>() { responseStructureNodeDto };
                     }
                 }
-                else if ((operationDto.HttpMethd == "Get" || operationDto.HttpMethd == "Delete")
-                    && !string.IsNullOrWhiteSpace(operationDto.JsonSchema))
+                else if (operationDto.HttpMethd == "Get" || operationDto.HttpMethd == "Delete")
                 {
-                    var responseStructureNodeDto = AppTransactionBL.PrepareApiDataStrucureFromJsonSchema(operationDto.JsonSchema);
+                    // Prefer persisted JsonSchema; if missing, derive in-memory from JsonSampleData (do not save).
+                    string responseSchema = operationDto.JsonSchema;
+                    if (string.IsNullOrWhiteSpace(responseSchema)
+                        && !string.IsNullOrWhiteSpace(operationDto.JsonSampleData)
+                        && JsonSchemaBL.IsValidJson(operationDto.JsonSampleData))
+                    {
+                        try
+                        {
+                            responseSchema = JsonSchemaBL.GenerateSchemFromSample(operationDto.JsonSampleData).ToJson();
+                        }
+                        catch
+                        {
+                            responseSchema = null;
+                        }
+                    }
 
-                    AppIntergrationSettingBL.InitApiNodeAbolutePath(responseStructureNodeDto, null);
-                    aSettingExDto.TargetApiResponseDataStructure = new List<ApiDataStructureNodeDto>() { responseStructureNodeDto };
+                    if (!string.IsNullOrWhiteSpace(responseSchema))
+                    {
+                        var responseStructureNodeDto = AppTransactionBL.PrepareApiDataStrucureFromJsonSchema(responseSchema);
+
+                        AppIntergrationSettingBL.InitApiNodeAbolutePath(responseStructureNodeDto, null);
+                        aSettingExDto.TargetApiResponseDataStructure = new List<ApiDataStructureNodeDto>() { responseStructureNodeDto };
+                    }
                 }
 
             }
@@ -449,9 +499,15 @@ namespace App.BL
             List<int> deletDetailIDs = aSettingExDto.AppTransactionSaveAsMappingList.FindDeletedItemIds().Cast<int>().ToList();
 
 
+            // Full replace when type is FromDataModelToApi, or client sent only new rows (no Ids) — React Full Editor.
+            bool replaceAllMappings =
+                (aSettingExDto.TransferTypeId.HasValue
+                    && aSettingExDto.TransferTypeId.Value == (int)EmAppTransactionDataTransferType.FromDataModelToApi)
+                || !aSettingExDto.AppTransactionSaveAsMappingList.Any(o => !o.IsNew);
+
             foreach (var mappingEntity in orgSettingEntity.AppTransactionSaveAsMapping)
             {
-                if (aSettingExDto.TransferTypeId.HasValue && aSettingExDto.TransferTypeId.Value == (int)EmAppTransactionDataTransferType.FromDataModelToApi)
+                if (replaceAllMappings)
                 {
                     deletDetailIDs.Add(mappingEntity.MappingId);
                 }

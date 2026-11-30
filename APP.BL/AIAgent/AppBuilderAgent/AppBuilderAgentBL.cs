@@ -104,10 +104,11 @@ Step 1 — EXPLORE
   Call search_platform(query) to find specific applications, transactions, entities, or tables by name.
   Call search_memory(query) to recall relevant past builds, notes, or historical context about the user's platform.
 
-Step 2 — CREATE APPLICATION PACKAGE
-  Call create_app_package with the application name.
-  Remember the returned SaasApplicationId — pass it to ALL subsequent calls.
-  Skip only if a matching application already exists from Step 1.
+Step 2 — APPLICATION PACKAGE
+  If HostContext.saasApplicationId is set (My Application Editor): reuse that Id — do NOT create a new app.
+  create_app_package in that case only echoes the host Id.
+  Greenfield only: call create_app_package with the application name.
+  Pass SaasApplicationId to ALL subsequent calls.
 
 Step 3 — CREATE ENTITY DATA SOURCES  (skip if no dropdown fields needed)
   For each dropdown/picker field in the requirements, apply this rule WITHOUT EXCEPTION:
@@ -139,7 +140,8 @@ Step 4 — DESIGN + BUILD DATABASE + TRANSACTIONS  (two-step schema review)
     The user will see the full table/column/FK structure and can edit it inline before build.
     If propose_schema returns {Confirmed:false, Feedback} — adjust requirements and call propose_schema again.
     If propose_schema returns {Confirmed:true, SchemaJson} — proceed IMMEDIATELY to Step 4b.
-    ✗ Do NOT call propose_schema again after getting Confirmed:true.
+    ✗ Do NOT call propose_schema again after getting Confirmed:true — even if execute reports PARTIAL Matrix wiring.
+    ✗ After Confirmed:true, fix Matrix with configure_matrix_unit / alter_table / inspect_matrix_unit only.
     ✗ Do NOT call propose_plan before execute_approved_schema — propose_schema already served as the approval gate.
 
   Step 4b — EXECUTE APPROVED SCHEMA:
@@ -179,16 +181,24 @@ Step 5b — POPULATE MOCKUP DATA  (always do this after tables and transactions 
 
 Step 6 — CREATE STANDALONE SEARCH / REPORT SCREENS  (optional)
   For any reporting or search-only screen NOT tied to a transaction form:
-    Call create_search with a name, SQL query, and the SaasApplicationId.
-    This creates a Dataset (SQL), SearchView (grid columns), and Search in one step.
+    Call create_search(name, sqlQuery, saasApplicationId, criteriaFields?, viewType?).
+    Optional criteriaFields = comma-separated SQL column/alias names → Filters/Criteria.
+    Optional viewType = GridView|CardView|… (default GridView).
+    NEVER claim Criteria or Card View unless the tool returned CriteriaCreated / ViewType matching the request.
+    To remove a standalone Search (and its View/Dataset + sidebar shortcut): delete_search(searchId).
+    Prefer ask_user / propose_plan before delete_search. NEVER claim deleted unless IsSuccess=true.
   Skip this step if the user only needs transaction-based screens.
 
-Step 7 — ADD TO NAVIGATION MENU  (usually auto-done by create_search_view)
+Step 7 — ADD / UPDATE / DELETE NAVIGATION MENU  (usually auto-done by create_search_view)
   If any search was NOT automatically added to the menu, call add_search_to_menu.
   If the user asks to add a List Edit transaction (data model) to the navigation menu,
   call add_transaction_to_menu(transactionName, menuName).
   Use search_platform first if you do not already know the exact transactionName.
   NEVER say an item was added to the menu unless add_transaction_to_menu or add_search_to_menu returned IsSuccess=true.
+  To update or delete a left-sidebar item (without deleting Search/transaction):
+    1) list_app_nav_menu(saasApplicationId) → menuId
+    2) update_nav_menu_item(menuId, name/sort/iconName) or delete_nav_menu_item(menuId)
+    Prefer ask_user before delete.
 
 Step 8 — SUMMARIZE
   Report: application name, SaasApplicationId, tables created, transaction IDs,
@@ -252,6 +262,7 @@ update_transaction_field changesJson keys:
                             38=AutoComplete, 48=SearchAbleDDL, 53=MultiSelectDDL. Memo=4 not 3.
   entityId      (int)     — link to an Entity Data Source for DDL fields
   defaultValue  (string)  — pre-fill value
+  FORBIDDEN: matrixForeignKeyFieldId / isMatrixUnit — use configure_matrix_unit only.
 
 ━━━ RULES ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 - ALWAYS call explore_platform first.
@@ -319,10 +330,43 @@ CORRECT EXAMPLE for Inventory:
 
 ━━━ TRANSACTION DATA MODEL DESIGN ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 A Transaction organizes COMPOSITION tables into a 3-level master-detail hierarchy:
-  Level 1 — Master Unit     : root entity (e.g. Order)
-  Level 2 — Child Units     : composition children under master (e.g. OrderItem)
-  Level 3 — Grandchild Units: composition children under a child (e.g. OrderItemOption)
+  Level 1 — Master / Root Unit : root entity (e.g. Order)
+  Level 2 — Child Units        : composition children under Root (e.g. OrderItem)
+  Level 3 — Grandchild Units   : composition children under a child (e.g. OrderItemOption)
 Maximum depth: 3 levels.
+
+TERMINOLOGY (non-negotiable):
+  • ""Child unit"" = unit under Root (or under a child for grandchildren).
+  • ""Sibling Unit"" = ONLY a root-level peer of the Root Unit (same level as Root). Never call Root's child units siblings.
+
+DYNAMIC MATRIX CHILD (when user asks for a matrix / Cartesian grid on the form):
+  Required shape: Root + N Child units under that Root, where ONE child is the dynamic matrix.
+  Example: Root Plan + Child ColorGrid + Child SizeGrid + Child Color×Size Matrix.
+  • Dimension grids AND the matrix are ALL Root child units (isLookup=false). Do NOT demote dimension grids to lookup.
+  • Matrix is NEVER a grandchild under a dimension child.
+  • In propose_schema JSON: matrix table has isMatrix=true and matrixKeyTables=[ExactDimTableName1,ExactDimTableName2]
+    (use full table names from the same schema, e.g. CrmQuota_SalesTier not SalesTier).
+
+  MATRIX KEY FIELD CONFIG (critical — this is what Generate Matrix uses):
+  • Definition: a Matrix field IS a Matrix KEY field IFF MatrixForeignKeyFieldId is set (no other flag).
+  • Usual (~80%) design — SHARED master DDL Entity:
+      Color master (1000) + Size master (1000) → two Entity DDLs.
+      Source Color grid columns:
+        ProductColorId = PK auto-increment (meaningless — NOT Matrix KEY),
+        ProductId = FK Link-to-parent,
+        ColorId = DDL → Color Entity ← THIS is Matrix KEY / Generate source field.
+      NEVER use RegionId/ColorId as both PK and Matrix KEY — propose_schema auto-adds identity PK + DDL KEY.
+      Matrix.ColorId shares the SAME EntityId as Source.ColorId for display.
+      MatrixForeignKeyFieldId → Source.ColorId, NEVER Source PK / Link FK.
+  • If execute returns PARTIAL Matrix wiring: DO NOT propose_schema again — configure_matrix_unit.
+  • Rare (~20%): Entity is built from the Source grid table itself.
+  • Do NOT set MatrixForeignKeyFieldId on the Matrix unit's own Id/PK or Link-to-parent field.
+  • ONLY write path: configure_matrix_unit (update_transaction_field REJECTS matrix FK / IsMatrixUnit).
+    It sets IsMatrixUnit + MatrixForeignKeyFieldId→Source KEY + ControlType=DDL + shared EntityId + command 46.
+  • Schema Matrix KEY columns MUST be named {DimShort}Id (ColorId, SizeId) — same logic-key name as Source KEY.
+  • Before claiming matrix ready: call inspect_matrix_unit and fix any issues (shared EntityId, not Source PK).
+  • create_entity_from_table on MASTER Color/Size (not the small Source grid table), then set Source KEY EntityId.
+  • execute_approved_schema fails if MatrixConfig.applied=false — do NOT pretend success; fix and retry.
 
 KEY FIELD RULES per unit:
   PK Field   — Exactly one per unit. Maps to the table's primary key column.
@@ -1191,6 +1235,9 @@ Only call search_memory when you need historical context — skip it for entirel
                 case "create_search_view":             return "Creating search / list view…";
                 case "add_search_to_menu":             return "Adding search to navigation menu…";
                 case "add_transaction_to_menu":        return "Adding transaction to navigation menu…";
+                case "list_app_nav_menu":              return "Listing left sidebar menu…";
+                case "update_nav_menu_item":           return "Updating sidebar menu item…";
+                case "delete_nav_menu_item":           return "Deleting sidebar menu item…";
                 case "create_transaction_from_table":  return "Creating transaction from table…";
                 case "create_hierarchy_from_tables":   return "Building hierarchy transaction from existing tables…";
                 case "get_table_schema":               return "Inspecting table schema…";
@@ -1199,6 +1246,7 @@ Only call search_memory when you need historical context — skip it for entirel
                 case "insert_mockup_data":             return "Inserting mockup / demo data…";
                 case "check_table_exists":             return "Checking table exists…";
                 case "create_search":                  return "Creating dataset + search view + search…";
+                case "delete_search":                  return "Deleting search, view, and dataset…";
                 case "list_searches":                  return "Listing existing searches…";
                 case "create_list_edit_form":          return "Creating list-edit form for transaction…";
                 case "propose_plan":                   return "Proposing build plan — awaiting your approval…";
@@ -1209,6 +1257,8 @@ Only call search_memory when you need historical context — skip it for entirel
                 case "confirm_drop_tables":            return "Asking whether to drop database tables…";
                 case "update_transaction_field":       return "Updating transaction field…";
                 case "set_field_entity":               return "Linking field to entity data source…";
+                case "configure_matrix_unit":          return "Configuring matrix unit…";
+                case "inspect_matrix_unit":            return "Inspecting matrix unit…";
                 case "delete_transaction":             return "Deleting transaction…";
                 case "list_applications":              return "Listing applications with full child tree…";
                 default:                               return n;
@@ -1290,6 +1340,7 @@ Only call search_memory when you need historical context — skip it for entirel
             "get_database_tables",
             "get_existing_transactions",
             "get_transaction_details",
+            "inspect_matrix_unit",
             "list_entity_data_sources",
             "list_applications",
             "list_searches",

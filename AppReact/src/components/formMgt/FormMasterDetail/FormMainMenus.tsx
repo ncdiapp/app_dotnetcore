@@ -8,6 +8,7 @@ import { RootState } from '../../../redux/store';
 import { useNavigate } from 'react-router-dom';
 import { setIsBusy, setIsNotBusy } from '../../../redux/features/ui/feedback/busyLoaderSlice';
 import { appTransactionService } from '../../../webapi/apptransactionsvc';
+import { appMessageService } from '../../../webapi/appmessagesvc';
 import { buildRoutePathFromParamObj, getReactPathForRouteCode } from '../../../helper/navigationHelper';
 import { useErrorMessage } from '../../../redux/hooks/useErrorMessage';
 import { useTabNavigation } from '../../../redux/hooks/useTabNavigation';
@@ -618,16 +619,18 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
 
     const transactionId = Number(controllerModel.transactionId);
     const rootPk = String(controllerModel.rootPrimaryKeyValue);
-    const baseParam2 = controllerModel?.param2Obj ?? {};
+    // Keep the share URL minimal: do not copy host-context flags from the current tab
+    // (isEmbeddedByOtherPage / isTransactionFormGroup / selecedDataRow / templateConfigTargets).
+    // Those inflate the URL and can break rendering outside TransactionFormGroup / LandingPage.
     const paramObj = {
       id: transactionId,
       param1: rootPk,
-      param2: { ...(typeof baseParam2 === 'object' ? baseParam2 : {}), isNavigatedFromTab: false, isStandalone: true },
+      param2: { isNavigatedFromTab: false, isStandalone: true },
     };
     const routeBase = getReactPathForRouteCode('FormMasterDetailStandalone');
     const urlPath = buildRoutePathFromParamObj(routeBase, paramObj);
     return `${window.location.origin}${urlPath}`;
-  }, [controllerModel?.param2Obj, controllerModel?.rootPrimaryKeyValue, controllerModel?.transactionId, isNewForm]);
+  }, [controllerModel?.rootPrimaryKeyValue, controllerModel?.transactionId, isNewForm]);
 
   const openShareLinkPopup = useCallback(() => {
     const url = buildStandaloneFormUrl();
@@ -692,13 +695,15 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
   // Handle Command Action
   const handleCommandAction = (commandId: number, actionType: number) => {
     if (isLocked) return;
+    // Coerce — API / JSON may yield string ActionType; strict === would skip UI handlers.
+    const type = Number(actionType);
     // Angular parity for "UI:*" actions (see transactionCommandActionEditorCtrl.js list):
     // 47 Save As, 48 Print, 49 Save, 50 Refresh, 51 Open Form Creation Window,
     // 53 Navigate To Search, 54 Close Form Window, 55 Open Form Edit Window, 74 Print From Message Template.
-    if (actionType === 49) return void handleSave();
-    if (actionType === 50) return void handleRefresh();
-    if (actionType === 48) return void handlePrint();
-    if (actionType === 53) {
+    if (type === 49) return void handleSave();
+    if (type === 50) return void handleRefresh();
+    if (type === 48) return void handlePrint();
+    if (type === 53) {
       // Angular formMasterDetailCtrl.commandActionButtonClicked:
       // commandType == EmAppTransactionCommandType.OpenLinkedSearch => excecuteOpenLinkedSearch(null, LinkedSearchId)
       const cmdDto = (transactionDto?.CommandActionList || []).find((x: any) => Number(x?.Id) === Number(commandId));
@@ -725,7 +730,7 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
       handleLinkedSearch(linkedSearch, String(rootUnit?.Id ?? ''));
       return;
     }
-    if (actionType === 47) {
+    if (type === 47) {
       // Angular formMasterDetailCtrl.saveAsFormData:
       // appTransactionSvc.saveAsMasterDetailTransactionData(currentFormData) then open main.FormMasterDetail with returned PK.
       (async () => {
@@ -760,7 +765,7 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
       })();
       return;
     }
-    if (actionType === 54) {
+    if (type === 54) {
       // Close current form window/tab:
       // - If this form is opened in a standalone browser window, try window.close()
       // - Otherwise close the current app tab (tabnav)
@@ -787,6 +792,68 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
           // ignore
         }
       }, 0);
+      return;
+    }
+    if (type === 74) {
+      // UI: Print From Message Template — client renders via AppMessageBL (not ExcuteTransactionCommonad).
+      (async () => {
+        const cmdDto = (transactionDto?.CommandActionList || []).find(
+          (x: any) => Number(x?.Id) === Number(commandId),
+        );
+        const messageTemplateId =
+          cmdDto?.MessageTemplateId ??
+          cmdDto?.messageTemplateId ??
+          null;
+        if (!messageTemplateId || Number(messageTemplateId) <= 0) {
+          showError('Print From Message Template failed: Message Template is not linked to this operation.');
+          return;
+        }
+        if (isNewForm || !controllerModel?.transactionId || !controllerModel?.rootPrimaryKeyValue) {
+          showError('Please save the form before printing.');
+          return;
+        }
+        try {
+          dispatch(setIsBusy());
+          const dto = await appMessageService.getTransactionFormPrintLayoutFromMessageTemplate(
+            String(messageTemplateId),
+            String(controllerModel.transactionId),
+            String(controllerModel.rootPrimaryKeyValue),
+          );
+          const html = dto?.Message ?? dto?.message ?? '';
+          const titleRaw = dto?.Subject ?? dto?.subject ?? 'Print';
+          if (!html) {
+            showError('Print From Message Template returned empty content.');
+            return;
+          }
+          const w = window.open('', '_blank');
+          if (!w) {
+            showError('Pop-up blocked. Allow pop-ups for this site to print.');
+            return;
+          }
+          const safeTitle = String(titleRaw)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+          w.document.open();
+          w.document.write(
+            `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${safeTitle}</title></head><body>${html}</body></html>`,
+          );
+          w.document.close();
+          try {
+            w.focus();
+            w.print();
+          } catch {
+            // Window open is enough if print dialog is blocked.
+          }
+        } catch (e) {
+          showError(
+            'Print From Message Template failed: ' + ((e as Error)?.message || String(e)),
+          );
+        } finally {
+          dispatch(setIsNotBusy());
+        }
+      })();
       return;
     }
     // Non-UI commands: execute via server (Angular: ExcuteTransactionCommonad / ExecuteWorkflowRootCommonad)
@@ -827,28 +894,71 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
           }
         }
 
-        // Composition command: open requested forms (subset of Angular executeServerCommandCallBack)
+        // Open forms (Angular executeServerCommandCallBack): root + composition children.
+        // Data Transfer + Need To Open Form (default, no save): open NEW destination with
+        // newFormLinkTargetPreLoadSettingObj → GetNewFormDataFromDataTransfer.
+        // If TransactionRId is set (Target task saved the row), open that saved record.
+        const openTransferredForm = (item: any) => {
+          if (!item?.IsNeedToOpenTransactionForm || !item?.TransactionId) return;
+          const routeBase = getReactPathForRouteCode('FormMasterDetail');
+          const cmdDto = (transactionDto?.CommandActionList || []).find(
+            (x: any) => Number(x?.Id) === Number(commandId),
+          );
+          const dtSettingId =
+            item?.CommandActionExDto?.DataTransferSettingId ??
+            item?.CommandActionExDto?.dataTransferSettingId ??
+            cmdDto?.DataTransferSettingId ??
+            cmdDto?.dataTransferSettingId ??
+            null;
+          const savedRid = item?.TransactionRId;
+          const hasSavedRid = savedRid != null && String(savedRid).trim() !== '';
+          const srcRid =
+            dataModel.currentFormData?.RootPrimaryKeyValue ??
+            serverFormData?.RootPrimaryKeyValue ??
+            controllerModel?.rootPrimaryKeyValue ??
+            null;
+
+          let tabPath: string;
+          if (!hasSavedRid && dtSettingId && srcRid != null && String(srcRid).trim() !== '') {
+            const param2 = JSON.stringify({
+              newFormLinkTargetPreLoadSettingObj: {
+                dataTransferSettingId: Number(dtSettingId),
+                srcTransactionRid: srcRid,
+              },
+            });
+            tabPath = buildRoutePathFromParamObj(routeBase, {
+              id: Number(item.TransactionId),
+              param1: null,
+              param2,
+            });
+          } else if (hasSavedRid) {
+            tabPath = buildRoutePathFromParamObj(routeBase, {
+              id: Number(item.TransactionId),
+              param1: String(savedRid),
+            });
+          } else {
+            tabPath = buildRoutePathFromParamObj(routeBase, {
+              id: Number(item.TransactionId),
+              param1: null,
+            });
+          }
+
+          dispatch(
+            addTab({
+              tabPath,
+              label: String(item.FormTitleDisplay || item.TransactionId || 'Open Form'),
+              isClosable: true,
+            })
+          );
+          navigate(tabPath);
+        };
+        openTransferredForm(obj);
         const childList = obj?.ChildCommandResultDtoList ?? null;
         if (Array.isArray(childList)) {
-          childList.forEach((child: any) => {
-            if (child?.IsNeedToOpenTransactionForm && child?.TransactionId && child?.TransactionRId) {
-              const routeBase = getReactPathForRouteCode('FormMasterDetail');
-              const tabPath = buildRoutePathFromParamObj(routeBase, {
-                id: Number(child.TransactionId),
-                param1: String(child.TransactionRId),
-              });
-              dispatch(
-                addTab({
-                  tabPath,
-                  label: String(child.FormTitleDisplay || child.TransactionRId || 'Open Form'),
-                  isClosable: true,
-                })
-              );
-            }
-          });
+          childList.forEach((child: any) => openTransferredForm(child));
         }
       } catch (e) {
-        showError('Command execution failed: ' + ((e as Error)?.message || String(e)));
+        showError('Operation execution failed: ' + ((e as Error)?.message || String(e)));
       } finally {
         if (!isWorkflowAutomation) {
           dispatch(setIsNotBusy());
@@ -1080,13 +1190,26 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
     const mappingList = Array.isArray(linkedSearch?.AppTransactionUnitSearchFieldMappingList)
       ? linkedSearch.AppTransactionUnitSearchFieldMappingList
       : [];
+    const rootFields = rootUnit?.AppTransactionFieldList || [];
 
     for (const mapping of mappingList) {
       const searchFieldId = mapping?.SearchFieldId;
-      const dataBaseFieldName = mapping?.DataBaseFieldName;
+      let dataBaseFieldName = mapping?.DataBaseFieldName;
+      const transactionFieldId = mapping?.TransactionFieldId;
+      // Hierarchy DTO sometimes omits DataBaseFieldName; resolve from unit field list.
+      if (!dataBaseFieldName && transactionFieldId != null) {
+        const tf = rootFields.find((f: any) => Number(f?.Id) === Number(transactionFieldId));
+        dataBaseFieldName = tf?.DataBaseFieldName ?? null;
+      }
       if (searchFieldId == null || !dataBaseFieldName) continue;
 
-      const sourceUnitId = mapping?.SourceTransactionUnitId;
+      const fieldDto =
+        (transactionFieldId != null
+          ? rootFields.find((f: any) => Number(f?.Id) === Number(transactionFieldId))
+          : null) ??
+        rootFields.find((f: any) => String(f?.DataBaseFieldName) === String(dataBaseFieldName)) ??
+        null;
+      const sourceUnitId = mapping?.SourceTransactionUnitId ?? fieldDto?.TransactionUnitId ?? null;
       let formValue: any = null;
 
       if (sourceUnitId == null || (rootUnitId != null && String(sourceUnitId) === String(rootUnitId))) {
@@ -1097,7 +1220,11 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
         formValue = rootDictOneToOneFields?.[dataBaseFieldName];
       }
 
-      dictCreteriaIdValue[searchFieldId] = formValue;
+      // SearchFilter keys by SearcDCUID (string or number); always set both for safety.
+      if (formValue !== undefined && formValue !== null && formValue !== '') {
+        dictCreteriaIdValue[String(searchFieldId)] = formValue;
+        dictCreteriaIdValue[searchFieldId] = formValue;
+      }
     }
 
     const tabTitle = linkedSearch?.Name ?? 'Linked Search';
@@ -1157,7 +1284,7 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
       if (needsConfirm && !confirmed) {
         return { ok: false, error: 'Ask the user to confirm, then call run_command with confirmed=true.' };
       }
-      if (!cmd && name !== 'save' && name !== 'refresh') return { ok: false, error: 'Command was not found.' };
+      if (!cmd && name !== 'save' && name !== 'refresh') return { ok: false, error: 'Operation was not found.' };
       handleCommandAction(Number(cmd?.Id || args?.commandId || 0), actionType);
       return { ok: true, started: true };
     };
@@ -1271,7 +1398,7 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
                   )}
                   {!hideEditCommands &&
                     renderTemplateAwareConfigAction(
-                      'Edit Commands',
+                      'Edit Operations',
                       'TransactionCommandActionSetting',
                       false
                     )}
@@ -1298,7 +1425,7 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
     );
   };
 
-  /** Edit Data Model / Design Layout / Edit Commands — when form-group has Main+Header, show hover submenu. */
+  /** Edit Data Model / Design Layout / Edit Operations — when form-group has Main+Header, show hover submenu. */
   function renderTemplateAwareConfigAction(
     label: string,
     defaultSectionCode: string,
@@ -2000,11 +2127,11 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
             type="button"
             ref={commandMenuButtonRef}
             className={`px-2 h-6 bg-gray-400 text-white rounded-[4px] text-xs hover:bg-gray-500 flex items-center gap-1`}
-            title="Command"
+            title="Operation"
             onClick={() => setCommandMenuOpen((p) => !p)}
           >
             <i className="fa fa-files-o" aria-hidden />
-            <span>Command</span>
+            <span>Operation</span>
             <i className="fa fa-caret-down" aria-hidden />
           </button>
 
@@ -2032,7 +2159,7 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
                         disabled={cmd._isDisabled}
                         onClick={() => {
                           setCommandMenuOpen(false);
-                          handleCommandAction(cmd.Id, cmd.ActionType);
+                          handleCommandAction(Number(cmd.Id), Number(cmd.ActionType));
                         }}
                         role="menuitem"
                         title={cmd._label || cmd.Name}
@@ -2066,7 +2193,7 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
           }
           title={cmd._label || cmd.Name}
           disabled={isDisabled}
-          onClick={() => handleCommandAction(cmd.Id, cmd.ActionType)}
+          onClick={() => handleCommandAction(Number(cmd.Id), Number(cmd.ActionType))}
         >
           <i className="fa fa-files-o" aria-hidden />
           <span>{cmd._label || cmd.Name}</span>

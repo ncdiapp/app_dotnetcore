@@ -28,6 +28,14 @@ import { CollapsibleSection } from './CommandEditorPart/CollapsibleSection';
 import { AiActionConfigSection } from './CommandEditorPart/AiActionConfigSection';
 import { buildChildGridFieldGroups } from './CommandEditorPart/sqlQueryBuilderTokens';
 import type { CommandEditorHostContext } from './commandEditorContext';
+import {
+  resolveCommandTypeTaxonomyContext,
+  type CommandTypeTaxonomyContext,
+} from '../transactionCommandTypeTaxonomy';
+import { getTransactionCommandActionTypeDisplay } from '../transactionCommandActionTypes';
+import { CommandHelpModal } from './CommandHelpModal';
+import { buildCommandHelpAskPrompt } from './commandHelpPrompts';
+import { useAlertConfirm } from '../../common/AlertConfirmProvider';
 
 type OperationTypeOption = { Id: any; Display: string };
 
@@ -58,9 +66,18 @@ export function CommandEditor(props: {
   globalTransFieldLookUpList?: any[];
   /** Workflow external command: parent bumps after in-place action edits to refresh controlled fields */
   renderRevision?: number;
+  /** Open Data Model Operation help focused on Operation Types. */
+  onOpenTypeHelp?: () => void;
+  /** Extra classes on the editor shell (e.g. flush next to a resize splitter). */
+  panelClassName?: string;
+  /** Bumped on Refresh / reload — child DDLs (e.g. Data Transfer Setting) re-fetch. */
+  listReloadToken?: number | string | null;
+  /** Bumped only when hierarchy reloads from DB — remount Call API response mapping editor. */
+  mappingReloadToken?: number | string | null;
 }) {
   const { theme } = useTheme();
   const { showError } = useErrorMessage();
+  const { showAlert } = useAlertConfirm();
   const validationResultPrefEnum = useEnumValues('EmAppValidationResultPreference');
   const commandLoggingPrefEnum = useEnumValues('EmAppCommandLoggingPreference');
 
@@ -85,7 +102,18 @@ export function CommandEditor(props: {
     rootWorkflowTransactionData = null,
     globalTransFieldLookUpList = [],
     renderRevision: _renderRevision,
+    onOpenTypeHelp,
+    panelClassName = '',
   } = props;
+
+  const [localHelpOpen, setLocalHelpOpen] = useState(false);
+  const openTypeHelp = useCallback(() => {
+    if (onOpenTypeHelp) {
+      onOpenTypeHelp();
+      return;
+    }
+    setLocalHelpOpen(true);
+  }, [onOpenTypeHelp]);
 
   const [collapsedBySectionId, setCollapsedBySectionId] = useState<Record<string, boolean>>(() => {
     try {
@@ -115,10 +143,18 @@ export function CommandEditor(props: {
     [hierarchy, transactionFieldLookUpList],
   );
 
+  const taxonomyContext: CommandTypeTaxonomyContext = useMemo(
+    () =>
+      resolveCommandTypeTaxonomyContext(hierarchy?.TransactionOrganizedType ?? null, {
+        workflowEmbedded: hostContext === 'workflowAutomation',
+      }),
+    [hierarchy?.TransactionOrganizedType, hostContext]
+  );
+
   const currentActionType = Number(currentEditAction?.ActionType);
   const showNotificationExpression = [60, 61, 62, 63].includes(currentActionType);
-  const showMessageLinkCommands =
-    currentActionType === 61 || currentActionType === 62;
+  // Runtime only appends Message Link HTML for Partner (62); hide for Email (61).
+  const showMessageLinkCommands = currentActionType === 62;
 
   // (ActionType 74: Print From Message Template) moved into CommandEditorPart/PrintFromMessageTemplateSection
 
@@ -130,36 +166,40 @@ export function CommandEditor(props: {
   const shellWidthClass =
     embeddedPopup || hostContext === 'workflowAutomation'
       ? 'w-full max-w-full min-w-0 min-h-0 h-full'
-      : 'w-1 min-w-[620px] flex-auto min-w-0 min-h-0 h-full';
+      : 'w-1 min-w-[280px] flex-auto min-w-0 min-h-0 h-full';
+
+  const localAskPrompt = buildCommandHelpAskPrompt(currentEditAction?.ActionType);
 
   return (
-    <div className={`${shellWidthClass} flex flex-col border rounded overflow-hidden ${theme.mainContentSection}`}>
-      <div className={`text-xs font-semibold px-3 py-2 shrink-0 border-b ${theme.mainContentSection} ${theme.title}`}>Current Edit Operation Task</div>
+    <>
+    <div className={`${shellWidthClass} flex flex-col border rounded overflow-hidden ${theme.mainContentSection} ${panelClassName}`}>
+      <div className={`text-xs font-semibold px-3 py-2 shrink-0 border-b ${theme.mainContentSection} ${theme.title}`}>Current Edit Operation</div>
       <div className="min-h-0 flex-auto overflow-auto px-5 py-5">
-        {!currentEditAction && <p className={`text-sm ${theme.label}`}>Select a command from the list.</p>}
+        {!currentEditAction && <p className={`text-sm ${theme.label}`}>Select an operation from the list.</p>}
 
         {currentEditAction && (
           <div className="flex flex-col gap-3">
             <CollapsibleSection
               sectionId="basic"
-              title="Command Basic Options"
+              title="Operation Basic Options"
               collapsed={!!collapsedBySectionId['basic']}
               onToggle={toggleSection}
             >
               <CommandBasicOptions
                 action={currentEditAction}
-                operationTypeOptions={operationTypeOptions}
+                taxonomyContext={taxonomyContext}
                 rootLevelConditionTransFieldLookUpList={rootLevelConditionTransFieldLookUpList}
                 hostContext={hostContext}
                 onMarkChange={onMarkChange}
                 onRefreshGridCell={onRefreshGridCell}
                 onFlowOrderChanged={onFlowOrderChanged}
+                onOpenTypeHelp={openTypeHelp}
               />
             </CollapsibleSection>
 
             <CollapsibleSection
               sectionId="statusLog"
-              title="Command Status Log"
+              title="Operation Status Log"
               collapsed={!!collapsedBySectionId['statusLog']}
               onToggle={toggleSection}
             >
@@ -168,7 +208,7 @@ export function CommandEditor(props: {
 
             <CollapsibleSection
               sectionId="executionResult"
-              title="Command Execution Result Display"
+              title="Operation Execution Result Display"
               collapsed={!!collapsedBySectionId['executionResult']}
               onToggle={toggleSection}
             >
@@ -181,7 +221,7 @@ export function CommandEditor(props: {
 
             <CollapsibleSection
               sectionId="batch"
-              title="Batch Command Setting"
+              title="Batch Operation Setting"
               collapsed={!!collapsedBySectionId['batch']}
               onToggle={toggleSection}
             >
@@ -237,6 +277,7 @@ export function CommandEditor(props: {
                   hierarchy={hierarchy}
                   action={currentEditAction}
                   onMarkChange={onMarkChange}
+                  mappingReloadToken={props.mappingReloadToken}
                 />
               </CollapsibleSection>
             ) : null}
@@ -281,7 +322,12 @@ export function CommandEditor(props: {
                 collapsed={!!collapsedBySectionId['executeDataTransfer']}
                 onToggle={toggleSection}
               >
-                <ExecuteDataTransferSection action={currentEditAction} transactionId={transactionId} onMarkChange={onMarkChange} />
+                <ExecuteDataTransferSection
+                  action={currentEditAction}
+                  transactionId={transactionId}
+                  onMarkChange={onMarkChange}
+                  listReloadToken={props.listReloadToken}
+                />
               </CollapsibleSection>
             ) : null}
 
@@ -359,7 +405,7 @@ export function CommandEditor(props: {
             {showMessageLinkCommands ? (
               <CollapsibleSection
                 sectionId="messageLinkCommands"
-                title="Message Link Commands"
+                title="Message Link Operations"
                 collapsed={!!collapsedBySectionId['messageLinkCommands']}
                 onToggle={toggleSection}
               >
@@ -384,7 +430,7 @@ export function CommandEditor(props: {
             {Number(currentEditAction.ActionType) === 200 ? (
               <CollapsibleSection
                 sectionId="composition"
-                title="Composition Command"
+                title="Composition Operation"
                 collapsed={!!collapsedBySectionId['composition']}
                 onToggle={toggleSection}
               >
@@ -472,6 +518,29 @@ export function CommandEditor(props: {
       </div>
 
     </div>
+    {!onOpenTypeHelp ? (
+      <CommandHelpModal
+        open={localHelpOpen}
+        initialSection={
+          getTransactionCommandActionTypeDisplay(currentEditAction?.ActionType) ||
+          'Configure by Operation Type'
+        }
+        onClose={() => setLocalHelpOpen(false)}
+        askPrompt={localAskPrompt}
+        onAskConfigurator={async (prompt) => {
+          try {
+            await navigator.clipboard.writeText(prompt);
+            await showAlert(
+              'Prefab prompt copied to the clipboard.\n\nPaste it into the Configurator chat.',
+              { title: 'Ask Configurator' }
+            );
+          } catch {
+            await showAlert(prompt, { title: 'Ask Configurator — copy this prompt' });
+          }
+        }}
+      />
+    ) : null}
+    </>
   );
 }
 
