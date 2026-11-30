@@ -13,6 +13,21 @@ Make master/detail save behavior correct and explicit when child or grandchild t
 - Parent foreign keys are assigned during save and must not be used to decide whether a row is new or existing.
 - The existing `AppTransactionField` metadata already describes these relationships; no new primary-key or uniqueness flags are required.
 
+## Implementation status
+
+Completed on branch `docs/appbuilder-tutor-plan`:
+
+- Composite child and grandchild matching uses every configured primary-key field with a length-delimited, null-preserving key.
+- Parent-key propagation copies every configured FK-to-parent-PK mapping, including composite relationships.
+- Child/grandchild insert, update, delete, and identity-row classification paths use the complete key; generated identity values are written back to the DTO.
+- Direct child defaults, insert errors, sibling errors, and transaction rollback are handled consistently.
+- Read-only transactions are rejected before persistence.
+- Runtime metadata validation rejects missing PK metadata and invalid parent-PK references before database work.
+- Composite PK/FK metadata is accepted by DTO validation; `IsPrimaryKey`, `IsUnique`, `IsLinkToParentPrimaryKey`, and `LinkToParentPrimaryKeyFieldID` remain the single source of truth.
+- Regression coverage was added for deterministic composite-key construction and missing-key state.
+
+The root API remains scalar by design. Sibling units retain the existing one-to-one/single-root-PK convention. Supporting a composite root key would require changing load, post-save, workflow, and integration APIs and is outside this improvement.
+
 ## Existing metadata to use
 
 The implementation must use the existing `AppTransactionField` columns:

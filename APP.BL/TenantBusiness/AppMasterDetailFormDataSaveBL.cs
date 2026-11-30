@@ -51,6 +51,17 @@ namespace App.BL
             ValidationResult aValidationResult = new ValidationResult();
             aOperationCallResult.ValidationResult = aValidationResult;
 
+            string keyMetadataError = ValidateKeyMetadata(aAppTransactionExDto);
+            if (!string.IsNullOrWhiteSpace(keyMetadataError))
+            {
+                aValidationResult.Items.Add(new ValidationItem(
+                    typeof(AppMasterDetailDto),
+                    "App_MasterDetailFormData_KeyMetadata_Error",
+                    ValidationItemType.Error,
+                    keyMetadataError));
+                return aOperationCallResult;
+            }
+
             if (aAppTransactionExDto.IsReadOnly.HasValue && aAppTransactionExDto.IsReadOnly.Value)
             {
                 aValidationResult.Items.Add(new ValidationItem(
@@ -882,7 +893,8 @@ namespace App.BL
 
                 if (grandchildAppTransactionUnitExDto.IsPrimaryKeyIdentityInsert)
                 {
-                    object childPkValue = dictOneToOneFields[unitPkFields.First()];
+                    object childPkValue = null;
+                    dictOneToOneFields?.TryGetValue(GetIdentityPrimaryKeyFieldName(grandchildAppTransactionUnitExDto), out childPkValue);
 
                     if (childPkValue == null)
                     {
@@ -1125,7 +1137,7 @@ namespace App.BL
                 if (oneChildUnitExDto.IsPrimaryKeyIdentityInsert)
                 {
                     object childPkValue = null;
-                    appChildDataDto.DictOneToOneFields?.TryGetValue(unitPkFields.First(), out childPkValue);
+                    appChildDataDto.DictOneToOneFields?.TryGetValue(GetIdentityPrimaryKeyFieldName(oneChildUnitExDto), out childPkValue);
 
                     if (childPkValue == null)
                     {
@@ -1306,6 +1318,74 @@ namespace App.BL
                 string text = value == null || value == DBNull.Value ? "<NULL>" : value.ToString();
                 return pk + "=" + text.Length + ":" + text;
             }));
+        }
+
+        private static string ValidateKeyMetadata(AppTransactionExDto transaction)
+        {
+            if (transaction?.DictAllTransactionUnitIdExDto == null)
+                return "Transaction key metadata is missing.";
+
+            var errors = new List<string>();
+            var allFields = transaction.DictAllTransactionField ?? new Dictionary<int, AppTransactionFieldExDto>();
+
+            foreach (var unit in transaction.DictAllTransactionUnitIdExDto.Values)
+            {
+                var fields = (unit.AppTransactionFieldList ?? Enumerable.Empty<AppTransactionFieldExDto>())
+                    .Where(field => !string.IsNullOrWhiteSpace(field.DataBaseFieldName))
+                    .ToDictionary(field => field.DataBaseFieldName, StringComparer.OrdinalIgnoreCase);
+                var pkNames = new HashSet<string>(unit.PrimaryKeyDbfieldList ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+
+                foreach (var field in fields.Values.Where(field => field.IsPrimaryKey))
+                {
+                    if (!pkNames.Contains(field.DataBaseFieldName))
+                        errors.Add($"Unit [{unit.UnitDisplayName}] primary-key field [{field.DataBaseFieldName}] is not in its key list.");
+                }
+
+                foreach (var field in fields.Values.Where(field => field.IsLinkToParentPrimaryKey))
+                {
+                    AppTransactionFieldExDto parentField = null;
+                    if (!field.LinkToParentPrimaryKeyFieldId.HasValue
+                        || !allFields.TryGetValue(field.LinkToParentPrimaryKeyFieldId.Value, out parentField)
+                        || parentField == null
+                        || !parentField.IsPrimaryKey)
+                    {
+                        errors.Add($"Unit [{unit.UnitDisplayName}] link field [{field.DataBaseFieldName}] does not reference a valid parent primary-key field.");
+                    }
+                }
+
+                foreach (var mapping in unit.DictLinkToParentKeyDbfield ?? new Dictionary<string, string>())
+                {
+                    if (!fields.ContainsKey(mapping.Key) || string.IsNullOrWhiteSpace(mapping.Value))
+                        errors.Add($"Unit [{unit.UnitDisplayName}] has an invalid parent-key mapping for [{mapping.Key}].");
+                }
+            }
+
+            return string.Join(" ", errors.Distinct());
+        }
+
+        private static string GetIdentityPrimaryKeyFieldName(AppTransactionUnitExDto unit)
+        {
+            if (unit?.PrimaryKeyDbfieldList == null || unit.PrimaryKeyDbfieldList.Count == 0)
+                return string.Empty;
+
+            // Composite PK order is not an identity contract. Prefer the actual
+            // auto-number column, while retaining the historical first-PK fallback
+            // for metadata that cannot resolve its database schema.
+            try
+            {
+                var table = AppCacheManagerBL.GetDatabaseTable(unit);
+                var identity = unit.PrimaryKeyDbfieldList.FirstOrDefault(pk =>
+                    table?.FindColumn(pk)?.IsAutoNumber == true);
+                if (!string.IsNullOrWhiteSpace(identity))
+                    return identity;
+            }
+            catch
+            {
+                // The save path can still use configured PK metadata if schema cache
+                // is unavailable (for example, during imports and unit tests).
+            }
+
+            return unit.PrimaryKeyDbfieldList[0];
         }
 
         // RootKey nerver been changed !!!
@@ -2084,7 +2164,7 @@ namespace App.BL
             // need to update childUnits PK fiked, it will pass to grand child for new insert
             if (childTransactionUnitExDto.IsPrimaryKeyIdentityInsert)
             {
-                string childPrimaryKeyDbfielname = childTransactionUnitExDto.PrimaryKeyDbfieldList.First();
+                string childPrimaryKeyDbfielname = GetIdentityPrimaryKeyFieldName(childTransactionUnitExDto);
                 //object autoInsertPkChildPkValue = adpater.ExecuteScalarQuery(sqlCmDto.CmdText, sqlCmDto.ListParamters);
                 object autoInsertPkChildPkValue = databaseFixtureInstance.ExecuteTransScalar(sqlCmDto.CmdText, sqlCmDto.ListParamters, trans);
                 // need to update auot
