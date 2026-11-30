@@ -972,7 +972,9 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     const dict: Record<number, any> = {};
     commandList.forEach((a: any) => {
       dict[a.Id] = a;
-      a.ActionGuid = a.ActionGuid || 'guid-' + Math.random().toString(36).slice(2);
+      // Backend binds ActionGuid to Guid?; must be a real GUID (not a 'guid-xxxx' placeholder).
+      const isValidGuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(a.ActionGuid || '');
+      if (!isValidGuid) a.ActionGuid = appHelper.guid();
     });
     setDictActionIdAndDto(dict);
 
