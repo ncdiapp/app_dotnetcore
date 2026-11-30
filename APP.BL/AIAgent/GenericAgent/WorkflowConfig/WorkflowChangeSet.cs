@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
@@ -39,10 +39,16 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         [JsonProperty("applicationId", NullValueHandling = NullValueHandling.Ignore)] public int? ApplicationId { get; set; }
         /// <summary>attach_external / detach_external: the OTHER Transaction (Workflow) that owns the command given in "task".</summary>
         [JsonProperty("transaction", NullValueHandling = NullValueHandling.Ignore)] public int? Transaction { get; set; }
-    }
+        /// <summary>set_param: parameter field id, the key of an earlier add_param, or its exact current name.</summary>
+        [JsonProperty("param", NullValueHandling = NullValueHandling.Ignore)] public string Param { get; set; }
+        /// <summary>add_param / set_param: the parameter's default value ("" clears it).</summary>
+        [JsonProperty("defaultValue", NullValueHandling = NullValueHandling.Ignore)] public string DefaultValue { get; set; }
+        /// <summary>add_task (types 43 / 59) and set_binding: the Data Transfer setting the command executes.</summary>
+        [JsonProperty("dataTransferSettingId", NullValueHandling = NullValueHandling.Ignore)] public int? DataTransferSettingId { get; set; }
+        /// <summary>add_param / set_param: "Mapping To Batch Log Description" (the value is part of the batch description).</summary>
+        [JsonProperty("batchLogDescription", NullValueHandling = NullValueHandling.Ignore)] public bool? BatchLogDescription { get; set; }    }
 
-    public sealed class WorkflowChangeStep
-    {
+    public sealed class WorkflowChangeStep    {
         public int Index { get; set; }
         public string Op { get; set; }
         public string Summary { get; set; }
@@ -59,8 +65,14 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public Func<int, IReadOnlyList<AppProjectWorkFlowActionExDto>> ExternalCommands { get; set; }
         /// <summary>Transaction id of the Workflow being changed (0 / null when it does not exist yet); an external edge to itself is refused.</summary>
         public int? WorkflowTransactionId { get; set; }
+        /// <summary>
+        /// The Workflow's current parameters (root-unit fields), MODIFIED IN PLACE by add_param / set_param.
+        /// Pass a clone for a preview. Null = parameter operations are refused (e.g. a plan that creates the Workflow).
+        /// </summary>
+        public List<WorkflowParam> Parameters { get; set; }
+        /// <summary>True when a Data Transfer setting with that id exists (required for add_task 43 / 59 and set_binding; preview and apply use the same resolver).</summary>
+        public Func<int, bool> DataTransferSettingExists { get; set; }
     }
-
     public sealed class WorkflowChangeResult
     {
         public List<AppProjectWorkFlowActionExDto> Commands { get; set; }
@@ -74,7 +86,12 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public List<int> RemovedCommandIds { get; } = new();
         /// <summary>Number of external Transaction edges added by attach_external.</summary>
         public int ExternalEdgesAdded { get; set; }
-        public bool Ok => Error == null;
+        /// <summary>Parameters that add_param introduces (not yet created); the apply phase creates them before the Workflow is saved.</summary>
+        public List<WorkflowParam> NewParams { get; } = new();
+        /// <summary>Real field ids of parameters that remove_param deletes (the apply phase deletes them after the Workflow was saved).</summary>
+        public List<int> RemovedParamIds { get; } = new();
+        /// <summary>add_param key → parameter (also for parameters adopted from an earlier interrupted apply).</summary>
+        public Dictionary<string, WorkflowParam> ParamKeys { get; } = new(StringComparer.OrdinalIgnoreCase);        public bool Ok => Error == null;
 
         public sealed class NewTask
         {
@@ -84,6 +101,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             public int ActionType { get; set; }
             public string Description { get; set; }
             public string Sql { get; set; }
+            public int? DataTransferSettingId { get; set; }
         }
     }
 
@@ -101,7 +119,17 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public const int MaxNameChars = 200;
 
         /// <summary>Operation types a plan can currently create (config fully expressible by the ops).</summary>
-        public static readonly int[] CreatableActionTypes = { WorkflowContractCatalog.CompositionActionType, WorkflowContractCatalog.ExecuteSqlActionType };
+        public static readonly int[] CreatableActionTypes =
+        {
+            WorkflowContractCatalog.CompositionActionType, WorkflowContractCatalog.ExecuteSqlActionType,
+            // no configuration of their own (they act on the Workflow's own data / model settings)
+            49, 50, 205, 44, 45,
+            // need a Data Transfer setting (dataTransferSettingId)
+            WorkflowContractCatalog.ExecuteDataTransferActionType, WorkflowContractCatalog.CallApiOperationActionType
+        };
+
+        /// <summary>Types that run a Data Transfer setting and therefore need dataTransferSettingId.</summary>
+        public static readonly int[] BindingActionTypes = { WorkflowContractCatalog.ExecuteDataTransferActionType, WorkflowContractCatalog.CallApiOperationActionType };
 
         /// <summary>
         /// Op that makes a plan create a NEW Workflow (default parameters + root Composition). Must be the first and only such op;
@@ -112,7 +140,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
         private static readonly Regex KeyRegex = new(@"^[a-z][a-z0-9_]{0,39}$", RegexOptions.Compiled);
         private static readonly string[] KnownOps =
-            { CreateWorkflowOp, "add_task", "attach_task", "attach_external", "detach", "detach_external", "remove_task", "reorder", "set_edge", "set_sql", "rename_task" };
+            { CreateWorkflowOp, "add_task", "attach_task", "attach_external", "detach", "detach_external", "remove_task", "reorder", "set_edge", "set_sql", "rename_task", "add_param", "set_param", "remove_param", "set_binding" };
 
         public static List<WorkflowChangeOp> ParseOps(string changesJson, out string error)
         {
@@ -185,7 +213,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             switch (op.Op)
             {
                 case CreateWorkflowOp: return CreateWorkflow(op, out summary);
-                case "add_task": return AddTask(cmds, op, res, adopted, ref nextTemp, out summary);
+                case "add_task": return AddTask(cmds, op, res, adopted, options, ref nextTemp, out summary);
                 case "attach_task": return AttachTask(cmds, op, res, out summary);
                 case "attach_external": return AttachExternal(cmds, op, res, options, out summary);
                 case "detach": return Detach(cmds, op, res, out summary);
@@ -195,6 +223,10 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 case "set_edge": return SetEdge(cmds, op, res, out summary);
                 case "set_sql": return SetSql(cmds, op, res, out summary);
                 case "rename_task": return RenameTask(cmds, op, res, out summary);
+                case "add_param": return AddParam(op, res, options, out summary);
+                case "set_param": return SetParam(op, res, options, out summary);
+                case "remove_param": return RemoveParam(cmds, op, res, options, out summary);
+                case "set_binding": return SetBinding(cmds, op, res, options, out summary);
             }
             return "unsupported operation";
         }
@@ -212,7 +244,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         }
 
         private static string AddTask(List<AppProjectWorkFlowActionExDto> cmds, WorkflowChangeOp op, WorkflowChangeResult res,
-            IDictionary<string, int> adopted, ref int nextTemp, out string summary)
+            IDictionary<string, int> adopted, WorkflowChangeOptions options, ref int nextTemp, out string summary)
         {
             summary = null;
             if (string.IsNullOrWhiteSpace(op.Key) || !KeyRegex.IsMatch(op.Key))
@@ -223,10 +255,18 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (!op.ActionType.HasValue || !CreatableActionTypes.Contains(op.ActionType.Value))
                 return $"actionType {op.ActionType?.ToString() ?? "(missing)"} cannot be created by a plan yet. Creatable now: " +
                        string.Join(", ", CreatableActionTypes.Select(t => $"{t} {WorkflowContractCatalog.NameOf(t)}")) +
-                       ". Other Operation types need configuration (bindings, settings) these operations cannot express; ask the user to add them in the Workflow editor.";
+                       ". Other Operation types (messaging, imports, plugin / external calls, formulas, Matrix) need configuration these operations cannot express; ask the user to add them in the Workflow editor.";
             if (op.ActionType.Value != WorkflowContractCatalog.ExecuteSqlActionType && op.Sql != null)
                 return "sql is only valid for Execute SQL (42).";
             if (op.Sql != null && op.Sql.Length > MaxSqlChars) return $"sql is longer than {MaxSqlChars} characters.";
+            var isBinding = BindingActionTypes.Contains(op.ActionType.Value);
+            if (isBinding)
+            {
+                var bindErr = CheckBinding(op.DataTransferSettingId, options);
+                if (bindErr != null) return bindErr;
+            }
+            else if (op.DataTransferSettingId.HasValue)
+                return "dataTransferSettingId is only valid for Execute Data Transfer (43) and Call API Operation (59).";
 
             var parent = ResolveComposition(cmds, op.Parent, res, out var parentErr);
             if (parent == null) return parentErr;
@@ -260,17 +300,20 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             cmd.ActionType = op.ActionType;
             cmd.Description = op.Description;
             if (op.ActionType == WorkflowContractCatalog.ExecuteSqlActionType) cmd.NotificationMessage = op.Sql ?? "";
+            if (isBinding) cmd.DataTransferSettingId = op.DataTransferSettingId;
             int cid = IdOf(cmd);
             res.KeyToId[op.Key] = cid;
             res.NewTasks.Add(new WorkflowChangeResult.NewTask
             {
-                Key = op.Key, TempId = cid, Name = cmd.Name, ActionType = op.ActionType.Value, Description = op.Description, Sql = op.Sql
+                Key = op.Key, TempId = cid, Name = cmd.Name, ActionType = op.ActionType.Value, Description = op.Description, Sql = op.Sql,
+                DataTransferSettingId = isBinding ? op.DataTransferSettingId : null
             });
 
             var edge = InsertEdge(parent, cmd, op.Position, op);
             cmd.ActionFlowOrder = edge.Sort;
             summary = $"{(created ? "Create" : "Reuse created")} task '{cmd.Name}' ({WorkflowContractCatalog.NameOf(op.ActionType.Value)}, key {op.Key}) under {Describe(parent)} at Sort {edge.Sort}" +
-                      FlagText(edge) + (op.Sql != null ? $"; SQL: {SqlPreview(op.Sql)}" : "") + ".";
+                      FlagText(edge) + (op.Sql != null ? $"; SQL: {SqlPreview(op.Sql)}" : "") +
+                      (isBinding ? $"; runs Data Transfer setting {op.DataTransferSettingId}" : "") + ".";
             return null;
         }
 
@@ -484,6 +527,184 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         }
 
         // ── helpers ────────────────────────────────────────────────────────────
+
+        /// <summary>Prefix of the plan-progress keys under which add_param results (real field ids) are stored, so they never collide with task keys.</summary>
+        public const string ParamKeyPrefix = "param:";
+
+        private const string ParamsUnavailable =
+            "parameter operations are not available in this plan (a plan that creates the Workflow cannot change its parameters yet): create the Workflow first, then add parameters in a second plan.";
+
+        private static string AddParam(WorkflowChangeOp op, WorkflowChangeResult res, WorkflowChangeOptions options, out string summary)
+        {
+            summary = null;
+            var ps = options?.Parameters;
+            if (ps == null) return ParamsUnavailable;
+            if (string.IsNullOrWhiteSpace(op.Key) || !KeyRegex.IsMatch(op.Key.Trim()))
+                return "key is required: a short stable identifier like 'run_date' (lowercase letters, digits, underscore) that later operations can use to refer to this parameter.";
+            var key = op.Key.Trim();
+            if (res.ParamKeys.ContainsKey(key)) return $"key '{key}' is already used by an earlier add_param in this plan.";
+            var name = op.Name?.Trim();
+            if (string.IsNullOrWhiteSpace(name)) return "name is required (the parameter's display name).";
+            if (name.Length > WorkflowParameterModel.MaxTextChars) return $"name is longer than {WorkflowParameterModel.MaxTextChars} characters.";
+            if (op.DefaultValue != null && op.DefaultValue.Length > WorkflowParameterModel.MaxTextChars) return $"defaultValue is longer than {WorkflowParameterModel.MaxTextChars} characters.";
+
+            // Resume after an interrupted apply: the field was already created, adopt it instead of creating it twice.
+            if (options.AdoptedKeyToId != null && options.AdoptedKeyToId.TryGetValue(ParamKeyPrefix + key, out var adoptedId))
+            {
+                var existing = ps.FirstOrDefault(p => p.Id == adoptedId);
+                if (existing == null) return $"parameter '{key}' was created by an earlier attempt (field {adoptedId}) but no longer exists; build a new plan.";
+                res.ParamKeys[key] = existing;
+                summary = $"Add temp parameter '{existing.DisplayName}' (already created, field {adoptedId})";
+                return null;
+            }
+            if (ps.Any(p => string.Equals(p.DisplayName, name, StringComparison.OrdinalIgnoreCase)))
+                return $"a parameter named '{name}' already exists. Use set_param to change it, or choose another name.";
+
+            var np = new WorkflowParam
+            {
+                Key = key, DisplayName = name, DefaultValue = op.DefaultValue, IsLogDescription = op.BatchLogDescription == true,
+                IsTemp = true, IsRemovable = true, IsNew = true
+            };
+            ps.Add(np);
+            res.NewParams.Add(np);
+            res.ParamKeys[key] = np;
+            summary = $"Add temp parameter '{name}' (text, no database column)" +
+                      (string.IsNullOrEmpty(op.DefaultValue) ? "" : $", default '{Trunc(op.DefaultValue, 60)}'") +
+                      (op.BatchLogDescription == true ? ", part of the batch log description" : "");
+            return null;
+        }
+
+        private static string SetParam(WorkflowChangeOp op, WorkflowChangeResult res, WorkflowChangeOptions options, out string summary)
+        {
+            summary = null;
+            var ps = options?.Parameters;
+            if (ps == null) return ParamsUnavailable;
+            if (string.IsNullOrWhiteSpace(op.Param)) return "param is required: the parameter's field id (from wf_get_definition includeParameters=true), the key of an earlier add_param, or its exact name.";
+            if (op.Name == null && op.DefaultValue == null && op.BatchLogDescription == null)
+                return "nothing to change: give at least one of name, defaultValue, batchLogDescription.";
+            var p = ResolveParam(ps, res, op.Param.Trim(), out var err);
+            if (p == null) return err;
+            if (p.IsPrimaryKey) return $"parameter '{p.DisplayName}' is a primary key and cannot be edited by a plan.";
+
+            var parts = new List<string>();
+            if (op.Name != null)
+            {
+                var name = op.Name.Trim();
+                if (name.Length == 0) return "name cannot be empty.";
+                if (name.Length > WorkflowParameterModel.MaxTextChars) return $"name is longer than {WorkflowParameterModel.MaxTextChars} characters.";
+                if (ps.Any(o => !ReferenceEquals(o, p) && string.Equals(o.DisplayName, name, StringComparison.OrdinalIgnoreCase)))
+                    return $"another parameter is already named '{name}'.";
+                if (!string.Equals(p.DisplayName, name, StringComparison.Ordinal))
+                {
+                    parts.Add($"name '{p.DisplayName}' -> '{name}' (the field token used in formulas / SQL does not change)");
+                    p.DisplayName = name; p.Changed = true;
+                }
+            }
+            if (op.DefaultValue != null)
+            {
+                if (op.DefaultValue.Length > WorkflowParameterModel.MaxTextChars) return $"defaultValue is longer than {WorkflowParameterModel.MaxTextChars} characters.";
+                if (!string.Equals(p.DefaultValue ?? "", op.DefaultValue, StringComparison.Ordinal))
+                {
+                    parts.Add(op.DefaultValue.Length == 0 ? "default cleared" : $"default -> '{Trunc(op.DefaultValue, 60)}'");
+                    p.DefaultValue = op.DefaultValue; p.Changed = true;
+                }
+            }
+            if (op.BatchLogDescription.HasValue && p.IsLogDescription != op.BatchLogDescription.Value)
+            {
+                parts.Add(op.BatchLogDescription.Value ? "now part of the batch log description" : "no longer part of the batch log description");
+                p.IsLogDescription = op.BatchLogDescription.Value; p.Changed = true;
+            }
+            summary = $"Parameter '{p.DisplayName}'" + (p.Id > 0 ? $" (field {p.Id})" : "") + ": " + (parts.Count == 0 ? "no change (already as requested)" : string.Join("; ", parts));
+            return null;
+        }
+
+        private static WorkflowParam ResolveParam(List<WorkflowParam> ps, WorkflowChangeResult res, string reference, out string error)
+        {
+            error = null;
+            if (res.ParamKeys.TryGetValue(reference, out var byKey)) return byKey;
+            if (int.TryParse(reference, out var id))
+            {
+                var byId = ps.FirstOrDefault(p => p.Id == id && id > 0);
+                if (byId != null) return byId;
+                error = $"parameter field id {id} does not exist in this Workflow.";
+                return null;
+            }
+            var byName = ps.Where(p => string.Equals(p.DisplayName, reference, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (byName.Count == 1) return byName[0];
+            error = byName.Count > 1
+                ? $"more than one parameter is named '{reference}'; use its field id."
+                : $"parameter '{reference}' was not found (use the field id from wf_get_definition includeParameters=true, or the key of an earlier add_param).";
+            return null;
+        }
+
+        private static string CheckBinding(int? dataTransferSettingId, WorkflowChangeOptions options)
+        {
+            if (!dataTransferSettingId.HasValue || dataTransferSettingId.Value <= 0)
+                return "dataTransferSettingId is required for Execute Data Transfer (43) and Call API Operation (59): the id of an existing Data Transfer setting (these operations cannot create one).";
+            if (options?.DataTransferSettingExists == null)
+                return "the Data Transfer setting cannot be verified in this context.";
+            if (!options.DataTransferSettingExists(dataTransferSettingId.Value))
+                return $"Data Transfer setting {dataTransferSettingId.Value} does not exist.";
+            return null;
+        }
+
+        private static string SetBinding(List<AppProjectWorkFlowActionExDto> cmds, WorkflowChangeOp op, WorkflowChangeResult res, WorkflowChangeOptions options, out string summary)
+        {
+            summary = null;
+            var task = ResolveCommand(cmds, op.Task, res, "task", out var te);
+            if (task == null) return te;
+            if (!task.ActionType.HasValue || !BindingActionTypes.Contains(task.ActionType.Value))
+                return $"{Describe(task)} is not an Execute Data Transfer (43) or Call API Operation (59) command.";
+            var err = CheckBinding(op.DataTransferSettingId, options);
+            if (err != null) return err;
+            var before = task.DataTransferSettingId;
+            task.DataTransferSettingId = op.DataTransferSettingId;
+            summary = $"Bind {Describe(task)} to Data Transfer setting {op.DataTransferSettingId}" + (before.HasValue ? $" (was {before})" : " (was none)") + ".";
+            return null;
+        }
+
+        /// <summary>Prefix of the plan-progress keys that record a parameter already deleted by an earlier (interrupted) apply.</summary>
+        public const string RemovedParamKeyPrefix = "removed:";
+
+        private static string RemoveParam(List<AppProjectWorkFlowActionExDto> cmds, WorkflowChangeOp op, WorkflowChangeResult res, WorkflowChangeOptions options, out string summary)
+        {
+            summary = null;
+            var ps = options?.Parameters;
+            if (ps == null) return ParamsUnavailable;
+            if (string.IsNullOrWhiteSpace(op.Param)) return "param is required: the parameter's field id, the key of an earlier add_param, or its exact name.";
+            var reference = op.Param.Trim();
+
+            // Resume after an interrupted apply that already deleted the field.
+            if (int.TryParse(reference, out var rid) && options.AdoptedKeyToId != null
+                && options.AdoptedKeyToId.ContainsKey(RemovedParamKeyPrefix + rid) && !ps.Any(p => p.Id == rid))
+            {
+                summary = $"Remove parameter (field {rid}): already removed by an earlier attempt.";
+                return null;
+            }
+
+            var p = ResolveParam(ps, res, reference, out var err);
+            if (p == null) return err;
+            if (!p.IsRemovable)
+                return $"parameter '{p.DisplayName}' is a built-in parameter and cannot be removed. Only temp parameters (and fields named UserDefined*) can be removed, like in the editor.";
+
+            var refs = WorkflowParameterReferences.Find(cmds, p);
+            if (refs.Count > 0)
+                return $"PARAM_REFERENCED: parameter '{p.DisplayName}' is still used by {string.Join("; ", refs.Take(5))}. Change or remove those first (earlier in the same plan), then remove the parameter.";
+
+            ps.Remove(p);
+            if (p.IsNew)
+            {
+                res.NewParams.Remove(p);
+                if (p.Key != null) res.ParamKeys.Remove(p.Key);
+                summary = $"Remove parameter '{p.DisplayName}' (it was only added earlier in this plan: nothing is created).";
+                return null;
+            }
+            res.RemovedParamIds.Add(p.Id);
+            summary = $"DELETE parameter '{p.DisplayName}' (field {p.Id}, token [{p.DataBaseFieldName}]); its form layout item and Data Transfer mapping rows go with it. Not checked: use in other Workflows, Data Transfer / API mappings and Windows Scheduler settings.";
+            return null;
+        }
+
+        private static string Trunc(string s, int max) => string.IsNullOrEmpty(s) || s.Length <= max ? s : s.Substring(0, max) + "…";
 
         public static int IdOf(AppProjectWorkFlowActionExDto c) => c?.Id == null ? 0 : Convert.ToInt32(c.Id);
         private static bool IsRoot(AppProjectWorkFlowActionExDto c) => c.ActionAttribute != null && c.ActionAttribute.IsWorkflowRootCommand;

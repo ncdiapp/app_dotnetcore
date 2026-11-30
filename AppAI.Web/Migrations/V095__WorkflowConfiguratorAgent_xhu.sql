@@ -93,7 +93,7 @@ INSERT INTO @Tools VALUES
  N'Find which OTHER Workflows run a command of this Workflow through an external Transaction edge (so deleting or changing that command would break them). Optionally restrict to one commandId. Covers external-edge references only (not Windows Scheduler tasks or menus). Read-only; run it before removing a command.',
  N'{"type":"object","properties":{"workflowTransactionId":{"type":"integer"},"commandId":{"type":"integer","description":"Only references to this command id; omit = any command of the Workflow."}}}'),
 (N'wf_plan_configuration', @Plan, N'PlanConfiguration', 50,
- N'Build a configuration PLAN for ONE Workflow (nothing is written). changesJson = JSON array of operations, max 30, applied in order. To CREATE a new Workflow make the FIRST operation create_workflow {name,applicationId?} and omit workflowTransactionId: the new Workflow gets the default parameters and a root Composition, and the following operations (add_task with parent omitted = root, ...) configure it in the same plan. Tasks are referenced by command id or by the key of an earlier add_task. Operations: create_workflow {name,applicationId?} (first op only) | attach_external {transaction,task,parent?,position?,skip?,continueOnError?,predictValue?} (run a command of ANOTHER Transaction; task = its command id) | detach_external {transaction,task,parent?} | add_task {key,name,actionType(200|42),parent?,position?,sql?(42),skip?,continueOnError?,predictValue?,description?} | attach_task {task,parent?,position?,skip?,continueOnError?,predictValue?} (re-attach an existing/orphan command) | detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name}. parent omitted = root. Returns planRef, planHash, base revision, per-step preview and the validation result AFTER the change. Plans that would introduce validation errors are rejected. Show the preview to the user, then call wf_apply_configuration_plan.',
+ N'Build a configuration PLAN for ONE Workflow (nothing is written). changesJson = JSON array of operations, max 30, applied in order. To CREATE a new Workflow make the FIRST operation create_workflow {name,applicationId?} and omit workflowTransactionId: the new Workflow gets the default parameters and a root Composition, and the following operations (add_task with parent omitted = root, ...) configure it in the same plan. Tasks are referenced by command id or by the key of an earlier add_task. Operations: create_workflow {name,applicationId?} (first op only) | attach_external {transaction,task,parent?,position?,skip?,continueOnError?,predictValue?} (run a command of ANOTHER Transaction; task = its command id) | detach_external {transaction,task,parent?} | add_task {key,name,actionType(200|42|49|50|205|44|45|43|59),parent?,position?,sql?(42),dataTransferSettingId?(required for 43 and 59; must exist),skip?,continueOnError?,predictValue?,description?} | attach_task {task,parent?,position?,skip?,continueOnError?,predictValue?} (re-attach an existing/orphan command) | detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name} | set_binding {task,dataTransferSettingId} (bind an existing Execute Data Transfer 43 or Call API Operation 59 command to an existing Data Transfer setting) | remove_param {param} (deletes a temp or UserDefined parameter; refused while commands of this Workflow still use it) | add_param {key,name,defaultValue?,batchLogDescription?} (new temp parameter: text, no database column) | set_param {param,name?,defaultValue?,batchLogDescription?} (param = field id from wf_get_definition includeParameters=true, an add_param key, or the exact name; the formula token never changes; not available in a plan that creates the Workflow). parent omitted = root. Returns planRef, planHash, base revision, per-step preview and the validation result AFTER the change. Plans that would introduce validation errors are rejected. Show the preview to the user, then call wf_apply_configuration_plan.',
  N'{"type":"object","properties":{"workflowTransactionId":{"type":"integer","description":"Workflow TransactionId (configuration id). Required for an existing Workflow; OMIT when the first operation is create_workflow."},"changesJson":{"type":"string","description":"JSON array of operations (see tool description)."},"expectedRevision":{"type":"string","description":"Optional: revision returned by wf_get_definition; the plan is rejected when the Workflow changed since."}},"required":["changesJson"]}'),
 (N'wf_get_configuration_plan', @Plan, N'GetConfigurationPlan', 60,
  N'Read a configuration plan: status (planned | applying | applied | partial | failed | declined | superseded), preview steps, created ids and the stored result. Read-only.',
@@ -103,7 +103,10 @@ INSERT INTO @Tools VALUES
  N'{"type":"object","properties":{"planRef":{"type":"string","description":"planRef returned by wf_plan_configuration."},"planHash":{"type":"string","description":"planHash returned by wf_plan_configuration (must match the stored plan)."}},"required":["planRef","planHash"]}'),
 (N'request_workflow_reload', @Plan, N'RequestWorkflowReload', 80,
  N'After wf_apply_configuration_plan succeeded (status applied or partial), ask the open Workflow editor to reload from the database (the user may be asked to save or discard unsaved editor changes first). Only works when this chat runs inside the Workflow editor; otherwise it returns an error you can ignore. Call it once per applied plan.',
- N'{"type":"object","properties":{}}');
+ N'{"type":"object","properties":{}}'),
+(N'wf_save_as', @Plan, N'SaveAs', 90,
+ N'Copy a SAVED Workflow into a NEW Workflow with a new name (same as Save As in the editor). The PLATFORM asks the user to confirm. The source is not changed and unsaved editor changes are not copied. Refused when the name already exists in the target Application. Ask the user for the new name; never invent it. Returns the new workflowTransactionId. Does not run the Workflow.',
+ N'{"type":"object","properties":{"workflowTransactionId":{"type":"integer","description":"Source Workflow; omit inside the editor to use the open one."},"newName":{"type":"string"},"applicationId":{"type":"integer","description":"Target Application; omit = same as the source."}},"required":["newName"]}');
 
 INSERT INTO dbo.AppAgentLibraryTool (LibraryKey, ToolName, ToolDescription, ParameterSchemaJson, ToolType, ToolConfig, IsActive, SortOrder)
 SELECT @Lib, t.ToolName, t.ToolDescription, t.ParameterSchemaJson, N'BuiltIn',
@@ -267,6 +270,18 @@ GO
 UPDATE dbo.AppAgentSkillSet
 SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
 
+WORKFLOW PARAMETERS (supersedes any earlier statement that Parameters cannot be edited)
+- wf_get_definition with includeParameters=true lists the parameters as fieldId:databaseName "Name" [temp] [batchLogDesc] default=... . Use it before changing a parameter.
+- wf_plan_configuration can: add_param {key,name,defaultValue?,batchLogDescription?} = a NEW temp parameter (text, no database column; it exists only while the Workflow runs), and set_param {param,name?,defaultValue?,batchLogDescription?} = change the display name, the default value or the Mapping To Batch Log Description of an existing parameter. param is the field id, an add_param key from the same plan, or the exact current name.
+- Renaming only changes the display name; the field token used in formulas and SQL does not change. Removing parameters, changing a parameter type, adding built-in table columns and resetting the default unit are NOT available: give exact manual steps in the Workflow editor.
+- Parameter operations are refused in a plan that creates the Workflow: create it first, then add parameters in a second plan. Never invent default values the user did not give.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%WORKFLOW PARAMETERS%');
+GO
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
 INSIDE THE WORKFLOW EDITOR
 - When the host context says surface=workflow-automation, you are docked beside the open Workflow (workflowTransactionId in the host context). Use that Workflow unless the user clearly names another one; creating a NEW Workflow is not possible from this chat.
 - After wf_apply_configuration_plan returns applied (or partial), call request_workflow_reload once so the editor shows the change. If the user has unsaved edits in the editor, the editor asks them whether to save or discard; tell the user what the editor decides.
@@ -276,6 +291,18 @@ WHERE AgentCode = N'app-workflow-configurator'
   AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%INSIDE THE WORKFLOW EDITOR%');
 GO
 
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+OPERATION TYPES, DATA TRANSFER BINDING, REMOVING PARAMETERS, SAVE AS (supersedes earlier statements that only Composition 200 and Execute SQL 42 can be created or that parameters cannot be removed)
+- add_task can create types 200 Composition, 42 Execute SQL, 49, 50, 205, 44, 45, 43 Execute Data Transfer and 59 Call API Operation. The plan only configures SQL (42). Types other than 200, 42, 43 and 59 are created with default settings: tell the user their detailed settings must be completed in the Workflow editor.
+- 43 and 59 need dataTransferSettingId of an EXISTING Data Transfer setting (add_task, or set_binding on an existing 43/59 command). Never invent an id; if the user has none, say so and give the manual steps. You cannot create the setting here.
+- remove_param {param} deletes a temp or UserDefined parameter. It is refused while commands of this Workflow still use it (SQL, formulas, messages, field ids): change those commands first (set_sql etc.), then remove. Other Workflows, Data Transfer mappings and Windows Scheduler settings are NOT checked: warn the user. Built-in table columns cannot be removed.
+- wf_save_as copies a SAVED Workflow to a NEW name (the platform asks the user to confirm; unsaved editor changes are not copied). Ask for the name; never invent it. Report the new workflowTransactionId; the editor stays on the original.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%OPERATION TYPES, DATA TRANSFER BINDING%');
+GO
 -- ── Subscriptions (insert only when missing) ──
 DECLARE @AgentId int;
 SELECT @AgentId = AgentID FROM dbo.AppAgentSkillSet WHERE AgentCode = N'app-workflow-configurator';

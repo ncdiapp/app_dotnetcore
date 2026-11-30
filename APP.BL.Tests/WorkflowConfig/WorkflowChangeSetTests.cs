@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
 using App.BL;
 using App.BL.AIAgent.GenericAgent.ConfigPlan;
@@ -89,7 +89,7 @@ public class WorkflowChangeSetTests
     }
 
     [Theory]
-    [InlineData(@"[{""op"":""add_task"",""key"":""a"",""name"":""A"",""actionType"":59}]", "cannot be created")]
+    [InlineData(@"[{""op"":""add_task"",""key"":""a"",""name"":""A"",""actionType"":1}]", "cannot be created")]
     [InlineData(@"[{""op"":""add_task"",""key"":""A b"",""name"":""A"",""actionType"":42}]", "key is required")]
     [InlineData(@"[{""op"":""add_task"",""key"":""a"",""actionType"":42}]", "name is required")]
     [InlineData(@"[{""op"":""add_task"",""key"":""a"",""name"":""A"",""actionType"":200,""sql"":""x""}]", "sql is only valid")]

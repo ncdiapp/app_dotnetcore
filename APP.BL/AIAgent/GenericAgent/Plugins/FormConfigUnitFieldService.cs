@@ -532,7 +532,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             return field;
         }
 
-        static void DeleteFieldAndRefs(int fieldId)
+        internal static void DeleteFieldAndRefs(int fieldId)
         {
             using (var adapter = AppTenantAdapterBL.GetTenantAdapter())
             {

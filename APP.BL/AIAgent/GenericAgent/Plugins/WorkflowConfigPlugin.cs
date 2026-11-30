@@ -95,9 +95,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var allParams = rootFields.Where(f => f != null).ToList();
                 // Compact "fieldId:dbFieldName" strings, only on request (the default 18-field list costs ~4K chars of the tool-result cap).
                 var parameters = (includeParameters ? allParams : new List<AppTransactionFieldExDto>()).Select(f =>
-                    $"{Convert.ToInt32(f.Id)}:{f.DataBaseFieldName}" +
+                    $"{Convert.ToInt32(f.Id)}:{f.DataBaseFieldName} \"{f.DisplayName}\"" +
                     (f.IsTempVariable == true ? " [temp]" : "") +
-                    (f.IsLogicalDisplay == true ? " [batchLogDesc]" : "")).ToList();
+                    (f.IsLogicalDisplay == true ? " [batchLogDesc]" : "") +
+                    (string.IsNullOrEmpty(f.DefaultValue) ? "" : " default=" + (f.DefaultValue.Length <= 40 ? f.DefaultValue : f.DefaultValue.Substring(0, 40) + "…"))).ToList();
 
                 var definitions = commands.Take(maxCommands).Select(c =>
                 {
@@ -273,6 +274,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             }
             tid = id;
             return true;
+        }
+
+        /// <summary>True when a Data Transfer setting with that id exists (platform BL); false when it does not or cannot be read.</summary>
+        internal static bool DataTransferSettingExists(int id)
+        {
+            try
+            {
+                var d = App.BL.AppTransactionDataTransferSettingBL.RetrieveOneAppTransactionDataTransferSettingExDto(id);
+                return d != null && d.Id != null && Convert.ToInt32(d.Id) == id;
+            }
+            catch { return false; }
         }
 
         internal static int? ReadHostWorkflowId(AgentToolContext context)
