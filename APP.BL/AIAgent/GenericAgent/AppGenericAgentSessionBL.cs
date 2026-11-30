@@ -95,6 +95,17 @@ IF COL_LENGTH('dbo.AppGenericAgentSession', 'AgentID') IS NOT NULL
                 nameof(EnsureSearchViewConfigSession));
         }
 
+        /// <summary>Insert empty Workflow Config chat if missing. Key workflow-config:{userId}:…</summary>
+        public static bool EnsureWorkflowConfigSession(string sessionKey, int userId, int dataSourceId)
+        {
+            if (!WorkflowConfigConstants.IsWorkflowConfigChatKeyForUser(sessionKey, userId) || dataSourceId <= 0)
+                return false;
+            return EnsureHostedSkillSession(
+                sessionKey, userId, dataSourceId,
+                WorkflowConfigConstants.SkillKey,
+                nameof(EnsureWorkflowConfigSession));
+        }
+
         /// <summary>Insert empty API Provider Config chat if missing. Key api-config:{userId}:…</summary>
         public static bool EnsureApiProviderConfigSession(string sessionKey, int userId, int dataSourceId)
         {

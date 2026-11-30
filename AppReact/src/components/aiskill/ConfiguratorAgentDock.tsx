@@ -2,6 +2,7 @@
  * Right-side Configurator chat for Search / Form design hosts.
  * - Search → app-search-view-config
  * - Form / TX → app-configurator
+ * - Workflow → app-workflow-configurator (managed shared agent; Workflow Automation editor)
  *
  * A′ collaboration (TX / Search editors): if the design surface has unsaved memory changes,
  * block chat until Save or Discard+Reload so Agent DB writes cannot fight local draft.
@@ -14,6 +15,7 @@ import { FORM_CONFIG_SKILL_KEY, buildFormConfigContext } from '../formMgt/FormAg
 import AgentUiChatHost from './AgentUiChatHost';
 
 export const SEARCH_VIEW_CONFIG_SKILL_KEY = 'app-search-view-config';
+export const WORKFLOW_CONFIG_SKILL_KEY = 'app-workflow-configurator';
 
 type DirtyGateProps = {
   isDirty?: boolean;
@@ -40,6 +42,16 @@ export type ConfiguratorAgentDockProps =
       scope: string;
       onReload?: () => void | Promise<void>;
       onHidePanel?: () => void;
+    } & DirtyGateProps)
+  | ({
+      kind: 'workflow';
+      /** Saved Workflow (AppTransaction id, scope Workflow). */
+      workflowTransactionId: number;
+      workflowName?: string | null;
+      saasApplicationId?: number | null;
+      scope: string;
+      onReload?: () => void | Promise<void>;
+      onHidePanel?: () => void;
     } & DirtyGateProps);
 
 const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
@@ -55,11 +67,24 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
   const onSaveDirtyRef = useRef(props.onSaveDirty);
   onSaveDirtyRef.current = props.onSaveDirty;
 
-  const skillKey = props.kind === 'search' ? SEARCH_VIEW_CONFIG_SKILL_KEY : FORM_CONFIG_SKILL_KEY;
+  const skillKey =
+    props.kind === 'search'
+      ? SEARCH_VIEW_CONFIG_SKILL_KEY
+      : props.kind === 'workflow'
+        ? WORKFLOW_CONFIG_SKILL_KEY
+        : FORM_CONFIG_SKILL_KEY;
   const banner =
     props.kind === 'search'
       ? `Search: ${props.searchName || props.searchId}`
-      : `TX: ${props.transactionName || props.transactionId}`;
+      : props.kind === 'workflow'
+        ? `Workflow: ${props.workflowName || props.workflowTransactionId}`
+        : `TX: ${props.transactionName || props.transactionId}`;
+  const targetId =
+    props.kind === 'search'
+      ? props.searchId
+      : props.kind === 'workflow'
+        ? props.workflowTransactionId
+        : props.transactionId;
 
   useEffect(() => {
     let cancelled = false;
@@ -70,7 +95,9 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
         const key =
           props.kind === 'search'
             ? await genericAgentSvc.EnsureSearchViewConfigChat(props.searchId, props.scope)
-            : await genericAgentSvc.EnsureFormConfigChat(props.transactionId, props.scope);
+            : props.kind === 'workflow'
+              ? await genericAgentSvc.EnsureWorkflowConfigChat(props.workflowTransactionId, props.scope)
+              : await genericAgentSvc.EnsureFormConfigChat(props.transactionId, props.scope);
         if (!cancelled) setChatKey(key);
       } catch (e: any) {
         if (!cancelled) setError(e?.message || 'Could not open Configurator chat.');
@@ -79,11 +106,7 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
     return () => {
       cancelled = true;
     };
-  }, [
-    props.kind,
-    props.scope,
-    props.kind === 'search' ? props.searchId : props.transactionId,
-  ]);
+  }, [props.kind, props.scope, targetId]);
 
   const hostContextJson = useMemo(() => {
     if (props.kind === 'search') {
@@ -94,6 +117,15 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
         searchName: props.searchName || undefined,
         searchViewId: props.searchViewId ?? undefined,
         dataSetId: props.dataSetId ?? undefined,
+        saasApplicationId: props.saasApplicationId ?? undefined,
+      });
+    }
+    if (props.kind === 'workflow') {
+      return JSON.stringify({
+        surface: 'workflow-automation',
+        mode: 'workflow-config',
+        workflowTransactionId: props.workflowTransactionId,
+        workflowName: props.workflowName || undefined,
         saasApplicationId: props.saasApplicationId ?? undefined,
       });
     }
@@ -117,7 +149,9 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
     const reloadTools =
       props.kind === 'search'
         ? ['request_search_reload']
-        : ['request_form_reload'];
+        : props.kind === 'workflow'
+          ? ['request_workflow_reload']
+          : ['request_form_reload'];
     if (reloadTools.includes(toolName)) {
       if (!onReloadRef.current) {
         return { ok: false, error: 'Reload is not wired on this host.' };
@@ -152,9 +186,11 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
       const ok = await showConfirm(
         props.kind === 'search'
           ? 'Configuration has been changed. Reload the current Search to apply it?'
-          : 'Configuration has been changed. Reload the editor from the database to apply it?',
+          : props.kind === 'workflow'
+            ? 'The Workflow has been changed by the Configurator. Reload it from the database to show the change?'
+            : 'Configuration has been changed. Reload the editor from the database to apply it?',
         {
-          title: props.kind === 'search' ? 'Reload Search' : 'Reload Editor',
+          title: props.kind === 'search' ? 'Reload Search' : props.kind === 'workflow' ? 'Reload Workflow' : 'Reload Editor',
           confirmLabel: 'Reload',
           cancelLabel: 'Later',
         },

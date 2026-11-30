@@ -151,11 +151,12 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             ("wf_list", "implemented", "List Workflow Automation definitions."),
             ("wf_get_definition", "implemented", "Full task tree, edges, parameters of one Workflow."),
             ("wf_validate", "implemented", "Structural / binding validation of one saved Workflow."),
-            ("wf_plan_configuration", "implemented", "Server-built, immutable plan (planRef + planHash + base revision) for ONE Workflow (existing, or a NEW one when the first op is create_workflow): create_workflow, add_task (types 200 and 42 only), attach_task, detach, remove_task, reorder, set_edge, set_sql, rename_task. Writes nothing."),
+            ("wf_where_used", "implemented", "Which OTHER Workflows run a command of this Workflow through an external Transaction edge (checked automatically before remove_task)."),
+            ("wf_plan_configuration", "implemented", "Server-built, immutable plan (planRef + planHash + base revision) for ONE Workflow (existing, or a NEW one when the first op is create_workflow): create_workflow, add_task (types 200 and 42 only), attach_task, attach_external / detach_external (run a command of ANOTHER Transaction), detach, remove_task, reorder, set_edge, set_sql, rename_task. Writes nothing."),
             ("wf_get_configuration_plan", "implemented", "Plan status, preview, created ids, stored result."),
             ("wf_apply_configuration_plan", "implemented", "Apply a plan; the platform asks the user once (the model cannot approve); verifies hash and unchanged revision; resumable; reads back and validates."),
+            ("request_workflow_reload", "implemented", "Host tool: after an applied plan, asks the open Workflow editor (Configurator dock) to reload; errors harmlessly outside the editor."),
             ("wf_upsert_step", "planned", "Configure Operation types other than 200 and 42 (Save, Refresh, Call API, Data Transfer, messaging, import ...)."),
-            ("wf_attach_external_task", "planned", "Attach an external Transaction Task edge."),
             ("wf_upsert_parameter", "planned", "Parameter (root field) configuration."),
             ("wf_plan_run", "planned", "Run plan (durable runtime not yet built)."),
             ("wf_start_run", "planned", "Durable Run start."),
@@ -268,7 +269,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             "A Command defined in the workflow but not referenced by any reachable Composition never runs (orphan); do not describe it as a child of the root.",
             "Configuration writes are ONLY wf_plan_configuration then wf_apply_configuration_plan. The plan is immutable and bound to planRef, planHash, the user and the Workflow revision; the platform asks the user once at apply time. Never pass or claim a confirmed flag, and never say a change was made before wf_apply_configuration_plan returned applied=true.",
             "A plan can only create Composition (200) and Execute SQL (42) tasks today; other Operation types and Parameters must be configured by the user in the Workflow editor. A NEW Workflow is created by a plan whose FIRST op is create_workflow {name, applicationId?} (workflowTransactionId omitted); the same plan can then add tasks under its root. Creating needs the same single platform confirmation and is refused when a Workflow with that name already exists or the chat is bound to an open Workflow.",
-            "remove_task permanently deletes the command; the platform does not check other Workflows' external references to it. Prefer detach unless the user asked to delete.",
+            "attach_external {transaction, task} runs a command of ANOTHER Transaction (the command must exist there); it runs in a new-record context with an empty record key. detach_external only removes the edge. reorder is not supported on a parent that has external edges.",
+            "remove_task permanently deletes the command. Plans refuse it while another Workflow runs the command through an external Transaction edge (wf_where_used shows them) or when that check cannot run; Scheduler tasks and menus are not checked. Prefer detach unless the user asked to delete.",
             "Run state, retries, durable queues and triggers beyond Windows Scheduler Create Task do not exist yet; do not promise them."
         };
 

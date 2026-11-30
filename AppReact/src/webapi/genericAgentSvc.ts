@@ -433,6 +433,19 @@ class GenericAgentService {
         return String(data?.Object || '');
     }
 
+    async EnsureWorkflowConfigChat(workflowTransactionId: number, scope: string): Promise<string> {
+        const res = await fetch(`${BASE}/EnsureWorkflowConfigChat`, {
+            method: 'POST',
+            headers: getHeaders(),
+            body: JSON.stringify({ TransactionId: workflowTransactionId, Scope: scope }),
+        });
+        const data = await res.json();
+        if (!res.ok || data?.ValidationResult?.IsValid === false) {
+            const msg = data?.ValidationResult?.Items?.[0]?.Message || 'Could not open the Workflow configurator chat.';
+            throw new Error(msg);
+        }
+        return String(data?.Object || '');
+    }
     async EnsureSearchViewConfigChat(searchId: number, scope: string): Promise<string> {
         const res = await fetch(`${BASE}/EnsureSearchViewConfigChat`, {
             method: 'POST',

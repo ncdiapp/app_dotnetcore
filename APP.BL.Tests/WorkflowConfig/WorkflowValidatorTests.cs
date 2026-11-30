@@ -224,7 +224,7 @@ public class WorkflowContractCatalogTests
             .Select(a => a.Name)
             .OrderBy(x => x).ToArray();
         Assert.Equal(registered, implemented.OrderBy(x => x).ToArray());
-        Assert.Equal(7, registered.Length);
+        Assert.Equal(9, registered.Length);
     }
     [Fact]
     public void Every_agent_visible_section_fits_the_tool_result_cap()

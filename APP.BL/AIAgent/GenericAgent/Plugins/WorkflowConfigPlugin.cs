@@ -185,6 +185,48 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
+        [AgentTool("wf_where_used",
+            "Find which OTHER Workflows run a command of this Workflow through an external Transaction edge (so deleting or changing that command would break them). " +
+            "Optionally restrict to one commandId. Covers external-edge references only (not Windows Scheduler tasks or menus). Read-only; run it before removing a command.")]
+        public string WhereUsed(
+            AgentToolContext context = null,
+            [AgentParam("Workflow TransactionId (configuration id).")] int? workflowTransactionId = null,
+            [AgentParam("Only references to this command id; omit = any command of the Workflow.")] int? commandId = null)
+        {
+            try
+            {
+                if (!TryResolveWorkflow(context, workflowTransactionId, out var tid, out var dto, out var err))
+                    return ApiIntegrationConfigBL.Fail(err);
+
+                var ids = commandId.HasValue ? new[] { commandId.Value } : null;
+                var refs = WorkflowUsageFinder.Find(context?.DataSourceId ?? 0, tid, ids, out var scanErr);
+                if (refs == null) return ApiIntegrationConfigBL.Fail(scanErr);
+
+                const int cap = 40;
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    workflowTransactionId = tid,
+                    commandId,
+                    referenceCount = refs.Count,
+                    usedByWorkflowIds = refs.Select(r => r.OwnerTransactionId).Distinct().ToList(),
+                    truncated = refs.Count > cap,
+                    references = refs.Take(cap).Select(r => new
+                    {
+                        ownerWorkflowId = r.OwnerTransactionId,
+                        ownerWorkflowName = r.OwnerName,
+                        ownerCommandId = r.OwnerCommandId,
+                        ownerCommandName = r.OwnerCommandName,
+                        targetCommandId = r.TargetCommandId,
+                        edgeDisplay = r.CommandDisplay
+                    }).ToList(),
+                    note = refs.Count == 0
+                        ? "No other Workflow references this through an external Transaction edge. Scheduler tasks and menus are not checked."
+                        : "Other Workflows run these commands; removing them breaks those Workflows. Prefer detach, or change the callers first."
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
         // ── helpers ────────────────────────────────────────────────────────────
 
         internal static IReadOnlyList<AppProjectWorkFlowActionExDto> ResolveExternalCommands(int transactionId)

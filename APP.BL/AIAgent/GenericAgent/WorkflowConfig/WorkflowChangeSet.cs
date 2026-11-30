@@ -17,7 +17,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
     /// </summary>
     public sealed class WorkflowChangeOp
     {
-        /// <summary>create_workflow | add_task | attach_task | detach | remove_task | reorder | set_edge | set_sql | rename_task</summary>
+        /// <summary>create_workflow | add_task | attach_task | attach_external | detach | detach_external | remove_task | reorder | set_edge | set_sql | rename_task</summary>
         [JsonProperty("op")] public string Op { get; set; }
         /// <summary>add_task only: stable key ([a-z][a-z0-9_]{0,39}) used by later ops of the same plan.</summary>
         [JsonProperty("key", NullValueHandling = NullValueHandling.Ignore)] public string Key { get; set; }
@@ -37,6 +37,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         [JsonProperty("order", NullValueHandling = NullValueHandling.Ignore)] public List<string> Order { get; set; }
         /// <summary>create_workflow only: Application the new Workflow belongs to (optional).</summary>
         [JsonProperty("applicationId", NullValueHandling = NullValueHandling.Ignore)] public int? ApplicationId { get; set; }
+        /// <summary>attach_external / detach_external: the OTHER Transaction (Workflow) that owns the command given in "task".</summary>
+        [JsonProperty("transaction", NullValueHandling = NullValueHandling.Ignore)] public int? Transaction { get; set; }
     }
 
     public sealed class WorkflowChangeStep
@@ -53,6 +55,10 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         /// apply. Such commands are adopted instead of being created again (idempotent resume).
         /// </summary>
         public IDictionary<string, int> AdoptedKeyToId { get; set; }
+        /// <summary>Resolves the command list of another Transaction (null = missing / not accessible). Required for attach_external / detach_external; preview and apply must use the same resolver.</summary>
+        public Func<int, IReadOnlyList<AppProjectWorkFlowActionExDto>> ExternalCommands { get; set; }
+        /// <summary>Transaction id of the Workflow being changed (0 / null when it does not exist yet); an external edge to itself is refused.</summary>
+        public int? WorkflowTransactionId { get; set; }
     }
 
     public sealed class WorkflowChangeResult
@@ -66,6 +72,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         /// <summary>Keys of add_task ops in plan order, with the command type; the apply phase creates these first.</summary>
         public List<NewTask> NewTasks { get; } = new();
         public List<int> RemovedCommandIds { get; } = new();
+        /// <summary>Number of external Transaction edges added by attach_external.</summary>
+        public int ExternalEdgesAdded { get; set; }
         public bool Ok => Error == null;
 
         public sealed class NewTask
@@ -104,7 +112,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
         private static readonly Regex KeyRegex = new(@"^[a-z][a-z0-9_]{0,39}$", RegexOptions.Compiled);
         private static readonly string[] KnownOps =
-            { CreateWorkflowOp, "add_task", "attach_task", "detach", "remove_task", "reorder", "set_edge", "set_sql", "rename_task" };
+            { CreateWorkflowOp, "add_task", "attach_task", "attach_external", "detach", "detach_external", "remove_task", "reorder", "set_edge", "set_sql", "rename_task" };
 
         public static List<WorkflowChangeOp> ParseOps(string changesJson, out string error)
         {
@@ -156,7 +164,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     return res;
                 }
                 string summary;
-                string err = Run(commands, op, res, adopted, ref nextTemp, out summary);
+                string err = Run(commands, op, res, adopted, options, ref nextTemp, out summary);
                 if (err != null)
                 {
                     res.Error = $"Operation #{i + 1} ({op.Op}): {err}";
@@ -171,7 +179,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         // ── operations ─────────────────────────────────────────────────────────
 
         private static string Run(List<AppProjectWorkFlowActionExDto> cmds, WorkflowChangeOp op, WorkflowChangeResult res,
-            IDictionary<string, int> adopted, ref int nextTemp, out string summary)
+            IDictionary<string, int> adopted, WorkflowChangeOptions options, ref int nextTemp, out string summary)
         {
             summary = null;
             switch (op.Op)
@@ -179,7 +187,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 case CreateWorkflowOp: return CreateWorkflow(op, out summary);
                 case "add_task": return AddTask(cmds, op, res, adopted, ref nextTemp, out summary);
                 case "attach_task": return AttachTask(cmds, op, res, out summary);
+                case "attach_external": return AttachExternal(cmds, op, res, options, out summary);
                 case "detach": return Detach(cmds, op, res, out summary);
+                case "detach_external": return DetachExternal(cmds, op, res, out summary);
                 case "remove_task": return RemoveTask(cmds, op, res, out summary);
                 case "reorder": return Reorder(cmds, op, res, out summary);
                 case "set_edge": return SetEdge(cmds, op, res, out summary);
@@ -288,6 +298,70 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             summary = $"Attach existing {Describe(task)} under {Describe(parent)} at Sort {edge.Sort}" + FlagText(edge) + ".";
             return null;
         }
+
+        /// <summary>
+        /// Adds an edge that runs a command of ANOTHER Transaction (same shape the editor creates: ExternalTransactionId + CommandId,
+        /// display "External: name"). The external command is resolved through <see cref="WorkflowChangeOptions.ExternalCommands"/>.
+        /// </summary>
+        private static string AttachExternal(List<AppProjectWorkFlowActionExDto> cmds, WorkflowChangeOp op, WorkflowChangeResult res,
+            WorkflowChangeOptions options, out string summary)
+        {
+            summary = null;
+            var ext = ResolveExternal(op, options, out var extTx, out var extCmd, out var extErr);
+            if (ext == null) return extErr;
+            var parent = ResolveComposition(cmds, op.Parent, res, out var pe);
+            if (parent == null) return pe;
+            if (OwnAndExternalEdges(parent).Any(e => e.ExternalTransactionId == extTx && e.CommandId == extCmd))
+                return $"command {extCmd} of Transaction {extTx} is already attached under {Describe(parent)}.";
+
+            var edge = InsertEdge(parent, new ChildTransactionCommandDto
+            {
+                ExternalTransactionId = extTx,
+                CommandId = extCmd,
+                CommandDisplay = "External: " + (ext.Name ?? ""),
+                IsSkip = op.Skip ?? false,
+                IsGoToNextCommandWithError = op.ContinueOnError,
+                PredictValue = op.PredictValue
+            }, op.Position);
+            res.ExternalEdgesAdded++;
+            summary = $"Attach EXTERNAL command {extCmd} '{ext.Name}' ({WorkflowContractCatalog.NameOf(ext.ActionType ?? 0)}) of Transaction {extTx} under {Describe(parent)} at Sort {edge.Sort}" +
+                      FlagText(edge) + ". It runs in a new-record context with an empty record key.";
+            return null;
+        }
+
+        private static string DetachExternal(List<AppProjectWorkFlowActionExDto> cmds, WorkflowChangeOp op, WorkflowChangeResult res, out string summary)
+        {
+            summary = null;
+            if (!op.Transaction.HasValue || op.Transaction.Value <= 0) return "transaction is required (the external Transaction id).";
+            if (!int.TryParse((op.Task ?? "").Trim(), out var extCmd) || extCmd <= 0) return "task must be the numeric command id inside the external Transaction.";
+            var parent = ResolveComposition(cmds, op.Parent, res, out var pe);
+            if (parent == null) return pe;
+            int removed = parent.ActionAttribute.ChildActionList.RemoveAll(e => e.ExternalTransactionId == op.Transaction.Value && e.CommandId == extCmd);
+            if (removed == 0) return $"command {extCmd} of Transaction {op.Transaction.Value} is not attached under {Describe(parent)}.";
+            summary = $"Detach EXTERNAL command {extCmd} of Transaction {op.Transaction.Value} from {Describe(parent)} ({removed} edge{(removed > 1 ? "s" : "")}); nothing in the other Transaction changes.";
+            return null;
+        }
+
+        private static AppProjectWorkFlowActionExDto ResolveExternal(WorkflowChangeOp op, WorkflowChangeOptions options,
+            out int extTx, out int extCmd, out string error)
+        {
+            error = null; extTx = 0; extCmd = 0;
+            if (!op.Transaction.HasValue || op.Transaction.Value <= 0) { error = "transaction is required (the external Transaction id)."; return null; }
+            if (!int.TryParse((op.Task ?? "").Trim(), out extCmd) || extCmd <= 0) { error = "task must be the numeric command id inside the external Transaction."; return null; }
+            extTx = op.Transaction.Value;
+            if (options?.WorkflowTransactionId > 0 && options.WorkflowTransactionId == extTx)
+            { error = "an external edge cannot point at this Workflow itself; attach the command as a normal task instead."; return null; }
+            if (options?.ExternalCommands == null) { error = "external Transactions cannot be resolved in this context."; return null; }
+            var list = options.ExternalCommands(extTx);
+            if (list == null) { error = $"Transaction {extTx} does not exist or is not accessible."; return null; }
+            var wanted = extCmd;
+            var cmd = list.FirstOrDefault(c => IdOf(c) == wanted);
+            if (cmd == null) { error = $"command {extCmd} is not defined in Transaction {extTx}."; return null; }
+            return cmd;
+        }
+
+        private static IEnumerable<ChildTransactionCommandDto> OwnAndExternalEdges(AppProjectWorkFlowActionExDto c)
+            => c.ActionAttribute?.ChildActionList ?? new List<ChildTransactionCommandDto>();
 
         private static string Detach(List<AppProjectWorkFlowActionExDto> cmds, WorkflowChangeOp op, WorkflowChangeResult res, out string summary)
         {
@@ -414,7 +488,11 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public static int IdOf(AppProjectWorkFlowActionExDto c) => c?.Id == null ? 0 : Convert.ToInt32(c.Id);
         private static bool IsRoot(AppProjectWorkFlowActionExDto c) => c.ActionAttribute != null && c.ActionAttribute.IsWorkflowRootCommand;
         private static bool IsComposition(AppProjectWorkFlowActionExDto c) => c.ActionType == WorkflowContractCatalog.CompositionActionType;
-        private static string Describe(AppProjectWorkFlowActionExDto c) => $"command {IdOf(c)} '{c.Name}'";
+        /// <summary>Placeholder id of the root command of a Workflow that does not exist yet (create_workflow preview).</summary>
+        public const int SyntheticRootId = -1_000_000;
+
+        private static string Describe(AppProjectWorkFlowActionExDto c)
+            => IdOf(c) == SyntheticRootId ? $"the new Workflow's root command '{c.Name}'" : $"command {IdOf(c)} '{c.Name}'";
 
         private static IEnumerable<ChildTransactionCommandDto> OwnEdges(AppProjectWorkFlowActionExDto c)
             => (c.ActionAttribute?.ChildActionList ?? new List<ChildTransactionCommandDto>()).Where(e => e.ExternalTransactionId == null);
@@ -458,16 +536,18 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
         private static ChildTransactionCommandDto InsertEdge(AppProjectWorkFlowActionExDto parent, AppProjectWorkFlowActionExDto child,
             int? position, WorkflowChangeOp op)
-        {
-            var list = parent.ActionAttribute.ChildActionList;
-            var edge = new ChildTransactionCommandDto
+            => InsertEdge(parent, new ChildTransactionCommandDto
             {
                 CommandId = IdOf(child),
                 CommandDisplay = child.Name,
                 IsSkip = op.Skip ?? false,
                 IsGoToNextCommandWithError = op.ContinueOnError,
                 PredictValue = op.PredictValue
-            };
+            }, position);
+
+        private static ChildTransactionCommandDto InsertEdge(AppProjectWorkFlowActionExDto parent, ChildTransactionCommandDto edge, int? position)
+        {
+            var list = parent.ActionAttribute.ChildActionList;
             var ordered = list.OrderBy(e => e.Sort ?? 0).ToList();
             if (position.HasValue && position.Value >= 1 && position.Value <= ordered.Count)
             {

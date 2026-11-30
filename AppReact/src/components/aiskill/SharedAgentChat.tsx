@@ -738,6 +738,8 @@ const SharedAgentChat: React.FC<Props> = ({
     const currentTurnIndexRef = useRef(0);
     const isRunningRef = useRef(false);
     const pendingAskUserRef = useRef<AskUserEvent | null>(null);
+    /** Synchronous re-entry guard: a second click before the first answer is processed must be ignored. */
+    const askSubmittingRef = useRef(false);
     const pendingPlanRef = useRef<PlanEvent | null>(null);
     const pendingSchemaRef = useRef<SchemaConfirmEventDto | null>(null);
     const mountedRef = useRef(true);
@@ -1708,7 +1710,22 @@ const SharedAgentChat: React.FC<Props> = ({
         cancelled: boolean,
         overrideSelectedIds?: string[],
     ) => {
+        if (askSubmittingRef.current || !pendingAskUserRef.current) return;
+        askSubmittingRef.current = true;
+        try {
+            await submitAskUser(cancelled, overrideSelectedIds);
+        } finally {
+            askSubmittingRef.current = false;
+        }
+    };
+
+    const submitAskUser = async (
+        cancelled: boolean,
+        overrideSelectedIds?: string[],
+    ) => {
         const ask = pendingAskUserRef.current;
+        // Snapshot before the Q&A bubbles are appended, so a fallback run does not add them twice.
+        const baseMessages = messagesRef.current;
         const sid = sessionIdRef.current || genericAgentSvc.currentSessionId;
         const answers = { ...askAnswers };
         const selectedIds = overrideSelectedIds ?? [...askSelectedIds];
@@ -1745,6 +1762,10 @@ const SharedAgentChat: React.FC<Props> = ({
                 });
             }
             setPendingAskUser(null);
+            // Card is gone: later clicks are ignored by the null check (no waiting for the re-render); free the
+            // re-entry guard so a NEW ask_user in a follow-up run can be answered while this run is still going.
+            pendingAskUserRef.current = null;
+            askSubmittingRef.current = false;
             setAskAnswers({});
             setAskSelectedIds([]);
             setAskFreeText('');
@@ -1756,7 +1777,7 @@ const SharedAgentChat: React.FC<Props> = ({
             setIsRunning(false);
             setError(null);
             const historyBase = [
-                ...messagesRef.current,
+                ...baseMessages,
                 ...(ask
                     ? [
                         { role: 'assistant' as const, content: questionText, askUserSummary: true },
@@ -1772,8 +1793,10 @@ const SharedAgentChat: React.FC<Props> = ({
             return;
         }
 
+        // Immediate feedback: close the card (Q&A bubbles appear) and show the running state BEFORE the round trip.
         setIsRunning(true);
         isRunningRef.current = true;
+        appendQaAndClearCard();
 
         const ok = await genericAgentSvc.ConfirmAskUser(sid, {
             SessionId: sid,
@@ -1792,13 +1815,12 @@ const SharedAgentChat: React.FC<Props> = ({
         });
 
         if (!ok) {
-            // Live run died (web restart / timeout). Keep Q&A and start a new run with the answer.
-            appendQaAndClearCard();
+            // Live run died (web restart / timeout). Q&A is already shown; start a new run with the answer.
             isRunningRef.current = false;
             setIsRunning(false);
             setError(null);
             const historyBase = [
-                ...messagesRef.current,
+                ...baseMessages,
                 ...(ask
                     ? [
                         { role: 'assistant' as const, content: questionText, askUserSummary: true },
@@ -1813,8 +1835,6 @@ const SharedAgentChat: React.FC<Props> = ({
             });
             return;
         }
-
-        appendQaAndClearCard();
     };
 
     const handleClear = async () => {

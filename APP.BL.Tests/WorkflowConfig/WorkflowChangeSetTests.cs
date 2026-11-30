@@ -366,6 +366,8 @@ public class WorkflowChangeSetTests
         Assert.Contains("Create new Workflow 'Nightly load' in Application 7", r.Steps[0].Summary);
         Assert.Single(r.NewTasks);
         Assert.Single(Edges(cmds, -1_000_000));
+        Assert.Contains("the new Workflow's root command 'Nightly load'", r.Steps[1].Summary);
+        Assert.DoesNotContain("-1000000", r.Steps[1].Summary);
     }
 
     [Fact]
@@ -389,5 +391,59 @@ public class WorkflowChangeSetTests
         Assert.True(r.Ok, r.Error);
         Assert.Contains("no Application", r.Steps[0].Summary);
     }
-}
 
+    // ── external Transaction tasks ─────────────────────────────────────────
+
+    private static WorkflowChangeOptions ExternalWorld(int? self = 2380)
+        => new WorkflowChangeOptions
+        {
+            WorkflowTransactionId = self,
+            ExternalCommands = tx => tx == 555
+                ? new List<AppProjectWorkFlowActionExDto> { Cmd(7, 42, "Refresh stock", sql: "SELECT 1") }
+                : null
+        };
+
+    [Fact]
+    public void Attach_external_adds_the_editors_edge_shape()
+    {
+        var cmds = Sample();
+        var r = WorkflowChangeApplier.Apply(cmds, Ops(@"[{""op"":""attach_external"",""transaction"":555,""task"":""7""}]"), ExternalWorld());
+        Assert.True(r.Ok, r.Error);
+        Assert.Equal(1, r.ExternalEdgesAdded);
+        var e = Edges(cmds, 102).Last();
+        Assert.Equal((555, 7, 2, "External: Refresh stock"), (e.ExternalTransactionId, e.CommandId, e.Sort, e.CommandDisplay));
+        Assert.Contains("EXTERNAL command 7", r.Steps[0].Summary);
+        Assert.Contains("empty record key", r.Steps[0].Summary);
+        // an external edge is not a local child: the local tree walk and local detach/rename never touch it
+        Assert.Single(Edges(cmds, 102).Where(x => x.ExternalTransactionId == null));
+    }
+
+    [Fact]
+    public void Attach_external_rejects_bad_targets_and_duplicates()
+    {
+        string Fail(string json, WorkflowChangeOptions o = null)
+        {
+            var r = WorkflowChangeApplier.Apply(Sample(), Ops(json), o ?? ExternalWorld());
+            Assert.False(r.Ok);
+            return r.Error;
+        }
+        Assert.Contains("does not exist", Fail(@"[{""op"":""attach_external"",""transaction"":999,""task"":""7""}]"));
+        Assert.Contains("not defined in Transaction 555", Fail(@"[{""op"":""attach_external"",""transaction"":555,""task"":""8""}]"));
+        Assert.Contains("itself", Fail(@"[{""op"":""attach_external"",""transaction"":2380,""task"":""7""}]"));
+        Assert.Contains("transaction is required", Fail(@"[{""op"":""attach_external"",""task"":""7""}]"));
+        Assert.Contains("cannot be resolved", Fail(@"[{""op"":""attach_external"",""transaction"":555,""task"":""7""}]", new WorkflowChangeOptions()));
+        Assert.Contains("already attached", Fail(@"[{""op"":""attach_external"",""transaction"":555,""task"":""7""},{""op"":""attach_external"",""transaction"":555,""task"":""7""}]"));
+    }
+
+    [Fact]
+    public void Detach_external_removes_only_the_matching_external_edge()
+    {
+        var cmds = Sample();
+        var r = WorkflowChangeApplier.Apply(cmds, Ops(@"[{""op"":""attach_external"",""transaction"":555,""task"":""7""},{""op"":""detach_external"",""transaction"":555,""task"":""7""}]"), ExternalWorld());
+        Assert.True(r.Ok, r.Error);
+        Assert.Equal(new int?[] { 104 }, Edges(cmds, 102).Select(x => x.CommandId).ToArray());
+
+        var none = WorkflowChangeApplier.Apply(Sample(), Ops(@"[{""op"":""detach_external"",""transaction"":555,""task"":""7""}]"), ExternalWorld());
+        Assert.False(none.Ok);
+        Assert.Contains("not attached", none.Error);
+    }}

@@ -1603,7 +1603,9 @@ namespace App.BL
                     rootCommand.ProgressStatus = "";
 
 
-                    var dictTransactionIdAndName = AppTransactionBL.RetrieveAllAppTransactionDto(false).ToDictionary(o => (int)o.Id, o => o.TransactionName);
+                    // Include Workflow-scope transactions: an external task may belong to ANOTHER Workflow (the editor's external picker lists them too);
+                    // without them the "Data Model" column of such a task was blank.
+                    var dictTransactionIdAndName = AppTransactionBL.RetrieveAllAppTransactionDto(false, null, true).ToDictionary(o => (int)o.Id, o => o.TransactionName);
 
                     PrepareOneWorkflowCommandTreeNode(workflowCommandList, rootCommand, dictTransactionIdAndName, aAppTransactionExDto.TransactionName);
 

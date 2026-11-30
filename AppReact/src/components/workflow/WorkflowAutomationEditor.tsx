@@ -26,7 +26,7 @@ import { appTransactionService } from '../../webapi/apptransactionsvc';
 import { adminSvc } from '../../webapi/adminsvc';
 import { schemaMetadataService } from '../../webapi/schemaMetaDataSvc';
 import { searchSvc } from '../../webapi/searchSvc';
-import WorkflowAutomationAgentPanel from './WorkflowAutomationAgentPanel';
+import ConfiguratorAgentDock from '../aiskill/ConfiguratorAgentDock';
 import WorkflowWindowsSchedulerTaskPopup, {
   type WorkflowSchedulerTaskDto,
 } from './WorkflowWindowsSchedulerTaskPopup';
@@ -580,120 +580,6 @@ type CommandTreeContextMenuState = {
   item: any | null;
 };
 
-// Floating, draggable, resizable AI chat panel
-// Default: top-right anchored to editor content boundary; drag header to move;
-// drag left edge to resize width; drag bottom edge to resize height
-const WorkflowAIFloatingPanel: React.FC<{
-  transactionId:     number;
-  onWorkflowChanged: () => void;
-  onClose:           () => void;
-  initialTop:        number;   // viewport-relative Y where editor content area starts
-}> = ({ transactionId, onWorkflowChanged, onClose, initialTop }) => {
-  const { theme } = useTheme();
-  const panelRef = React.useRef<HTMLDivElement>(null);
-
-  const defaultH = Math.max(300, window.innerHeight - initialTop - 16);
-  const [pos,  setPos]  = React.useState<{ right: number; top: number }>({ right: 16, top: initialTop });
-  const [size, setSize] = React.useState<{ width: number; height: number }>({ width: 480, height: defaultH });
-
-  // ── Drag header to move ────────────────────────────────────────────────────
-  const dragRef = React.useRef<{ sx: number; sy: number; sr: number; st: number } | null>(null);
-  const onHeaderMouseDown = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('button')) return;
-    e.preventDefault();
-    dragRef.current = { sx: e.clientX, sy: e.clientY, sr: pos.right, st: pos.top };
-    const onMove = (ev: MouseEvent) => {
-      if (!dragRef.current) return;
-      const dx = ev.clientX - dragRef.current.sx;
-      const dy = ev.clientY - dragRef.current.sy;
-      setPos({
-        right: Math.max(0, dragRef.current.sr - dx),
-        top:   Math.max(0, dragRef.current.st + dy),
-      });
-    };
-    const onUp = () => { dragRef.current = null; document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
-  };
-
-  // ── Drag left edge to resize width ────────────────────────────────────────
-  const leftResizeRef = React.useRef<{ sx: number; sw: number } | null>(null);
-  const onLeftEdgeMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault(); e.stopPropagation();
-    leftResizeRef.current = { sx: e.clientX, sw: size.width };
-    const onMove = (ev: MouseEvent) => {
-      if (!leftResizeRef.current) return;
-      const dx = ev.clientX - leftResizeRef.current.sx;
-      setSize(s => ({ ...s, width: Math.max(340, leftResizeRef.current!.sw - dx) }));
-    };
-    const onUp = () => { leftResizeRef.current = null; document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
-  };
-
-  // ── Drag bottom edge to resize height ─────────────────────────────────────
-  const btmResizeRef = React.useRef<{ sy: number; sh: number } | null>(null);
-  const onBottomEdgeMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault(); e.stopPropagation();
-    btmResizeRef.current = { sy: e.clientY, sh: size.height };
-    const onMove = (ev: MouseEvent) => {
-      if (!btmResizeRef.current) return;
-      const dy = ev.clientY - btmResizeRef.current.sy;
-      setSize(s => ({ ...s, height: Math.max(300, btmResizeRef.current!.sh + dy) }));
-    };
-    const onUp = () => { btmResizeRef.current = null; document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
-  };
-
-  return (
-    <div
-      ref={panelRef}
-      className={`fixed z-50 rounded-lg shadow-2xl flex flex-col overflow-hidden ${theme.mainContentSection}`}
-      style={{ right: pos.right, top: pos.top, width: size.width, height: size.height, border: '1px solid rgba(0,0,0,0.12)' }}
-    >
-      {/* Left-edge resize handle */}
-      <div
-        onMouseDown={onLeftEdgeMouseDown}
-        className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize z-10 hover:bg-blue-400 hover:opacity-30"
-        style={{ background: 'transparent' }}
-      />
-
-      {/* Draggable header */}
-      <div
-        onMouseDown={onHeaderMouseDown}
-        className={`flex items-center justify-between px-3 py-2 shrink-0 cursor-move select-none ${theme.mainContentSection}`}
-        style={{ borderBottom: '1px solid rgba(0,0,0,0.10)' }}
-      >
-        <div className="flex items-center gap-2">
-          <i className="fa-solid fa-robot text-blue-500" />
-          <span className={`text-sm font-semibold ${theme.title}`}>Workflow AI</span>
-        </div>
-        <button onClick={onClose} className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}>
-          <i className="fa-solid fa-xmark" />
-        </button>
-      </div>
-
-      {/* Panel body — fills remaining height */}
-      <div className="w-full h-1 flex-auto overflow-hidden">
-        <WorkflowAutomationAgentPanel
-          transactionId={transactionId}
-          onWorkflowChanged={onWorkflowChanged}
-          onClose={onClose}
-          hideHeader
-        />
-      </div>
-
-      {/* Bottom-edge resize handle */}
-      <div
-        onMouseDown={onBottomEdgeMouseDown}
-        className="absolute bottom-0 left-0 right-0 h-1.5 cursor-ns-resize hover:bg-blue-400 hover:opacity-30"
-        style={{ background: 'transparent' }}
-      />
-    </div>
-  );
-};
-
 const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ embedded }) => {
   const isEmbedded = embedded != null;
   const { param } = useParams<RouteParams>();
@@ -814,8 +700,14 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
   const [externalTransactionId, setExternalTransactionId] = useState<string | number | null>(null);
   const [externalCommandId, setExternalCommandId] = useState<string | number | null>(null);
   const [externalCommandList, setExternalCommandList] = useState<any[]>([]);
+  /** Right-side Configurator dock (managed agent app-workflow-configurator), same pattern as the Form/Search editors. */
   const [showAgentPanel, setShowAgentPanel] = useState(false);
-  const [agentPanelTop,  setAgentPanelTop]  = useState(0);
+  const AGENT_DOCK_DEFAULT = 380;
+  const AGENT_DOCK_MIN = 300;
+  const AGENT_DOCK_MAX = 760;
+  const [agentDockWidthPx, setAgentDockWidthPx] = useState(AGENT_DOCK_DEFAULT);
+  const mainSplitRef = useRef<HTMLDivElement | null>(null);
+  const agentDockResizeDragRef = useRef(false);
   const [tableColumnSelectorOpen, setTableColumnSelectorOpen] = useState(false);
   const [paramsSelectedRowIndexes, setParamsSelectedRowIndexes] = useState<number[]>([]);
   /** Bumps on external-command in-place edits so controlled CommandEditor fields re-render */
@@ -1901,6 +1793,28 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     executeSqlCommandActionType,
   ]);
 
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!agentDockResizeDragRef.current || !mainSplitRef.current) return;
+      const rect = mainSplitRef.current.getBoundingClientRect();
+      const next = rect.right - e.clientX;
+      const maxDock = Math.max(AGENT_DOCK_MIN, rect.width - 480);
+      setAgentDockWidthPx(Math.min(Math.max(next, AGENT_DOCK_MIN), Math.min(AGENT_DOCK_MAX, maxDock)));
+    };
+    const onUp = () => {
+      if (!agentDockResizeDragRef.current) return;
+      agentDockResizeDragRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    return () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
   const resolveWorkflowId = useCallback((): number | null => {
     const routeId = routeWorkflowTransactionId(parsed);
     if (routeId != null && routeId > 0) return routeId;
@@ -2627,7 +2541,9 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
   const title = parsed.modelName && String(parsed.modelName).trim() ? String(parsed.modelName) : 'Workflow Automation Editor';
 
   return (
-    <div className="w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden">
+    <div ref={mainSplitRef} className="w-full h-full flex flex-row rounded-t-md rounded-b-md overflow-hidden">
+      {/* Left column: header + parameters + operations / editor. The Configurator dock (right) spans the full height. */}
+      <div className="w-1 min-w-0 flex-auto h-full flex flex-col overflow-hidden">
       {/* Header */}
       <div ref={editorHeaderRef} className={`flex items-center justify-between gap-3 px-3 py-2 mb-1 min-w-0 overflow-hidden ${theme.mainContentSection}`}>
         <div className="flex items-center gap-5 min-w-0 flex-auto overflow-hidden flex-nowrap">
@@ -2730,12 +2646,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
           
           <button
             type="button"
-            onClick={() => {
-              if (!showAgentPanel && editorHeaderRef.current) {
-                setAgentPanelTop(editorHeaderRef.current.getBoundingClientRect().bottom);
-              }
-              setShowAgentPanel((v) => !v);
-            }}
+            onClick={() => setShowAgentPanel((v) => !v)}
             className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}
           >
             <i className="fa-solid fa-robot mr-1" aria-hidden /> AI
@@ -3074,15 +2985,49 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
         </div>
 
       </div>
+      </div>
 
-      {/* Workflow AI Agent floating popup */}
-      {showAgentPanel && currentTransaction?.Id && agentPanelTop > 0 && (
-        <WorkflowAIFloatingPanel
-          transactionId={currentTransaction.Id}
-          onWorkflowChanged={refresh}
-          onClose={() => setShowAgentPanel(false)}
-          initialTop={agentPanelTop}
-        />
+      {/* Configurator dock (right): the managed Workflow agent, bound to this saved Workflow */}
+      {showAgentPanel && (
+        <>
+          <div
+            className={`w-[6px] shrink-0 cursor-col-resize border-l border-r self-stretch min-h-0 ${theme.inputBox} ${theme.mainContentSection}`}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Configurator"
+            title="Drag to resize"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              agentDockResizeDragRef.current = true;
+              document.body.style.cursor = 'col-resize';
+              document.body.style.userSelect = 'none';
+            }}
+          />
+          <div
+            className="flex-none h-full overflow-hidden border-l"
+            style={{ width: agentDockWidthPx, minWidth: AGENT_DOCK_MIN }}
+          >
+            {currentTransaction?.Id != null && Number(currentTransaction.Id) > 0 ? (
+              <ConfiguratorAgentDock
+                kind="workflow"
+                workflowTransactionId={Number(currentTransaction.Id)}
+                workflowName={currentTransaction?.TransactionName}
+                saasApplicationId={currentTransaction?.SaasApplicationId != null ? Number(currentTransaction.SaasApplicationId) : null}
+                scope={`editor:workflow:${Number(currentTransaction.Id)}`}
+                onHidePanel={() => setShowAgentPanel(false)}
+                isDirty={!!currentTransaction?.isModified}
+                onSaveDirty={async () => !!(await save())}
+                onReload={async () => {
+                  await refresh();
+                }}
+              />
+            ) : (
+              <div className={`h-full p-3 text-xs ${theme.mainContentSection} ${theme.label}`}>
+                Save this Workflow first; the Configurator works on a saved Workflow.
+              </div>
+            )}
+          </div>
+        </>
       )}
 
       {/* Internal: From Current Data Model – select existing command to add as root task */}

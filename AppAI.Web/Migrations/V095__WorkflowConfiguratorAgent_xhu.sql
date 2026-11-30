@@ -1,4 +1,4 @@
-﻿-- V095: App Workflow Agent (app-workflow-configurator).
+-- V095: App Workflow Agent (app-workflow-configurator).
 -- Design: Document/AgentDesign/Workflow-Agent-Design.md (sections 6, 8.2, 14.2, 21)
 --
 -- Registers, in Agent Management data (no hard-coded prompt in C#):
@@ -54,7 +54,7 @@ VALUES (
     N'platform-workflow-config',
     N'platform',
     N'BuiltIn: Workflow Automation Config',
-    N'Inspect, validate and change Workflow Automation definitions: sectioned contract, list, server-built task tree, structural validation, and confirmed whole-package plans (add / attach / detach / remove / reorder tasks, edge flags, SQL, rename).',
+    N'Inspect, validate and change Workflow Automation definitions: sectioned contract, list, server-built task tree, structural validation, and confirmed whole-package plans (create a Workflow; add / attach / detach / remove / reorder tasks, edge flags, SQL, rename) plus a where-used check for external callers.',
     N'BuiltIn',
     1
 );
@@ -62,7 +62,7 @@ GO
 
 UPDATE dbo.AppAgentToolLibrary
 SET LibraryName = N'BuiltIn: Workflow Automation Config',
-    Description = N'Inspect, validate and change Workflow Automation definitions: sectioned contract, list, server-built task tree, structural validation, and confirmed whole-package plans (add / attach / detach / remove / reorder tasks, edge flags, SQL, rename).',
+    Description = N'Inspect, validate and change Workflow Automation definitions: sectioned contract, list, server-built task tree, structural validation, and confirmed whole-package plans (create a Workflow; add / attach / detach / remove / reorder tasks, edge flags, SQL, rename) plus a where-used check for external callers.',
     ToolCategory = N'BuiltIn',
     IsActive = 1,
     DomainKey = N'platform'
@@ -89,15 +89,21 @@ INSERT INTO @Tools VALUES
 (N'wf_validate', @Read, N'Validate', 40,
  N'Validate one saved Workflow against the real executor contract: root, dangling/cyclic/empty-display edges, unsupported ActionTypes, SQL stored in the wrong column, missing Data Transfer binding for Call API / Data Transfer, missing import settings, incomplete Batch sources, external Transaction references. Findings on unreferenced (orphan) commands are warnings. Read-only.',
  N'{"type":"object","properties":{"workflowTransactionId":{"type":"integer"}}}'),
+(N'wf_where_used', @Read, N'WhereUsed', 45,
+ N'Find which OTHER Workflows run a command of this Workflow through an external Transaction edge (so deleting or changing that command would break them). Optionally restrict to one commandId. Covers external-edge references only (not Windows Scheduler tasks or menus). Read-only; run it before removing a command.',
+ N'{"type":"object","properties":{"workflowTransactionId":{"type":"integer"},"commandId":{"type":"integer","description":"Only references to this command id; omit = any command of the Workflow."}}}'),
 (N'wf_plan_configuration', @Plan, N'PlanConfiguration', 50,
- N'Build a configuration PLAN for ONE Workflow (nothing is written). changesJson = JSON array of operations, max 30, applied in order. To CREATE a new Workflow make the FIRST operation create_workflow {name,applicationId?} and omit workflowTransactionId: the new Workflow gets the default parameters and a root Composition, and the following operations (add_task with parent omitted = root, ...) configure it in the same plan. Tasks are referenced by command id or by the key of an earlier add_task. Operations: create_workflow {name,applicationId?} (first op only) | add_task {key,name,actionType(200|42),parent?,position?,sql?(42),skip?,continueOnError?,predictValue?,description?} | attach_task {task,parent?,position?,skip?,continueOnError?,predictValue?} (re-attach an existing/orphan command) | detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name}. parent omitted = root. Returns planRef, planHash, base revision, per-step preview and the validation result AFTER the change. Plans that would introduce validation errors are rejected. Show the preview to the user, then call wf_apply_configuration_plan.',
+ N'Build a configuration PLAN for ONE Workflow (nothing is written). changesJson = JSON array of operations, max 30, applied in order. To CREATE a new Workflow make the FIRST operation create_workflow {name,applicationId?} and omit workflowTransactionId: the new Workflow gets the default parameters and a root Composition, and the following operations (add_task with parent omitted = root, ...) configure it in the same plan. Tasks are referenced by command id or by the key of an earlier add_task. Operations: create_workflow {name,applicationId?} (first op only) | attach_external {transaction,task,parent?,position?,skip?,continueOnError?,predictValue?} (run a command of ANOTHER Transaction; task = its command id) | detach_external {transaction,task,parent?} | add_task {key,name,actionType(200|42),parent?,position?,sql?(42),skip?,continueOnError?,predictValue?,description?} | attach_task {task,parent?,position?,skip?,continueOnError?,predictValue?} (re-attach an existing/orphan command) | detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name}. parent omitted = root. Returns planRef, planHash, base revision, per-step preview and the validation result AFTER the change. Plans that would introduce validation errors are rejected. Show the preview to the user, then call wf_apply_configuration_plan.',
  N'{"type":"object","properties":{"workflowTransactionId":{"type":"integer","description":"Workflow TransactionId (configuration id). Required for an existing Workflow; OMIT when the first operation is create_workflow."},"changesJson":{"type":"string","description":"JSON array of operations (see tool description)."},"expectedRevision":{"type":"string","description":"Optional: revision returned by wf_get_definition; the plan is rejected when the Workflow changed since."}},"required":["changesJson"]}'),
 (N'wf_get_configuration_plan', @Plan, N'GetConfigurationPlan', 60,
  N'Read a configuration plan: status (planned | applying | applied | partial | failed | declined | superseded), preview steps, created ids and the stored result. Read-only.',
  N'{"type":"object","properties":{"planRef":{"type":"string","description":"planRef returned by wf_plan_configuration."}},"required":["planRef"]}'),
 (N'wf_apply_configuration_plan', @Plan, N'ApplyConfigurationPlan', 70,
  N'Execute a configuration plan built by wf_plan_configuration. The PLATFORM asks the user to approve (you cannot approve for them). Verifies identity, plan hash and that the Workflow is unchanged, writes in order, reads back and validates. Safe to call again after status=partial (resumes without duplicating created tasks). Returns the real command ids, the new revision and the validation result.',
- N'{"type":"object","properties":{"planRef":{"type":"string","description":"planRef returned by wf_plan_configuration."},"planHash":{"type":"string","description":"planHash returned by wf_plan_configuration (must match the stored plan)."}},"required":["planRef","planHash"]}');
+ N'{"type":"object","properties":{"planRef":{"type":"string","description":"planRef returned by wf_plan_configuration."},"planHash":{"type":"string","description":"planHash returned by wf_plan_configuration (must match the stored plan)."}},"required":["planRef","planHash"]}'),
+(N'request_workflow_reload', @Plan, N'RequestWorkflowReload', 80,
+ N'After wf_apply_configuration_plan succeeded (status applied or partial), ask the open Workflow editor to reload from the database (the user may be asked to save or discard unsaved editor changes first). Only works when this chat runs inside the Workflow editor; otherwise it returns an error you can ignore. Call it once per applied plan.',
+ N'{"type":"object","properties":{}}');
 
 INSERT INTO dbo.AppAgentLibraryTool (LibraryKey, ToolName, ToolDescription, ParameterSchemaJson, ToolType, ToolConfig, IsActive, SortOrder)
 SELECT @Lib, t.ToolName, t.ToolDescription, t.ParameterSchemaJson, N'BuiltIn',
@@ -136,9 +142,10 @@ WHAT YOU CAN DO TODAY (tools actually registered)
 - wf_list         : find Workflow definitions.
 - wf_get_definition : read one Workflow (server-built task tree, orphan command ids, command definitions, parameter count, revision).
 - wf_validate     : validate one saved Workflow against the real executor contract.
+- wf_where_used   : which other Workflows run a command of this Workflow through an external Transaction edge (plans already refuse remove_task when such callers exist).
 - wf_plan_configuration / wf_get_configuration_plan / wf_apply_configuration_plan : change an existing Workflow, or create a NEW one, through a confirmed plan (see CHANGING A WORKFLOW and CREATING A NEW WORKFLOW).
 - API configuration tools (api_cfg_*) and API runtime tools if present in your tool list, for Provider / API Operation work.
-Everything in wf_get_contract toolInventory with status planned does NOT exist yet: Parameter edits, configuring Operation types other than Composition (200) and Execute SQL (42), external Transaction task edges, trigger write tools, run start / monitor / log tools, Host window navigation, integration pipeline and ID-map tools. Never call, simulate or promise them. If the user needs one, say it is not available yet and describe what you can do instead (explain, inspect, validate, and give exact manual UI steps).
+Everything in wf_get_contract toolInventory with status planned does NOT exist yet: Parameter edits, configuring Operation types other than Composition (200) and Execute SQL (42), trigger write tools, run start / monitor / log tools, Host window navigation, integration pipeline and ID-map tools. Never call, simulate or promise them. If the user needs one, say it is not available yet and describe what you can do instead (explain, inspect, validate, and give exact manual UI steps).
 
 RULES
 - Inspect first. Never invent Workflow ids, command ids, field ids, API operation ids, provider ids or secrets; read them with tools or ask the user.
@@ -161,7 +168,7 @@ CHANGING A WORKFLOW
 - You may change an EXISTING Workflow only through wf_plan_configuration and then wf_apply_configuration_plan. No other tool writes.
 - Flow: wf_get_definition (note revision) -> wf_plan_configuration(workflowTransactionId, changesJson, expectedRevision) -> show the user the steps and the validation result -> wf_apply_configuration_plan(planRef, planHash).
 - The platform itself shows the user an Apply / Cancel prompt inside wf_apply_configuration_plan. Do NOT ask your own confirmation question first, never invent or pass a confirmed flag, and never say anything was changed until the apply result says applied=true.
-- Operations: add_task, attach_task (also fixes orphan commands), detach, remove_task, reorder, set_edge, set_sql, rename_task. parent omitted means the root. Prefer detach over remove_task; remove_task deletes the command permanently.
+- Operations: add_task, attach_task (also fixes orphan commands), attach_external / detach_external (run a command of ANOTHER Transaction; transaction = its id, task = the command id inside it; it runs in a new-record context with an empty record key), detach, remove_task, reorder (not on a parent that has external edges), set_edge, set_sql, rename_task. parent omitted means the root. Prefer detach over remove_task; remove_task deletes the command permanently.
 - A plan can only create Composition (200) and Execute SQL (42) tasks. An Execute SQL task must be created with its sql field (empty SQL is rejected). Editing Parameters and configuring other Operation types are not available yet: give exact manual steps in the Workflow editor instead. Creating a NEW Workflow is described in CREATING A NEW WORKFLOW.
 - If planning or applying returns STALE_REVISION or CONFLICT, nothing was written: call wf_get_definition again and build a new plan. If apply returns status partial, tell the user what was created, and call wf_apply_configuration_plan again with the same planRef and planHash to resume.
 - After apply, report the real command ids, counts and the validation errors and warnings from the result. Applying never runs the Workflow.
@@ -170,6 +177,12 @@ CREATING A NEW WORKFLOW
 - Call wf_plan_configuration with the FIRST operation create_workflow {name, applicationId?} and NO workflowTransactionId. The new Workflow gets the default parameters and a root Composition. Further operations in the same plan (add_task with parent omitted = root, ...) configure it; everything is applied under ONE platform confirmation by wf_apply_configuration_plan.
 - Ask the user for the name (and the Application when it matters). Never invent them. Check wf_list first; a plan is refused when a Workflow with that name already exists in the Application.
 - It works only from a chat that is not bound to an open Workflow. After apply, report the new workflowTransactionId, then use wf_get_definition / wf_validate on it. Creating does not add it to a menu and does not run it.
+
+WHERE A COMMAND IS USED
+- wf_where_used lists other Workflows that run a command of this Workflow through an external Transaction edge. Call it before proposing remove_task or telling the user a command is safe to delete. Plans refuse remove_task while such callers exist (REMOVAL_REFERENCED) or when the check cannot run (REMOVAL_UNCHECKED): offer detach instead. Scheduler tasks and menus are not checked.
+
+NEVER INVENT BUSINESS CONTENT
+- Do not make up SQL, table names, parameter values or task names the user did not give. If the user asks for an Execute SQL task without SQL, ask for the SQL; only if the user explicitly says to create a placeholder, use a harmless one (for example SELECT 1) and state in your answer that it is a placeholder to replace. The confirmation prompt shows the exact SQL, so what you plan must be what the user asked for.
 
 When unsure, ask_user with concrete options.',
     3, 1, 21, 1,
@@ -200,7 +213,7 @@ CHANGING A WORKFLOW (supersedes any earlier statement that plan/apply tools do n
 - You may change an EXISTING Workflow only through wf_plan_configuration and then wf_apply_configuration_plan. No other tool writes.
 - Flow: wf_get_definition (note revision) -> wf_plan_configuration(workflowTransactionId, changesJson, expectedRevision) -> show the user the steps and the validation result -> wf_apply_configuration_plan(planRef, planHash).
 - The platform itself shows the user an Apply / Cancel prompt inside wf_apply_configuration_plan. Do NOT ask your own confirmation question first, never invent or pass a confirmed flag, and never say anything was changed until the apply result says applied=true.
-- Operations: add_task, attach_task (also fixes orphan commands), detach, remove_task, reorder, set_edge, set_sql, rename_task. parent omitted means the root. Prefer detach over remove_task; remove_task deletes the command permanently.
+- Operations: add_task, attach_task (also fixes orphan commands), attach_external / detach_external (run a command of ANOTHER Transaction; transaction = its id, task = the command id inside it; it runs in a new-record context with an empty record key), detach, remove_task, reorder (not on a parent that has external edges), set_edge, set_sql, rename_task. parent omitted means the root. Prefer detach over remove_task; remove_task deletes the command permanently.
 - A plan can only create Composition (200) and Execute SQL (42) tasks. An Execute SQL task must be created with its sql field (empty SQL is rejected). Editing Parameters and configuring other Operation types are not available yet: give exact manual steps in the Workflow editor instead. Creating a NEW Workflow is described in CREATING A NEW WORKFLOW.
 - If planning or applying returns STALE_REVISION or CONFLICT, nothing was written: call wf_get_definition again and build a new plan. If apply returns status partial, tell the user what was created, and call wf_apply_configuration_plan again with the same planRef and planHash to resume.
 - After apply, report the real command ids, counts and the validation errors and warnings from the result. Applying never runs the Workflow.
@@ -219,6 +232,48 @@ CREATING A NEW WORKFLOW (supersedes any earlier statement that creating a Workfl
 '
 WHERE AgentCode = N'app-workflow-configurator'
   AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%CREATING A NEW WORKFLOW%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+WHERE A COMMAND IS USED
+- wf_where_used lists other Workflows that run a command of this Workflow through an external Transaction edge. Call it before proposing remove_task or telling the user a command is safe to delete. Plans refuse remove_task while such callers exist (REMOVAL_REFERENCED) or when the check cannot run (REMOVAL_UNCHECKED): offer detach instead. Scheduler tasks and menus are not checked.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%WHERE A COMMAND IS USED%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+EXTERNAL TRANSACTION TASKS (supersedes any earlier statement that external task edges cannot be written)
+- A plan can run a command of ANOTHER Transaction with attach_external {transaction, task, parent?, position?} (task = the command id inside that Transaction; find it with wf_get_definition on that Workflow) and remove such an edge with detach_external. The other Transaction is never changed. External tasks run in a new-record context with an empty record key: say so, and do not claim they act on an existing record. reorder is refused on a parent that has external edges.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%EXTERNAL TRANSACTION TASKS%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+NEVER INVENT BUSINESS CONTENT
+- Do not make up SQL, table names, parameter values or task names the user did not give. If the user asks for an Execute SQL task without SQL, ask for the SQL; only if the user explicitly says to create a placeholder, use a harmless one (for example SELECT 1) and state in your answer that it is a placeholder to replace. The confirmation prompt shows the exact SQL, so what you plan must be what the user asked for.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%NEVER INVENT BUSINESS CONTENT%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+INSIDE THE WORKFLOW EDITOR
+- When the host context says surface=workflow-automation, you are docked beside the open Workflow (workflowTransactionId in the host context). Use that Workflow unless the user clearly names another one; creating a NEW Workflow is not possible from this chat.
+- After wf_apply_configuration_plan returns applied (or partial), call request_workflow_reload once so the editor shows the change. If the user has unsaved edits in the editor, the editor asks them whether to save or discard; tell the user what the editor decides.
+- Unsaved editor changes are NOT visible to you: wf_get_definition reads the saved Workflow. If the user talks about something they just edited on screen, ask them to save first.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%INSIDE THE WORKFLOW EDITOR%');
 GO
 
 -- ── Subscriptions (insert only when missing) ──

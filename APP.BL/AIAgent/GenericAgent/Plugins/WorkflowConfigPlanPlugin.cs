@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -35,7 +35,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "To CREATE a new Workflow make the FIRST operation create_workflow {name,applicationId?} and omit workflowTransactionId: the new Workflow gets the " +
             "default parameters and a root Composition, and the following operations (add_task with parent omitted = root, ...) configure it in the same plan. " +
             "Tasks are referenced by command id or by the key of an earlier add_task. Operations: " +
-            "create_workflow {name,applicationId?} (first op only) | add_task {key,name,actionType(200|42),parent?,position?,sql?(42),skip?,continueOnError?,predictValue?,description?} | " +
+            "create_workflow {name,applicationId?} (first op only) | attach_external {transaction,task,parent?,position?,skip?,continueOnError?,predictValue?} (run a command of ANOTHER Transaction; task = its command id) | detach_external {transaction,task,parent?} | add_task {key,name,actionType(200|42),parent?,position?,sql?(42),skip?,continueOnError?,predictValue?,description?} | " +
             "attach_task {task,parent?,position?,skip?,continueOnError?,predictValue?} (re-attach an existing/orphan command) | " +
             "detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | " +
             "set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name}. " +
@@ -81,8 +81,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
 
                 var simulated = WorkflowChangeApplier.Clone(commands);
-                var change = WorkflowChangeApplier.Apply(simulated, ops);
+                var change = WorkflowChangeApplier.Apply(simulated, ops, new WorkflowChangeOptions { ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid });
                 if (!change.Ok) return ApiIntegrationConfigBL.Fail(change.Error);
+
+                var removalErr = CheckRemovalReferences(context, tid, change.RemovedCommandIds);
+                if (removalErr != null) return ApiIntegrationConfigBL.Fail(removalErr);
 
                 var before = WorkflowValidator.Validate(commands, WorkflowConfigPlugin.ResolveExternalCommands);
                 var after = WorkflowValidator.Validate(simulated, WorkflowConfigPlugin.ResolveExternalCommands);
@@ -148,6 +151,28 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
+        [AgentTool("request_workflow_reload",
+            "After wf_apply_configuration_plan succeeded (status applied or partial), ask the open Workflow editor to reload from the database " +
+            "(the user may be asked to save or discard unsaved editor changes first). Only works when this chat runs inside the Workflow editor; " +
+            "otherwise it returns an error you can ignore. Call it once per applied plan.")]
+        public async Task<string> RequestWorkflowReload(AgentToolContext context = null)
+        {
+            var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
+            if (callbacks?.OnHostTool == null)
+                return ApiIntegrationConfigBL.Fail("This tool only runs inside an open Workflow editor.");
+            var evt = new FormHostToolEvent
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                ToolName = "request_workflow_reload",
+                ArgsJson = "{}"
+            };
+            try
+            {
+                var result = await callbacks.OnHostTool(evt).ConfigureAwait(false);
+                return string.IsNullOrWhiteSpace(result) ? ApiIntegrationConfigBL.Fail("Empty host result.") : result;
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
         [AgentTool("wf_get_configuration_plan",
             "Read a configuration plan: status (planned | applying | applied | partial | failed | declined | superseded), preview steps, created ids and the stored result. Read-only.")]
         public string GetConfigurationPlan(
@@ -247,8 +272,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 // Dry run on a clone: the real application below runs the identical code.
                 var sim = WorkflowChangeApplier.Clone(commands);
-                var simResult = WorkflowChangeApplier.Apply(sim, ops, new WorkflowChangeOptions { AdoptedKeyToId = created });
+                var simResult = WorkflowChangeApplier.Apply(sim, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid });
                 if (!simResult.Ok) return ApiIntegrationConfigBL.Fail("The plan no longer applies cleanly: " + simResult.Error);
+
+                // Callers in other Workflows may have been added since the plan was built: check again before anything is written.
+                var removalErr = CheckRemovalReferences(context, tid, simResult.RemovedCommandIds);
+                if (removalErr != null) return ApiIntegrationConfigBL.Fail(removalErr);
 
                 // ── the single whole-package confirmation (server-mediated, not a tool argument) ──
                 if (!row.ConfirmedAt.HasValue)
@@ -304,7 +333,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var fresh = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
                 if (fresh == null) return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial, "Could not reload the Workflow.");
                 var freshCommands = fresh.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>();
-                var real = WorkflowChangeApplier.Apply(freshCommands, ops, new WorkflowChangeOptions { AdoptedKeyToId = created });
+                var real = WorkflowChangeApplier.Apply(freshCommands, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid });
                 if (!real.Ok) return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial, "Applying the operations failed: " + real.Error);
 
                 // A plan that only creates the Workflow has nothing left to save (the factory already saved it).
@@ -338,7 +367,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         .Select(i => new { i.Severity, i.Code, i.CommandId, message = Trunc(i.Message, 160) }).ToList(),
                     treeNodeCount = tree.NodeCount,
                     orphanCommandIds = tree.OrphanCommandIds,
-                    NextStep = "Report the result honestly (counts, ids, validation). Call wf_get_definition if the user wants to see the resulting tree."
+                    NextStep = "Report the result honestly (counts, ids, validation). If this chat runs inside the Workflow editor, call request_workflow_reload once so the editor shows the change. Call wf_get_definition if the user wants to see the resulting tree."
                 };
                 var resultJson = JsonConvert.SerializeObject(result);
                 AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Applied, JsonConvert.SerializeObject(created), resultJson, markApplied: true);
@@ -360,7 +389,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         private const string NewWorkflowRevision = "new";
         /// <summary>Key in CreatedIdsJson holding the id of the Workflow created by the plan (cannot clash with add_task keys: those never start with '_').</summary>
         private const string CreatedWorkflowKey = "__workflow";
-        private const int SyntheticRootId = -1_000_000;
+        private const int SyntheticRootId = WorkflowChangeApplier.SyntheticRootId;
 
         private static bool IsCreating(IReadOnlyList<WorkflowChangeOp> ops) =>
             ops != null && ops.Count > 0 && ops[0].Op == WorkflowChangeApplier.CreateWorkflowOp;
@@ -371,6 +400,24 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             var root = WorkflowDefinitionFactory.NewRootCommand(workflowName);
             root.Id = SyntheticRootId;
             return root;
+        }
+
+        /// <summary>
+        /// remove_task deletes commands permanently. Refuse when another Workflow still runs one of them through an external
+        /// Transaction edge, and fail closed when the check itself cannot run. Null = fine.
+        /// </summary>
+        private static string CheckRemovalReferences(AgentToolContext context, int workflowId, IReadOnlyCollection<int> removedCommandIds)
+        {
+            var ids = (removedCommandIds ?? new List<int>()).Where(i => i > 0).ToList();
+            if (ids.Count == 0 || workflowId <= 0) return null;
+            var refs = WorkflowUsageFinder.Find(context?.DataSourceId ?? 0, workflowId, ids, out var scanErr);
+            if (refs == null)
+                return "REMOVAL_UNCHECKED: " + scanErr + " Removing commands is refused until references can be checked. Use detach instead, or retry.";
+            if (refs.Count == 0) return null;
+            var first = refs.Take(3).Select(r => $"command {r.TargetCommandId} is run by Workflow {r.OwnerTransactionId}" +
+                (string.IsNullOrWhiteSpace(r.OwnerName) ? "" : $" '{r.OwnerName}'") + $" (command {r.OwnerCommandId})");
+            return $"REMOVAL_REFERENCED: {refs.Count} reference(s) from other Workflows would break: {string.Join("; ", first)}" +
+                   (refs.Count > 3 ? "; ..." : "") + ". Nothing was planned. Use detach instead, or change those Workflows first (see wf_where_used).";
         }
 
         private static int TransactionIdOf(AppTransactionExDto dto)
@@ -391,6 +438,20 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return "This chat is bound to an open Workflow. Creating another Workflow from here would cross scopes; ask the user to open a new chat (not tied to a Workflow) to create one.";
             var name = (op.Name ?? "").Trim();
             if (name.Length == 0) return "create_workflow needs a name.";
+            if (op.ApplicationId.HasValue)
+            {
+                // Same list the chat's application picker uses: the Workflow may only go into an Application the user can see in this tenant.
+                try
+                {
+                    var apps = AppSaasUserApplicationPackageBL.GetSaasApplicationList(excludeChildMenu: true) ?? new List<AppMenuSimpleDto>();
+                    if (!apps.Any(a => a?.Id != null && Convert.ToInt32(a.Id) == op.ApplicationId.Value))
+                        return $"Application {op.ApplicationId} does not exist or is not available to you. Use list_tenant_saas_applications to pick one, or omit applicationId.";
+                }
+                catch (Exception ex)
+                {
+                    return "Could not verify that Application " + op.ApplicationId + " is available to you (" + ex.Message + "). Nothing was created.";
+                }
+            }
             var existing = App.BL.AppTransactionBL.RetrieveSaasApplicationWorkflowAutomationList(op.ApplicationId) ?? new List<AppTransactionDto>();
             var same = existing.FirstOrDefault(t => t != null && string.Equals((t.TransactionName ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase)
                                                     && (op.ApplicationId.HasValue || t.SaasApplicationId == null));
@@ -511,7 +572,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         {
             var n = new List<string>();
             if (change.RemovedCommandIds.Count > 0)
-                n.Add($"{change.RemovedCommandIds.Count} command(s) will be permanently deleted ({string.Join(", ", change.RemovedCommandIds)}); other Workflows' external references to them are not checked.");
+                n.Add($"{change.RemovedCommandIds.Count} command(s) will be permanently deleted ({string.Join(", ", change.RemovedCommandIds)}); other Workflows' external Transaction edges to them were checked and none exist.");
+            if (change.ExternalEdgesAdded > 0)
+                n.Add($"{change.ExternalEdgesAdded} external Transaction task(s) are attached. They run in a new-record context with an empty record key and do not load an existing record unless a Batch path supplies keys.");
             n.Add("Applying changes the saved Workflow definition only. It does not run the Workflow.");
             return n;
         }
