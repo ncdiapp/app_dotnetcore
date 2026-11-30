@@ -1,6 +1,23 @@
 # App Workflow Agent — Design / 开发计划
 
-**状态：** Draft v0.15，供产品讨论和其它 AI 编程工具实施；尚未实现。
+**状态：** Draft v0.19，供产品讨论和其它 AI 编程工具实施；**部分实现（Phase 1 基础切片 + Phase 2 整包计划与首批写工具，见下方“实施进度”）**，整体远未完成，不能按正式首版交付对待。
+
+**实施进度（2026-11-30，Phase 1 基础切片 + Phase 2 整包计划与首批写工具）：**
+
+| 项 | 状态 | 实现位置 |
+|---|---|---|
+| Agent 常量（SkillKey / LibraryKey / HostSurface） | 已实现 | `APP.BL/AIAgent/GenericAgent/WorkflowConfigConstants.cs` |
+| 版本化契约（27 个 workflowEmbedded Operation 类型、边 / 条件 / 标识语义、已知契约陷阱、诚实的工具清单） | 已实现，并用单元测试对照服务端枚举 | `.../WorkflowConfig/WorkflowContractCatalog.cs` |
+| 纯函数结构校验器（根、悬空 / 循环 / 空显示边、重复 Sort、未支持类型、SQL 存错字段、Call API / Data Transfer 缺绑定、导入设置缺失、Batch 来源不全、外部 Transaction 引用） | 已实现 | `.../WorkflowConfig/WorkflowValidator.cs` |
+| 只读工具 `wf_get_contract` / `wf_list` / `wf_get_definition` / `wf_validate`（支持 HostContext 的 `workflowTransactionId`，冲突即拒绝） | 已实现 | `.../Plugins/WorkflowConfigPlugin.cs` |
+| Agent Management 注册（计划表、库、7 个工具、Agent、订阅；重复部署不覆盖管理员修改；提示词只追加一次） | 已合并为单一迁移 `V095`（计划表 + 只读 / 计划 / 应用工具 + Agent 提示词；旧草稿创建的 Agent 通过带标记的追加补齐）；`V095` 旧版本已在开发租户 `TenantDB_PLMDOD` 生效，合并后的完整版本**尚未重跑** | `AppAI.Web/Migrations/V095__WorkflowConfiguratorAgent_xhu.sql` |
+| 首轮真实聊天复盘修复：契约分节（每节 <6K 字符，测试强制）；`wf_get_definition` 返回服务端构建的可执行树 + `orphanCommandIds`；孤儿命令上的错误降级为警告。最新两轮真实对话已验证：模型按分节读取契约、孤儿命令 103 报告正确、调用 `wf_validate` | 已实现并验证 | `.../WorkflowConfig/WorkflowTreeBuilder.cs` |
+| **整包计划与应用（设计 §14.2）**：服务端不可变计划（`planRef` + `planHash`，绑定用户 / Agent / 对象 / 基准版本 / 操作内容）；`wf_plan_configuration` 先在克隆上预演并重新校验，新增校验错误即拒绝；`wf_apply_configuration_plan` 内部通过交互回调**由平台向用户确认一次**（模型无法传 `confirmed`），复核哈希 / 身份 / 版本（冲突即拒绝，写入前不改任何数据），先创建新命令并记录真实 ID，再用同一套代码在最新数据上应用并一次保存，回读校验；状态 planned / applying / applied / partial / failed / declined / superseded，原子状态切换防并发，partial 可幂等续作；`wf_get_definition` 返回 `revision`；首批操作：add_task（仅 Composition 200 / Execute SQL 42）、attach_task（可修复孤儿命令）、detach、remove_task、reorder、set_edge、set_sql、rename_task | 已实现；纯逻辑由单元测试覆盖，真实写入路径（CreateOneTransactionCommand / SaveOneWorkflowAutomation / 平台确认弹窗）已在开发租户 Workflow 2380 上经真实聊天端到端验证（把命令 103 挂到根并设置 SQL，数据库回读一致） | `.../WorkflowConfig/WorkflowChangeSet.cs`、`.../ConfigPlan/AgentConfigPlanStore.cs`、`.../Plugins/WorkflowConfigPlanPlugin.cs` |
+| **新建 Workflow**：作为计划的**第一个操作** `create_workflow {name, applicationId?}`（不传 `workflowTransactionId`），同一个计划里后续操作（`add_task` 的 `parent` 省略即根命令等）直接配置新 Workflow，**仍然只有一次平台确认**。默认参数 Unit（`AppWorkflowAutomation`，18 个字段）和根 Composition 命令的构造已从 `AppTransactionController.PrepareNewWorkflowAutomation` 抽到 BL 的 `WorkflowDefinitionFactory`，控制器改为委托它（单一实现，不重复）；创建走和编辑器首次保存相同的 `SaveOneWorkflowAutomation`。计划阶段在合成根命令上预演；同名 Workflow 已存在、或聊天已绑定打开的 Workflow 时拒绝；创建后的 ID 记入 `CreatedIdsJson`（键 `__workflow`），中断后可幂等续作。 | 已实现；纯逻辑（根命令形状、操作顺序 / 校验、合成根上预演）有单元测试，**真实创建路径（`SaveOneWorkflowAutomation` 建表单 / 默认布局）尚未在运行中的应用里端到端验证**；`applicationId` 目前不校验当前用户对该 Application 的权限（属“写入权限细化”） | `APP.BL/TenantBusiness/WorkflowDefinitionFactory.cs`、`.../Plugins/WorkflowConfigPlanPlugin.cs` |
+| 单元测试 | 68 个通过（`dotnet test APP.BL.Tests --filter WorkflowConfig`）；含 `implemented` 工具清单必须等于插件实际注册工具的反射校验 | `APP.BL.Tests/WorkflowConfig/*.cs` |
+| **未实现（planned）** | Parameter 编辑、除 200 / 42 以外 Operation 类型的配置、外部 Transaction 边、写入权限细化、`wf_where_used`（删除前的外部引用检查）、运行 / 监控 / 日志工具、Host 导航、API / Query Pipeline、ID Map、Worker、增量、调度、知识包、前端入口、旧 Agent 退役 | 契约 `toolInventory` 逐项列出；Agent Prompt 明确禁止承诺 |
+
+验证范围：后端编译、纯逻辑单元测试（含用开发租户 Workflow 2380 的真实命令数据做过一次克隆 / 版本 / 预演往返探测）、合并后 `V095` 的 SQL 语法解析检查、以及对开发租户最近两轮真实聊天的只读复盘；既有 Workflow 的写入路径已在运行中的应用里端到端验证（2380）；“新建 Workflow”和含 `create_workflow` 的合并 `V095` 尚未在运行中的应用里试运行（SQL 已做语法解析检查，未执行），也未验证任何外部系统。
 
 **日期：** 2026-11-30
 
@@ -1536,3 +1553,4 @@ D07～D11 是可配置的初始行为，不是 PLM 能力或容量保证。新�
 在两端测试环境用有代表性的 Template、Tab、主从数组、引用和真实文件大小，逐步增加工作项及并发。报告实际产品数、工作项数、API 次数、传输体积、限流 / 重试比例、每秒成功工作项、各阶段耗时、数据库 / 文件 / 网络瓶颈及资源使用。
 
 先验证默认串行模式，再在不违反 PLM 配额与写入互斥的前提下试验有界并发。给出首次全量与日常增量分别的容量估算、测量条件和余量；生产规模不同的外推明确列出假设。以报告确定目标完成窗口和配置，不把模拟器速度或外推估算当成已完成的真实全量性能验收。
+

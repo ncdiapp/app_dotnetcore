@@ -1,0 +1,321 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+
+namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
+{
+    /// <summary>
+    /// Versioned, code-derived contract for the Workflow Automation module as seen by the App Workflow Agent.
+    /// Source of truth cross-checked against:
+    ///   - AppReact transactionCommandTypeTaxonomy.ts (workflowEmbedded picker: 27 types)
+    ///   - EmAppTransactionCommandType (server enum)
+    ///   - AppActionAttributeDto / ChildTransactionCommandDto
+    ///   - AppTransactionCommandBL (execution paths)
+    /// Never list a type as supported unless the editor offers it AND a server execution path exists.
+    /// Design §21.4 / §8.2 (wf_get_contract).
+    /// </summary>
+    public static class WorkflowContractCatalog
+    {
+        public const int SchemaVersion = 1;
+
+        /// <summary>Bump when the catalog changes so the Agent / UI / tests see a new revision.</summary>
+        public const string ContractRevision = "wf-contract-1";
+
+        public const int CompositionActionType = 200;
+        public const int ExecuteSqlActionType = 42;
+        public const int ExecuteDataTransferActionType = 43;
+        public const int CallApiOperationActionType = 59;
+        public const int RestApiImportActionType = 71;
+
+        public sealed class OperationTypeInfo
+        {
+            public int ActionType { get; init; }
+            public string Name { get; init; }
+            public string Category { get; init; }
+            /// <summary>Where the meaningful configuration lives (AppActionAttributeDto path / entity column).</summary>
+            public string[] ConfigFields { get; init; } = Array.Empty<string>();
+            /// <summary>Behaviour the Agent must not get wrong.</summary>
+            public string Note { get; init; }
+        }
+
+        private static OperationTypeInfo T(int id, string name, string cat, string note, params string[] fields)
+            => new OperationTypeInfo { ActionType = id, Name = name, Category = cat, Note = note, ConfigFields = fields };
+
+        /// <summary>The 27 types offered by the workflowEmbedded editor (audit 2026-11-30).</summary>
+        public static readonly IReadOnlyList<OperationTypeInfo> WorkflowEmbeddedTypes = new List<OperationTypeInfo>
+        {
+            T(200, "Composition", "composition",
+                "Runs child references in ChildActionList by Sort. Edge conditions (switch value / root-field-changed / child-grid-changed) combine with OR; no conditions = allowed. Edge CommandDisplay must be non-empty or the child is filtered out and never runs.",
+                "ActionAttribute.ChildActionList", "ActionAttribute.ChildCommandsSwitchConditionFieldId"),
+            T(49, "Save", "data", "Saves the current form data; Refresh may overwrite unsaved values."),
+            T(50, "Refresh", "data", "Reloads the record; can discard unsaved in-memory values."),
+            T(205, "Validate Required Fields", "data", "Validates required fields on the current form data."),
+            T(44, "Exec DataModel All Formula", "data", "Runs all model formulas; the formulas themselves must be configured on the model."),
+            T(57, "Execute Command Formula", "data",
+                "Executes the command formula; assignment targets are inside the formula. Persisting still needs a Save step.",
+                "ActionAttribute.ExecutionFormula", "ActionAttribute.ExecutionFormulaUI"),
+            T(45, "Execute All DataLoad", "data", "Executes configured DataLoad definitions into the transaction; DataLoad config is separate from the command."),
+            T(46, "Generate Matrix", "data", "Needs a configured Matrix; setting only the ActionType does nothing useful."),
+            T(42, "Execute SQL Statement", "data",
+                "SQL text is read from the command's NotificationMessage column (NOT ActionAttribute.SqlStatement). Scalar result can be assigned via AssignSqlResultToFiledId.",
+                "NotificationMessage", "ActionAttribute.AssignSqlResultToFiledId"),
+            T(43, "Execute Data Transfer", "data",
+                "Requires DataTransferSettingId. Model-to-model transfer; not the same as Call API.",
+                "DataTransferSettingId"),
+            T(60, "Send Message (user id field)", "messaging", "Message to the user referenced by a transaction field."),
+            T(61, "Send Email", "messaging", "Email to the address held in a transaction field.",
+                "ActionAttribute.NotificationDestinationEmailAddressTransactionFiledId", "ActionAttribute.ToEmailAddress"),
+            T(62, "Send Message (partner)", "messaging", "Message to a partner referenced by a transaction field.",
+                "ActionAttribute.NotificationDestinationPartnerIdTransactionFiledId"),
+            T(63, "Send SMS (phone field)", "messaging", "SMS to the phone number in a transaction field.",
+                "ActionAttribute.SmsMessageToPhoneNumberFiledId"),
+            T(59, "Call API Operation", "api",
+                "Requires DataTransferSettingId (Data Transfer bound to an API Operation). Read back the binding after saving. HTTP 200 is not business success.",
+                "DataTransferSettingId", "ActionAttribute.IsLogApiResponse"),
+            T(40, "Call Plugin Web API", "api", "Calls a registered plugin web API, not a generic Provider API.",
+                "ActionAttribute.WebApiMethodName", "ActionAttribute.PathParamMappingList", "ActionAttribute.QueryParamMappingList"),
+            T(38, "External Method (MasterDetail)", "api", "Uses a registered external method id; never accept a model-invented class name.",
+                "ActionAttribute.ExternalMethodRegisterId"),
+            T(68, "Execute External Exe Process", "api", "Server-side process; only approved programs. Not an arbitrary shell.",
+                "ActionAttribute.FilePath", "ActionAttribute.Arguments"),
+            T(66, "Import JSON", "importFile", "Needs an Import Setting; credentials by reference.",
+                "ActionAttribute.JsonImportSettingId", "ActionAttribute.FilePath"),
+            T(67, "Import Excel", "importFile", "Needs an Import Setting; credentials by reference.",
+                "ActionAttribute.ExcelImportSettingId", "ActionAttribute.FilePath"),
+            T(71, "Import Rest setting", "importFile",
+                "LEGACY SEMANTICS: consumes the saved JsonSampleData of the setting, not a live API response. Do not use as a live Call API replacement.",
+                "ActionAttribute.RestApiDbImportSettingId"),
+            T(72, "Import DB-To-DB", "importFile", "Needs a DB-to-DB Import Setting (source/target data sources, mappings).",
+                "ActionAttribute.DbToDbImportSettingId"),
+            T(76, "Import Multi JSON", "importFile", "Folder + extension filter, one Import Setting per file shape.",
+                "ActionAttribute.IsImportMultiFilesFromOneFolder", "ActionAttribute.FileExtensionFilter", "ActionAttribute.JsonImportSettingId"),
+            T(77, "Import Multi Excel", "importFile", "Folder + extension filter, one Import Setting per file shape.",
+                "ActionAttribute.IsImportMultiFilesFromOneFolder", "ActionAttribute.FileExtensionFilter", "ActionAttribute.ExcelImportSettingId"),
+            T(73, "Download File", "importFile", "Downloads to a server folder; this does not create an AppFile business record.",
+                "ActionAttribute.FilePath", "ActionAttribute.DistinationFilePath"),
+            T(81, "XML to JSON", "importFile", "Source/target paths. Note historical spelling DistinationFilePath.",
+                "ActionAttribute.FilePath", "ActionAttribute.DistinationFilePath"),
+            T(82, "JSON to XML", "importFile", "Source/target paths. Note historical spelling DistinationFilePath.",
+                "ActionAttribute.FilePath", "ActionAttribute.DistinationFilePath"),
+        };
+
+        private static readonly Dictionary<int, OperationTypeInfo> ById =
+            WorkflowEmbeddedTypes.ToDictionary(t => t.ActionType);
+
+        /// <summary>Server enum values the Workflow editor does NOT offer (UI windows, print, legacy). Existing rows may carry them.</summary>
+        private static readonly Dictionary<int, string> NotOfferedInWorkflow = new Dictionary<int, string>
+        {
+            { 47, "UI: Save As (window action)" },
+            { 48, "UI: Print (window action)" },
+            { 51, "UI: Open Form Creation Window (excluded from pickers)" },
+            { 52, "Call External Dll Method (editor remnant)" },
+            { 53, "UI: Open Linked Search" },
+            { 54, "UI: Close Form Window" },
+            { 55, "UI: Open Form Edit Window (excluded from pickers)" },
+            { 58, "Call Api Default Publish (not in editor)" },
+            { 64, "Send SMS to partner (not in editor)" },
+            { 65, "Integration Web Api Call (not in editor)" },
+            { 70, "Quick Create User (excluded from pickers)" },
+            { 74, "UI: Print From Message Template" },
+            { 101, "Start Project (not in editor)" },
+        };
+
+        public static bool IsWorkflowEmbeddedType(int actionType) => ById.ContainsKey(actionType);
+
+        public static OperationTypeInfo Find(int actionType) => ById.TryGetValue(actionType, out var t) ? t : null;
+
+        public static string NameOf(int? actionType)
+        {
+            if (!actionType.HasValue) return "(none)";
+            if (ById.TryGetValue(actionType.Value, out var t)) return t.Name;
+            if (NotOfferedInWorkflow.TryGetValue(actionType.Value, out var n)) return n;
+            return "Unknown ActionType " + actionType.Value;
+        }
+
+        /// <summary>supported | not_offered_in_workflow | unsupported</summary>
+        public static string SupportStatusOf(int actionType)
+        {
+            if (ById.ContainsKey(actionType)) return "supported";
+            if (NotOfferedInWorkflow.ContainsKey(actionType)) return "not_offered_in_workflow";
+            return "unsupported";
+        }
+
+        /// <summary>
+        /// Honest tool inventory. Status values: implemented | planned. The Agent prompt must not claim
+        /// planned tools exist (design §4.4, §8.2, §21.10).
+        /// </summary>
+        public static readonly IReadOnlyList<(string Tool, string Status, string Purpose)> ToolInventory = new List<(string, string, string)>
+        {
+            ("wf_get_contract", "implemented", "This contract."),
+            ("wf_list", "implemented", "List Workflow Automation definitions."),
+            ("wf_get_definition", "implemented", "Full task tree, edges, parameters of one Workflow."),
+            ("wf_validate", "implemented", "Structural / binding validation of one saved Workflow."),
+            ("wf_plan_configuration", "implemented", "Server-built, immutable plan (planRef + planHash + base revision) for ONE Workflow (existing, or a NEW one when the first op is create_workflow): create_workflow, add_task (types 200 and 42 only), attach_task, detach, remove_task, reorder, set_edge, set_sql, rename_task. Writes nothing."),
+            ("wf_get_configuration_plan", "implemented", "Plan status, preview, created ids, stored result."),
+            ("wf_apply_configuration_plan", "implemented", "Apply a plan; the platform asks the user once (the model cannot approve); verifies hash and unchanged revision; resumable; reads back and validates."),
+            ("wf_upsert_step", "planned", "Configure Operation types other than 200 and 42 (Save, Refresh, Call API, Data Transfer, messaging, import ...)."),
+            ("wf_attach_external_task", "planned", "Attach an external Transaction Task edge."),
+            ("wf_upsert_parameter", "planned", "Parameter (root field) configuration."),
+            ("wf_plan_run", "planned", "Run plan (durable runtime not yet built)."),
+            ("wf_start_run", "planned", "Durable Run start."),
+            ("wf_get_run_logs", "planned", "Run / batch log query."),
+            ("wf_open_view", "planned", "Host navigation to editor / run form / monitor / logs."),
+            ("integration_*", "planned", "Pipelines, mapping, ID map, resource import."),
+            ("model_plan_from_api / model_plan_from_query", "planned", "Schema-to-model planning."),
+        };
+
+        public static readonly string[] Sections = { "overview", "types", "type", "edges", "traps", "tools" };
+        public static readonly string[] Categories = { "composition", "data", "messaging", "api", "importFile" };
+
+        /// <summary>
+        /// Sectioned contract. Agent tool results are capped (MaxToolResultChars, 8000 on the default agent), so the
+        /// full contract must never be returned in one call: every section stays well under that cap
+        /// (enforced by a unit test). Default section = overview.
+        /// </summary>
+        public static JObject BuildContract(string section = null, int? actionType = null, string category = null)
+        {
+            section = string.IsNullOrWhiteSpace(section) ? "overview" : section.Trim();
+            var head = new JObject
+            {
+                ["schemaVersion"] = SchemaVersion,
+                ["contractRevision"] = ContractRevision,
+                ["section"] = section
+            };
+
+            switch (section.ToLowerInvariant())
+            {
+                case "overview":
+                    head["scope"] = "Workflow Automation (BusinessScopeId = WorkflowAutomation) configuration, inspection and validation.";
+                    head["sections"] = new JArray(Sections);
+                    head["categories"] = new JArray(Categories);
+                    head["supportedActionTypes"] = new JArray(WorkflowEmbeddedTypes.Select(t => $"{t.ActionType}:{t.Name} [{t.Category}]"));
+                    head["notOfferedInWorkflow"] = new JArray(NotOfferedInWorkflow.OrderBy(k => k.Key).Select(k => k.Key));
+                    head["unsupported"] = UnsupportedNote;
+                    head["implementedTools"] = new JArray(ToolInventory.Where(t => t.Status == "implemented").Select(t => t.Tool));
+                    head["hint"] = "Call section=traps and section=tools before advising; section=type&actionType=N for one operation; section=types&category=... for a group.";
+                    return head;
+
+                case "types":
+                    {
+                        var cat = (category ?? "").Trim();
+                        var list = WorkflowEmbeddedTypes
+                            .Where(t => cat.Length == 0 || string.Equals(t.Category, cat, StringComparison.OrdinalIgnoreCase))
+                            .ToList();
+                        if (cat.Length == 0 || list.Count == 0)
+                        {
+                            head["error"] = cat.Length == 0
+                                ? "category is required for section=types."
+                                : $"Unknown category '{cat}'.";
+                            head["categories"] = new JArray(Categories);
+                            return head;
+                        }
+                        head["category"] = cat;
+                        head["types"] = new JArray(list.Select(TypeToJson));
+                        return head;
+                    }
+
+                case "type":
+                    {
+                        if (!actionType.HasValue)
+                        {
+                            head["error"] = "actionType is required for section=type.";
+                            return head;
+                        }
+                        head["actionType"] = actionType.Value;
+                        head["support"] = SupportStatusOf(actionType.Value);
+                        var info = Find(actionType.Value);
+                        if (info != null) head["type"] = TypeToJson(info);
+                        else head["name"] = NameOf(actionType.Value);
+                        return head;
+                    }
+
+                case "edges":
+                    head["edges"] = EdgesJson();
+                    head["identifiers"] = IdentifiersJson();
+                    return head;
+
+                case "traps":
+                    head["knownContractTraps"] = new JArray(Traps);
+                    return head;
+
+                case "tools":
+                    head["toolInventory"] = new JArray(ToolInventory.Select(t => new JObject
+                    {
+                        ["tool"] = t.Tool,
+                        ["status"] = t.Status,
+                        ["purpose"] = t.Purpose
+                    }));
+                    return head;
+
+                default:
+                    head["error"] = $"Unknown section '{section}'.";
+                    head["sections"] = new JArray(Sections);
+                    return head;
+            }
+        }
+
+        private const string UnsupportedNote =
+            "Any other value, including 83-86 (Shopify / Google Sheets / Netsuite / REST) from older prompts: no enum value and no server execution path. Never create them; call third-party APIs via Provider API + Data Transfer + type 59.";
+
+        private static readonly string[] Traps =
+        {
+            "Execute SQL (42) reads NotificationMessage; the legacy builder wrote ActionAttribute.SqlStatement, so such tasks run with empty SQL.",
+            "Call API (59) and Execute Data Transfer (43) need DataTransferSettingId; read it back after any save.",
+            "Import Rest setting (71) runs on saved sample JSON, not live data.",
+            "Composition order is ChildActionList.Sort, not ActionFlowOrder.",
+            "Edges with empty CommandDisplay are skipped by the executor.",
+            "A Command defined in the workflow but not referenced by any reachable Composition never runs (orphan); do not describe it as a child of the root.",
+            "Configuration writes are ONLY wf_plan_configuration then wf_apply_configuration_plan. The plan is immutable and bound to planRef, planHash, the user and the Workflow revision; the platform asks the user once at apply time. Never pass or claim a confirmed flag, and never say a change was made before wf_apply_configuration_plan returned applied=true.",
+            "A plan can only create Composition (200) and Execute SQL (42) tasks today; other Operation types and Parameters must be configured by the user in the Workflow editor. A NEW Workflow is created by a plan whose FIRST op is create_workflow {name, applicationId?} (workflowTransactionId omitted); the same plan can then add tasks under its root. Creating needs the same single platform confirmation and is refused when a Workflow with that name already exists or the chat is bound to an open Workflow.",
+            "remove_task permanently deletes the command; the platform does not check other Workflows' external references to it. Prefer detach unless the user asked to delete.",
+            "Run state, retries, durable queues and triggers beyond Windows Scheduler Create Task do not exist yet; do not promise them."
+        };
+
+        private static JObject TypeToJson(OperationTypeInfo t) => new JObject
+        {
+            ["actionType"] = t.ActionType,
+            ["name"] = t.Name,
+            ["category"] = t.Category,
+            ["configFields"] = new JArray(t.ConfigFields),
+            ["note"] = t.Note
+        };
+
+        private static JObject EdgesJson() => new JObject
+        {
+            ["definitionVsEdge"] = "A Command definition (CommandActionList) is distinct from an edge in a Composition's ChildActionList. The same CommandId can appear on several edges; identify a tree node by parentCommandId + Sort + commandId, never CommandId alone.",
+            ["edgeFields"] = new JArray("Sort", "ExternalTransactionId", "CommandId", "CommandDisplay", "IsSkip", "IsGoToNextCommandWithError", "PredictValue", "ChangeTriggerRootLevelFieldId", "ChangeTriggerChildGridUnitId"),
+            ["conditionSemantics"] = "Parent Composition owns ChildCommandsSwitchConditionFieldId; edge PredictValue is compared per child. switch hit / root field changed / child grid changed are combined with OR. Command-level CommandConditionTransactionFieldId is a separate layer.",
+            ["externalTask"] = "External-Transaction edges are references (not copies). The composition runner passes an empty record key for them; ExternalTransactionRId is NOT consumed. Do not claim an external task runs against an existing record unless a Batch path supplies real record keys.",
+            ["removeSemantics"] = "Remove deletes the edge only; the Command definition and external Transaction are untouched."
+        };
+
+        private static JObject IdentifiersJson() => new JObject
+        {
+            ["workflowTransactionId"] = "TransactionId of the Workflow configuration (what the editor edits).",
+            ["workflowRecordId"] = "Primary key of one run-parameter record in dbo.AppWorkflowAutomation; NOT the configuration id.",
+            ["BatchNumber"] = "Execution-log key; the UI derives it as {workflowTransactionId}_{recordId}. Do not assume it for other cases.",
+            ["TreeNodeLogicId"] = "Position of a task in one run's tree."
+        };
+
+        /// <summary>The complete contract in one object. For tests / offline docs only — too large for an agent tool result.</summary>
+        public static JObject BuildFullContract() => new JObject
+        {
+            ["schemaVersion"] = SchemaVersion,
+            ["contractRevision"] = ContractRevision,
+            ["operationTypes"] = new JArray(WorkflowEmbeddedTypes.Select(TypeToJson)),
+            ["notOfferedInWorkflow"] = new JArray(NotOfferedInWorkflow.OrderBy(k => k.Key).Select(k => k.Key)),
+            ["unsupported"] = UnsupportedNote,
+            ["edges"] = EdgesJson(),
+            ["identifiers"] = IdentifiersJson(),
+            ["knownContractTraps"] = new JArray(Traps),
+            ["toolInventory"] = new JArray(ToolInventory.Select(t => new JObject
+            {
+                ["tool"] = t.Tool,
+                ["status"] = t.Status,
+                ["purpose"] = t.Purpose
+            }))
+        };
+    }
+}
+
