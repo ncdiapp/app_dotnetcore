@@ -51,6 +51,16 @@ namespace App.BL
             ValidationResult aValidationResult = new ValidationResult();
             aOperationCallResult.ValidationResult = aValidationResult;
 
+            if (aAppTransactionExDto.IsReadOnly.HasValue && aAppTransactionExDto.IsReadOnly.Value)
+            {
+                aValidationResult.Items.Add(new ValidationItem(
+                    typeof(AppMasterDetailDto),
+                    "App_MasterDetailFormData_Save_ReadOnly",
+                    ValidationItemType.Error,
+                    "This transaction is read-only and cannot be saved"));
+                return aOperationCallResult;
+            }
+
 
             if (!rootClientAppformDataDto.IsDirty && !rootClientAppformDataDto.IsNew)
             {
@@ -285,7 +295,7 @@ namespace App.BL
                         if (!string.IsNullOrWhiteSpace(errormessageSibling) || !string.IsNullOrWhiteSpace(errormessageChild))
                         {
                             trans.Rollback();
-                            aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Save_Failed", ValidationItemType.Error, errormessageChild + errormessageChild));
+                            aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Save_Failed", ValidationItemType.Error, errormessageSibling + errormessageChild));
                         }
                         else
                         {
@@ -560,7 +570,7 @@ namespace App.BL
                 newAddedListOut.AddRange(clientUiChildUnitDataList);
                 foreach (AppChildDataDto newAppChildDataDto in clientUiChildUnitDataList)
                 {
-                    InsertAppChildDataDto(databaseFixtureInstance,appTransactionExDto, rootPkValue, trans, childTransactionUnitExDto, newAppChildDataDto);
+                    ErrorEmssageRetrun += InsertAppChildDataDto(databaseFixtureInstance, appTransactionExDto, rootPkValue, trans, childTransactionUnitExDto, newAppChildDataDto);
                 }
 
             }
@@ -602,7 +612,7 @@ namespace App.BL
 
                 foreach (AppChildDataDto newAppChildDataDto in newAddedListOut)
                 {
-                    InsertAppChildDataDto(databaseFixtureInstance,appTransactionExDto, rootPkValue, trans, childTransactionUnitExDto, newAppChildDataDto);
+                    ErrorEmssageRetrun += InsertAppChildDataDto(databaseFixtureInstance, appTransactionExDto, rootPkValue, trans, childTransactionUnitExDto, newAppChildDataDto);
                 }
 
 
@@ -851,11 +861,7 @@ namespace App.BL
                 orgGrandChildDataSet.Select(o => o.DictOneToOneFields))
             {
 
-                string conmKey = "";
-                foreach (string pk in grandchildAppTransactionUnitExDto.PrimaryKeyDbfieldList)
-                {
-                    conmKey = conmKey + string.Format("{0}_", dictOneToOneFields[pk]);
-                }
+                string conmKey = GetOneUnitCombineKey(grandchildAppTransactionUnitExDto, dictOneToOneFields);
 
                 dictOrgKeyValue[conmKey] = dictOneToOneFields;
             }
@@ -870,11 +876,7 @@ namespace App.BL
                 )
             {
 
-                string conmKey = "";
-                foreach (string pk in grandchildAppTransactionUnitExDto.PrimaryKeyDbfieldList)
-                {
-                    conmKey = conmKey + string.Format("{0}_", dictOneToOneFields[pk]);
-                }
+                string conmKey = GetOneUnitCombineKey(grandchildAppTransactionUnitExDto, dictOneToOneFields);
 
                 updateExistKeyValueList.Add(conmKey);
 
@@ -893,6 +895,10 @@ namespace App.BL
                         if (dictOrgKeyValue.ContainsKey(conmKey))
                         {
                             updateList.Add(dictOneToOneFields);
+                        }
+                        else
+                        {
+                            ErrorEmssageRetrun += " Unknown identity key at: " + grandchildAppTransactionUnitExDto.UnitDisplayName;
                         }
 
                     }
@@ -953,11 +959,7 @@ namespace App.BL
             List<Dictionary<string, object>> needRemoveTheSameValueRecord = new List<Dictionary<string, object>>();
             foreach (Dictionary<string, object> dictGrandChildKeyValues in grandChildUpdateList)
             {
-                string conmKey = "";
-                foreach (string pk in oneChildUnitExDto.PrimaryKeyDbfieldList)
-                {
-                    conmKey = conmKey + string.Format("{0}_", dictGrandChildKeyValues[pk]);
-                }
+                string conmKey = GetOneUnitCombineKey(oneChildUnitExDto, dictGrandChildKeyValues);
 
 
 
@@ -1099,7 +1101,7 @@ namespace App.BL
 
             foreach (AppChildDataDto appChildDataDto in orgChildUnitDataList)
             {
-                string conmKey = GetOneUnitCombineKey(oneChildUnitExDto, appChildDataDto.DictOneToOneFields);  //GetChildUnitOneRowComkey(oneChildUnitExDto, appChildDataDto);
+                string conmKey = GetOneUnitCombineKey(oneChildUnitExDto, appChildDataDto.DictOneToOneFields);
                 dictOrgKeyValue[conmKey] = appChildDataDto;
             }
 
@@ -1115,23 +1117,8 @@ namespace App.BL
                 //    conmKey = conmKey + string.Format("{0}_", appChildDataDto.DictOneToOneFields[pk]);
                 //}
 
-                string conmKey = "";
-                foreach (string pk in oneChildUnitExDto.PrimaryKeyDbfieldList)
-                {
-                    object pkVal = null;
-                    appChildDataDto.DictOneToOneFields?.TryGetValue(pk, out pkVal);
-
-                    if(pkVal != null)
-                    {
-                        conmKey = conmKey + string.Format("{0}_", pkVal);
-
-                    }
-                    
-                }
-                if (!string.IsNullOrEmpty(conmKey))
-                {
-                    clientUiExistKeyValueList.Add(conmKey);
-                }
+                string conmKey = GetOneUnitCombineKey(oneChildUnitExDto, appChildDataDto.DictOneToOneFields);
+                clientUiExistKeyValueList.Add(conmKey);
                 
 
 
@@ -1151,6 +1138,10 @@ namespace App.BL
                         if (dictOrgKeyValue.ContainsKey(conmKey))
                         {
                             updatedChildDataDtoList.Add(appChildDataDto);
+                        }
+                        else
+                        {
+                            ErrorEmssageRetrun += " Unknown identity key at: " + oneChildUnitExDto.UnitDisplayName;
                         }
 
                     }
@@ -1174,7 +1165,10 @@ namespace App.BL
 
             // need to check duplciation Key
             // need to checl if 
-            CheckIftheChildRowIsChangedAndSetupGranChildRowChange(oneChildUnitExDto, updatedChildDataDtoList, dictOrgKeyValue);
+            ErrorEmssageRetrun += CheckIftheChildRowIsChangedAndSetupGranChildRowChange(
+                oneChildUnitExDto,
+                updatedChildDataDtoList,
+                dictOrgKeyValue);
 
             if (!oneChildUnitExDto.IsPrimaryKeyIdentityInsert)
             {
@@ -1216,11 +1210,7 @@ namespace App.BL
             List<AppChildDataDto> notRealModifiedChildUniotRowList = new List<AppChildDataDto>();
             foreach (AppChildDataDto updatechildDataDto in potentialChildDataDtoList)
             {
-                string conmKey = "";
-                foreach (string pk in oneChildUnitExDto.PrimaryKeyDbfieldList)
-                {
-                    conmKey = conmKey + string.Format("{0}_", updatechildDataDto.DictOneToOneFields[pk]);
-                }
+                string conmKey = GetOneUnitCombineKey(oneChildUnitExDto, updatechildDataDto.DictOneToOneFields);
 
                 var dictCurrentOntowOne = updatechildDataDto.DictOneToOneFields;
                 string currentValue = GetDictOneToOneStringValue(compareFiledList, dictCurrentOntowOne);
@@ -1306,13 +1296,16 @@ namespace App.BL
 
         internal static string GetOneUnitCombineKey(AppTransactionUnitExDto oneChildUnitExDto, Dictionary<string, object> dictOneToOneFields)
         {
-            string conmKey = "";
-            foreach (string pk in oneChildUnitExDto.PrimaryKeyDbfieldList)
-            {
-                conmKey = conmKey + string.Format("{0}_", dictOneToOneFields[pk]);
-            }
+            if (oneChildUnitExDto == null || oneChildUnitExDto.PrimaryKeyDbfieldList == null)
+                return string.Empty;
 
-            return conmKey;
+            return string.Join("|", oneChildUnitExDto.PrimaryKeyDbfieldList.Select(pk =>
+            {
+                object value = null;
+                dictOneToOneFields?.TryGetValue(pk, out value);
+                string text = value == null || value == DBNull.Value ? "<NULL>" : value.ToString();
+                return pk + "=" + text.Length + ":" + text;
+            }));
         }
 
         // RootKey nerver been changed !!!
@@ -1351,7 +1344,7 @@ namespace App.BL
                     else // it is a new add sibling value
                     {
 
-                        InsertOneSiblingUnit(databaseFixtureInstance,rootPkValue, trans, errormessge, siblingTransactionUnitExDto, siblingUnitOneToOneFields);
+                        errormessge = InsertOneSiblingUnit(databaseFixtureInstance, rootPkValue, trans, errormessge, siblingTransactionUnitExDto, siblingUnitOneToOneFields);
                     }
 
 
@@ -1590,6 +1583,7 @@ namespace App.BL
               ValidationResult aValidationResult)
         {
             DbTransaction trans = null;
+            bool transactionFailed = false;
 
 
             try
@@ -1683,8 +1677,7 @@ namespace App.BL
                             if (!string.IsNullOrWhiteSpace(silblngError))
                             {
                                 aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Save_Failed", ValidationItemType.Error, silblngError));
-
-                                trans.Rollback();
+                                transactionFailed = true;
                                 break;
                             }
 
@@ -1693,8 +1686,7 @@ namespace App.BL
                             if (!string.IsNullOrWhiteSpace(childError))
                             {
                                 aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Save_Failed", ValidationItemType.Error, childError));
-
-                                trans.Rollback();
+                                transactionFailed = true;
                                 break;
                             }
 
@@ -1708,6 +1700,12 @@ namespace App.BL
 
                         }
 
+                        if (transactionFailed)
+                        {
+                            trans.Rollback();
+                            return false;
+                        }
+
                         trans.Commit();
                     }
                 }
@@ -1718,7 +1716,10 @@ namespace App.BL
             {
                 aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Save_Failed", ValidationItemType.Error, ex.Message));
 
-                trans.Rollback();
+                if (trans != null)
+                {
+                    trans.Rollback();
+                }
 
                 return false;
             }
@@ -1899,8 +1900,10 @@ namespace App.BL
             {
                 AppTransDataSystemTokenBL.AssignSystemTokenValueToUnitField(unitOneToOneFields, childOrsiblingUnitExDto);
                 // Assing parent key to sibling foreign key
-                string linkToParentPrimaryKeyDbfield = childOrsiblingUnitExDto.DictLinkToParentKeyDbfield.First().Key;
-                unitOneToOneFields[linkToParentPrimaryKeyDbfield] = rootPkValue;
+                foreach (string linkToParentPrimaryKeyDbfield in childOrsiblingUnitExDto.DictLinkToParentKeyDbfield.Keys)
+                {
+                    unitOneToOneFields[linkToParentPrimaryKeyDbfield] = rootPkValue;
+                }
             }
 
 
@@ -2059,6 +2062,7 @@ namespace App.BL
 
             RemoveSystemTimestampValues(childOneToOneFields, childTransactionUnitExDto);
             AppTransDataSystemTokenBL.AssignSystemTokenValueToUnitField(childOneToOneFields, childTransactionUnitExDto);
+            ApplyEmptyFieldDefaults(childOneToOneFields, childTransactionUnitExDto);
 
             // for list Edit  rootPkValue always is empty
             if (rootPkValue != null)

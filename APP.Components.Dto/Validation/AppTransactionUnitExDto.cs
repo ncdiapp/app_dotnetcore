@@ -70,11 +70,7 @@ namespace APP.Components.EntityDto
                     item.MessageParameters.Add(UnitDisplayName);                
                 }
 
-                if (pkCount > 1)
-                {
-                    ValidationItem item = aValidationResult.AddItem(null, "App_TransactionField_MoreThanOnePrimaryKeyFieldsFoundOnUnit", ValidationItemType.Error, "More Than One Primary Key Fields Found On Transaction Unit [{0}].", "");
-                    item.MessageParameters.Add(UnitDisplayName);
-                }
+                // Multiple primary-key fields are valid and represent a composite key.
 
                 if (Level >= 2) 
                 {
@@ -84,11 +80,7 @@ namespace APP.Components.EntityDto
                         item.MessageParameters.Add(UnitDisplayName);
                     }
 
-                    if (fkCount > 1)
-                    {
-                        ValidationItem item = aValidationResult.AddItem(null, "App_TransactionField_MoreThanOneFieldsAreSetToLinkToParentPrimaryKeyOnUnit", ValidationItemType.Error, "More Than One Fields Are Set To Link To Parent Primary Key On Transaction Unit [{0}].", "");
-                        item.MessageParameters.Add(UnitDisplayName);
-                    }
+                    // Multiple parent-link fields are valid when the parent also has a composite key.
                 }
             }
 
