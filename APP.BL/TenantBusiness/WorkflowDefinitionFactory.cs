@@ -44,6 +44,87 @@ namespace App.BL
         }
 
         /// <summary>
+        /// Puts the default parameter flags back on the existing Workflow.
+        /// Temp and UserDefined fields are removed when no command text still names them.
+        /// Does not create a second Workflow.
+        /// </summary>
+        public static OperationCallResult<AppTransactionExDto> ResetParameterUnit(int transactionId)
+        {
+            var result = new OperationCallResult<AppTransactionExDto>();
+            result.ValidationResult = new ValidationResult();
+            var current = AppTransactionBL.GetHierarchyTranscationFromDatabase(transactionId, null);
+            if (current == null || current.BusinessScopeId != (int)EmAppTransactionScopeUsage.WorkflowAutomation)
+            {
+                result.ValidationResult.Items.Add(new ValidationItem(typeof(AppTransactionExDto), "ResetParameterUnit", ValidationItemType.Error, "Workflow was not found."));
+                return result;
+            }
+            var unit = current.AppTransactionUnitList?.FirstOrDefault();
+            if (unit?.AppTransactionFieldList == null)
+            {
+                result.ValidationResult.Items.Add(new ValidationItem(typeof(AppTransactionExDto), "ResetParameterUnit", ValidationItemType.Error, "This Workflow has no parameter unit."));
+                return result;
+            }
+
+            var template = BuildRootUnit(current.DataSourceFrom);
+            var templateByName = template.AppTransactionFieldList
+                .Where(f => !string.IsNullOrWhiteSpace(f.DataBaseFieldName))
+                .ToDictionary(f => f.DataBaseFieldName, f => f, StringComparer.OrdinalIgnoreCase);
+            var commandText = string.Join("\n", (current.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>())
+                .Select(c => (c?.NotificationMessage ?? "") + " " + (c?.ActionAttribute?.ExecutionFormula ?? "")));
+
+            var removed = new List<string>();
+            var kept = new List<string>();
+            foreach (var field in unit.AppTransactionFieldList.ToList())
+            {
+                var dbName = field?.DataBaseFieldName ?? "";
+                bool removable = field.IsTempVariable == true || dbName.StartsWith("UserDefined", StringComparison.OrdinalIgnoreCase);
+                if (!removable || field.Id == null) continue;
+                if (commandText.IndexOf(dbName, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    kept.Add(dbName);
+                    continue;
+                }
+                App.BL.AIAgent.GenericAgent.Plugins.FormConfigUnitFieldService.DeleteFieldAndRefs(Convert.ToInt32(field.Id));
+                removed.Add(dbName);
+            }
+
+            current = AppTransactionBL.GetHierarchyTranscationFromDatabase(transactionId, null);
+            unit = current?.AppTransactionUnitList?.FirstOrDefault();
+            if (unit?.AppTransactionFieldList != null)
+            {
+                foreach (var field in unit.AppTransactionFieldList)
+                {
+                    if (field?.DataBaseFieldName == null) continue;
+                    if (!templateByName.TryGetValue(field.DataBaseFieldName, out var src)) continue;
+                    field.DisplayName = src.DisplayName;
+                    field.IsReadonly = src.IsReadonly;
+                    field.IsVisible = src.IsVisible;
+                    field.IsLogicalDisplay = src.IsLogicalDisplay;
+                    field.ControlType = src.ControlType;
+                    field.MappingEmSystemTokenField = src.MappingEmSystemTokenField;
+                    field.EntityId = src.EntityId;
+                    field.IsModified = true;
+                }
+                var save = AppTransactionCommandBL.SaveOneWorkflowAutomation(current);
+                if (save == null || save.ValidationResult.HasErrors)
+                {
+                    result.ValidationResult.Merge(save?.ValidationResult);
+                    return result;
+                }
+                result.Object = save.Object;
+            }
+            if (kept.Count > 0)
+            {
+                result.ValidationResult.Items.Add(new ValidationItem(typeof(AppTransactionExDto), "ResetParameterUnit", ValidationItemType.Warning, "Left in place because a command still names them: " + string.Join(", ", kept)));
+            }
+            if (removed.Count > 0)
+            {
+                result.ValidationResult.Items.Add(new ValidationItem(typeof(AppTransactionExDto), "ResetParameterUnit", ValidationItemType.Message, "Removed parameters: " + string.Join(", ", removed)));
+            }
+            return result;
+        }
+
+        /// <summary>
         /// Creates and saves a new Workflow with the default parameters and a root Composition command, exactly like the
         /// editor's first save (single <see cref="AppTransactionCommandBL.SaveOneWorkflowAutomation"/> call).
         /// </summary>

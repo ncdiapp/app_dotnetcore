@@ -117,8 +117,8 @@ INSERT INTO @Tools VALUES
  N'List recent batch logs of ONE saved Workflow (batch number, status, start, end, record id). Does not return form data, work items, or incremental checkpoints. Read-only. This is history that already exists; it does not start a run.',
  N'{"type":"object","properties":{"workflowTransactionId":{"type":"integer","description":"Omit inside the editor to use the open Workflow."},"take":{"type":"integer","description":"Max rows (default 20, max 50)."}}}'),
 (N'workflow_get_run', @Read, N'GetRun', 37,
- N'Read ONE batch log of a saved Workflow: batch number, status, start, end, record id. Omit batchNumber for the latest log. Does not return form data, work items, or incremental checkpoints. Read-only.',
- N'{"type":"object","properties":{"workflowTransactionId":{"type":"integer","description":"Omit inside the editor to use the open Workflow."},"batchNumber":{"type":"string","description":"Batch number. Omit for the latest log."}}}'),
+ N'Read ONE batch log of a saved Workflow: batch number, status, start, end, record id. Omit batchNumber for the latest log. includeLogs=true also returns AppLogTrack rows for that batch. Does not return form data, work items, or incremental checkpoints. Read-only.',
+ N'{"type":"object","properties":{"workflowTransactionId":{"type":"integer","description":"Omit inside the editor to use the open Workflow."},"batchNumber":{"type":"string","description":"Batch number. Omit for the latest log."},"includeLogs":{"type":"boolean","description":"Also return AppLogTrack rows for this batch. Default false."}}}'),
 (N'workflow_open', @Plan, N'OpenWorkflowView', 82,
  N'Open a Workflow window in the editor host. view: editor (the chat is already beside it) | monitor | logs (both open the execution monitor, the existing run screen). A separate run form is not available. This only opens a window; it does not start or change a run. Outside the Workflow editor it returns an error you can ignore.',
  N'{"type":"object","properties":{"view":{"type":"string","description":"editor | monitor | logs."},"workflowTransactionId":{"type":"integer"},"recordId":{"type":"string","description":"Optional record id for the execution monitor."}}}');
@@ -442,4 +442,17 @@ MENU, SCHEDULER, RUN HISTORY AND WINDOWS
 '
 WHERE AgentCode = N'app-workflow-configurator'
   AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%MENU, SCHEDULER, RUN HISTORY AND WINDOWS%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- workflow_list_runs and workflow_get_run read existing batch logs (batch number, status, start, end, record id). They do not return form data, work items, or checkpoints, and they do not start a run.
+- workflow_open view=editor|monitor|logs opens the editor or the execution monitor. view=run_form is not available. Opening a window does not run the Workflow.
+- Still not available: previewing or starting a run, cancelling, resuming, retrying failed items, resolving an unknown outcome, work items, incremental mode, pipelines, ID map, deleting a Workflow, resetting the parameter unit, and moving a Workflow to another Application.',
+ N'- workflow_list_runs and workflow_get_run read existing batch logs. workflow_get_run with includeLogs=true also returns the AppLogTrack rows for that batch. They do not start a run.
+- workflow_open view=editor|monitor|logs opens the editor or the execution monitor. Opening a window does not run the Workflow.
+- The editor deletes a Workflow (refused while another Workflow runs one of its commands), lists existing Windows scheduled tasks, moves the Workflow by Add To App Menu, and resets the parameter unit. Those are editor actions.
+- Still not available from the agent: starting a run, cancelling, resuming, retrying failed items, resolving an unknown outcome, work items, incremental mode, pipelines, and ID map.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%deleting a Workflow, resetting the parameter unit%';
 GO

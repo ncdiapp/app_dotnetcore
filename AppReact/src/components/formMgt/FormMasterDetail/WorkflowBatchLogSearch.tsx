@@ -1,91 +1,86 @@
 /**
- * Workflow batch log search — Angular _WorkflowBatchLogSearch.cshtml + loadWorkflowBatchLogSearchToContainer.
- * Embeds configured Search (WorkflowLogTrackDetailSearchId) filtered by workflowLogBatchNumber.
+ * Workflow run panel on the runtime form.
+ * Reads AppBatchLog and AppLogTrack by batch number. Does not use a configured Search.
  */
 
-import React, { useMemo } from 'react';
-import { useSelector } from 'react-redux';
-import type { RootState } from '../../../redux/store';
+import React, { useEffect, useState } from 'react';
 import { useTheme } from '../../../redux/hooks/useTheme';
-import AppSearch from '../../search/AppSearch';
+import { appTransactionService } from '../../../webapi/apptransactionsvc';
 
 export type WorkflowBatchLogSearchProps = {
   controllerModel: any;
 };
 
-function resolveWorkflowLogTrackSearchId(userContext: any): number | null {
-  const raw =
-    userContext?.DictAppSetup?.WorkflowLogTrackDetailSearchId ??
-    userContext?.DictAppSetup?.workflowLogTrackDetailSearchId ??
-    null;
-  if (raw == null || raw === '') return null;
-  const n = Number(raw);
-  return Number.isNaN(n) || n <= 0 ? null : n;
-}
-
-/** Angular partial visibility uses WorkflowBatchLogSearchId; content load uses WorkflowLogTrackDetailSearchId. */
-function resolveWorkflowBatchLogContainerEnabled(userContext: any): boolean {
-  const trackId = resolveWorkflowLogTrackSearchId(userContext);
-  if (trackId != null) return true;
-  const batchRaw =
-    userContext?.DictAppSetup?.WorkflowBatchLogSearchId ??
-    userContext?.DictAppSetup?.workflowBatchLogSearchId ??
-    null;
-  if (batchRaw == null || batchRaw === '') return false;
-  const n = Number(batchRaw);
-  return !Number.isNaN(n) && n > 0;
-}
-
 const WorkflowBatchLogSearch: React.FC<WorkflowBatchLogSearchProps> = ({ controllerModel }) => {
   const { theme } = useTheme();
-  const userContext = useSelector((state: RootState) => state.userSession.userContext);
-  const searchId = resolveWorkflowLogTrackSearchId(userContext);
-  const showContainer = resolveWorkflowBatchLogContainerEnabled(userContext);
-
   const transactionId = controllerModel?.transactionId ?? null;
   const rootPrimaryKeyValue = controllerModel?.rootPrimaryKeyValue ?? null;
+  const [runtime, setRuntime] = useState<any>(null);
+  const [logs, setLogs] = useState<any[]>([]);
+  const [error, setError] = useState<string | null>(null);
 
-  const embeddedParamObj = useMemo(() => {
-    if (searchId == null || transactionId == null || rootPrimaryKeyValue == null) return null;
-    const rid = String(rootPrimaryKeyValue).trim();
-    if (!rid) return null;
-    const batchNumber = `${transactionId}_${rid}`;
-    return {
-      searchId,
-      isShowCriterias: true,
-      isWorkflowLogSearch: true,
-      workflowTransactionId: Number(transactionId),
-      workflowTransactionRId: rid,
-      workflowLogBatchNumber: batchNumber,
-      isHideHeaderAndFooter: true,
-      isEmbeddedByOtherPage: true,
+  useEffect(() => {
+    const rid = rootPrimaryKeyValue != null ? String(rootPrimaryKeyValue).trim() : '';
+    if (transactionId == null || !rid) {
+      setRuntime(null);
+      setLogs([]);
+      setError(null);
+      return;
+    }
+    let cancelled = false;
+    appTransactionService
+      .getWorkflowAutomationRuntimeProgressData(transactionId, rid)
+      .then(async (data) => {
+        if (cancelled) return;
+        setRuntime(data);
+        setError(null);
+        if (data?.BatchNumber) {
+          const rows = await appTransactionService.getWorkflowCommandLogs(String(data.BatchNumber), 100);
+          if (!cancelled) setLogs(rows);
+        } else if (!cancelled) {
+          setLogs([]);
+        }
+      })
+      .catch((e: any) => {
+        if (!cancelled) setError(e?.message || 'Failed to load workflow progress');
+      });
+    return () => {
+      cancelled = true;
     };
-  }, [searchId, transactionId, rootPrimaryKeyValue]);
+  }, [transactionId, rootPrimaryKeyValue]);
 
-  if (!showContainer) return null;
-
-  if (!embeddedParamObj) {
-    return (
-      <div
-        className={`w-full px-2.5 pb-1.5 pt-2 text-xs ${theme.label}`}
-        style={{ minHeight: 120 }}
-      >
-        Save the workflow run record first to view execution log details.
-      </div>
-    );
-  }
+  const rid = rootPrimaryKeyValue != null ? String(rootPrimaryKeyValue).trim() : '';
 
   return (
-    <div
-      className="w-full min-w-0 px-2.5 pb-1.5"
-      style={{ height: 'calc(100vh - 300px)', minHeight: 360 }}
-    >
-      <div className={`w-full h-full min-h-0 overflow-hidden rounded border ${theme.mainContentSection}`}>
-        <AppSearch
-          key={`wf-batch-log-${embeddedParamObj.searchId}-${embeddedParamObj.workflowLogBatchNumber}`}
-          embeddedParamObj={embeddedParamObj}
-        />
-      </div>
+    <div className={`w-full px-2.5 pb-1.5 pt-2 text-xs ${theme.label}`}>
+      <div className={`font-semibold mb-1 ${theme.title}`}>Workflow run</div>
+      {!rid ? (
+        <div>Save this run record. Start Run is on the toolbar after save. One record runs once.</div>
+      ) : error ? (
+        <div>{error}</div>
+      ) : !runtime?.BatchNumber ? (
+        <div>No execution yet for this record. Use Start Run on the toolbar.</div>
+      ) : (
+        <div className="flex flex-col gap-1">
+          <div>Status: {runtime.WorkflowProgressStatus || '—'}</div>
+          <div>Batch: {runtime.BatchNumber}</div>
+          <div>Start: {runtime.StartTime || '—'} &nbsp; End: {runtime.EndTime || '—'}</div>
+          {logs.length === 0 ? (
+            <div>No command log for this batch.</div>
+          ) : (
+            <ul className="mt-1 max-h-40 overflow-auto">
+              {logs.map((row, index) => (
+                <li key={`${row.LogDate || ''}-${index}`} className="py-0.5">
+                  <span>{row.LogDate || ''}</span>
+                  <span className="mx-2">{row.StatusCode || ''}</span>
+                  <span>{row.Description || ''}</span>
+                  {row.Message ? <span className="ml-2">{row.Message}</span> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   );
 };

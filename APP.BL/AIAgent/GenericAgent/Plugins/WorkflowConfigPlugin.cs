@@ -270,11 +270,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("workflow_get_run",
             "Read ONE batch log of a saved Workflow: batch number, status, start, end, record id. " +
-            "Omit batchNumber for the latest log. Does not return form data, work items, or incremental checkpoints. Read-only.")]
+            "Omit batchNumber for the latest log. includeLogs=true also returns the command log rows for that batch from AppLogTrack (same rows the monitor shows). " +
+            "Does not return form data, work items, or incremental checkpoints. Read-only.")]
         public string GetRun(
             AgentToolContext context = null,
             [AgentParam("Workflow TransactionId; omitted = the Workflow open in the editor.")] int? workflowTransactionId = null,
-            [AgentParam("Batch number. Omit for the latest log.")] string batchNumber = null)
+            [AgentParam("Batch number. Omit for the latest log.")] string batchNumber = null,
+            [AgentParam("Also return command log rows for this batch. Default false.")] bool includeLogs = false)
         {
             try
             {
@@ -286,7 +288,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var rows = App.BL.AppTransactionCommandBL.ListWorkflowBatchLogSummaries(tid, 1, batch.Length == 0 ? null : batch);
                 if (rows.Count == 0)
                     return ApiIntegrationConfigBL.Ok(new { workflowTransactionId = tid, found = false, batchNumber = batch.Length == 0 ? null : batch });
-                return ApiIntegrationConfigBL.Ok(new { workflowTransactionId = tid, found = true, run = rows[0] });
+                var logs = includeLogs
+                    ? App.BL.AppTransactionCommandBL.ListWorkflowCommandLogs(rows[0].BatchNumber, 100)
+                    : null;
+                return ApiIntegrationConfigBL.Ok(new { workflowTransactionId = tid, found = true, run = rows[0], logs });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }

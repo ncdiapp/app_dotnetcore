@@ -91,6 +91,7 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
   const [parameterCV, setParameterCV] = useState<CollectionView>(() => new CollectionView<any>([]));
   const [commandNodeTreeCV, setCommandNodeTreeCV] = useState<CollectionView>(() => new CollectionView<any>([]));
   const [transactionNameById, setTransactionNameById] = useState<Record<number, string>>({});
+  const [commandLogs, setCommandLogs] = useState<any[]>([]);
   const [transactionFields, setTransactionFields] = useState<any[]>([]);
 
   const commandGridRef = useRef<any>(null);
@@ -140,10 +141,18 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
     }
     dispatch(setIsBusy());
     try {
-      const [hierarchy, runtime] = await Promise.all([
-        appTransactionService.getOneHierarchyTransaction(String(workflowTransactionId), false, '', '', '', false, ''),
-        appTransactionService.getWorkflowAutomationRuntimeProgressData(workflowTransactionId, rootPrimaryKeyValue),
-      ]);
+      const hierarchy = await appTransactionService.getOneHierarchyTransaction(
+        String(workflowTransactionId), false, '', '', '', false, '',
+      );
+      let runtime: any = null;
+      try {
+        runtime = await appTransactionService.getWorkflowAutomationRuntimeProgressData(
+          workflowTransactionId,
+          rootPrimaryKeyValue,
+        );
+      } catch (progressError: any) {
+        showError(progressError?.message || 'Failed to load workflow execution progress');
+      }
 
       const unit = hierarchy?.AppTransactionUnitList?.[0];
       const fields = [...(unit?.AppTransactionFieldList || [])].sort(
@@ -161,6 +170,12 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
         setCommandNodeTreeCV(new CollectionView(tree));
         applyParameterGrid(fields, runtime);
         setTimeout(() => selectExecutingTreeNode(runtime.ExecutingNodeLogicId ?? null), 0);
+        if (runtime.BatchNumber) {
+          const logs = await appTransactionService.getWorkflowCommandLogs(String(runtime.BatchNumber), 100);
+          setCommandLogs(logs);
+        } else {
+          setCommandLogs([]);
+        }
       } else if (fields.length > 0) {
         applyParameterGrid(fields, null);
       }
@@ -192,9 +207,9 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
     });
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (quiet = false) => {
     if (!workflowTransactionId || rootPrimaryKeyValue == null) return;
-    dispatch(setIsBusy());
+    if (!quiet) dispatch(setIsBusy());
     try {
       const runtime = await appTransactionService.getWorkflowAutomationRuntimeProgressData(
         workflowTransactionId,
@@ -206,11 +221,17 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
         setCommandNodeTreeCV(new CollectionView(tree));
         applyParameterGrid(transactionFields, runtime);
         setTimeout(() => selectExecutingTreeNode(runtime.ExecutingNodeLogicId ?? null), 0);
+        if (runtime.BatchNumber) {
+          const logs = await appTransactionService.getWorkflowCommandLogs(String(runtime.BatchNumber), 100);
+          setCommandLogs(logs);
+        } else {
+          setCommandLogs([]);
+        }
       }
     } catch (e: any) {
-      showError(e?.message || 'Failed to refresh workflow execution');
+      if (!quiet) showError(e?.message || 'Failed to refresh workflow execution');
     } finally {
-      dispatch(setIsNotBusy());
+      if (!quiet) dispatch(setIsNotBusy());
     }
   }, [
     applyParameterGrid,
@@ -221,6 +242,12 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
     transactionFields,
     workflowTransactionId,
   ]);
+
+  useEffect(() => {
+    if (workflowRuntimeData?.WorkflowProgressStatus !== 'Started' || workflowRuntimeData?.EndTime) return;
+    const timer = window.setInterval(() => { void refresh(true); }, 3000);
+    return () => window.clearInterval(timer);
+  }, [workflowRuntimeData?.WorkflowProgressStatus, workflowRuntimeData?.EndTime, refresh]);
 
   const forceStopWorkflow = useCallback(async () => {
     const batchNumber = workflowRuntimeData?.BatchNumber;
@@ -397,6 +424,23 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
             </FlexGrid>
           </div>
         </div>
+      </div>
+      <div className={`h-36 shrink-0 mx-2 mb-2 border rounded overflow-auto ${theme.mainContentSection}`}>
+        <div className={`px-2 py-1.5 text-sm font-semibold border-b ${theme.title}`}>Command log</div>
+        {commandLogs.length === 0 ? (
+          <div className={`px-2 py-2 text-xs ${theme.label}`}>No command log for this batch.</div>
+        ) : (
+          <ul className="px-2 py-1">
+            {commandLogs.map((row, index) => (
+              <li key={`${row.LogDate || ''}-${index}`} className={`text-xs py-0.5 ${theme.label}`}>
+                <span>{row.LogDate || ''}</span>
+                <span className="mx-2">{row.StatusCode || ''}</span>
+                <span>{row.Description || ''}</span>
+                {row.Message ? <span className="ml-2">{row.Message}</span> : null}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   );

@@ -2466,6 +2466,51 @@ public class AppTransactionController : SecureBaseController
         return null;
     }
 
+    [HttpGet]
+    public List<WorkflowCommandLogRow> GetWorkflowCommandLogs(string batchNumber, int? take)
+    {
+        return AppTransactionCommandBL.ListWorkflowCommandLogs(batchNumber, take ?? 100);
+    }
+
+    [HttpGet]
+    public OperationCallResult<List<WorkflowSchedulerTaskRow>> ListWorkflowSchedulerTasks(int? transactionId)
+    {
+        if (!transactionId.HasValue || transactionId.Value <= 0)
+        {
+            var empty = new OperationCallResult<List<WorkflowSchedulerTaskRow>>();
+            empty.ValidationResult = new APP.Framework.Validation.ValidationResult();
+            empty.Object = new List<WorkflowSchedulerTaskRow>();
+            return empty;
+        }
+        return AppTransactionCommandBL.ListWorkflowSchedulerTasks(transactionId.Value);
+    }
+
+    [HttpGet]
+    public OperationCallResult<object> DeleteWorkflowAutomation(int? transactionId)
+    {
+        if (!transactionId.HasValue || transactionId.Value <= 0)
+        {
+            var empty = new OperationCallResult<object>();
+            empty.ValidationResult = new APP.Framework.Validation.ValidationResult();
+            empty.ValidationResult.Items.Add(new APP.Framework.Validation.ValidationItem(typeof(AppTransactionExDto), "DeleteWorkflow", APP.Framework.Validation.ValidationItemType.Error, "Workflow id is required."));
+            return empty;
+        }
+        return App.BL.AppTransactionBL.DeleteWorkflowKeepingRunRecords(transactionId.Value);
+    }
+
+    [HttpPost]
+    public OperationCallResult<AppTransactionExDto> ResetWorkflowParameterUnit(int? transactionId)
+    {
+        if (!transactionId.HasValue || transactionId.Value <= 0)
+        {
+            var empty = new OperationCallResult<AppTransactionExDto>();
+            empty.ValidationResult = new APP.Framework.Validation.ValidationResult();
+            empty.ValidationResult.Items.Add(new APP.Framework.Validation.ValidationItem(typeof(AppTransactionExDto), "ResetParameterUnit", APP.Framework.Validation.ValidationItemType.Error, "Workflow id is required."));
+            return empty;
+        }
+        return WorkflowDefinitionFactory.ResetParameterUnit(transactionId.Value);
+    }
+
 
     [HttpGet]
     public OperationCallResult<bool> ForceStopWorkflowByBatchNumber(string batchNumber, int? workflowAutomationId)

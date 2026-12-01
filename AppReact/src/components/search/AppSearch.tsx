@@ -957,7 +957,12 @@ const AppSearch = React.forwardRef<AppSearchHandle, AppSearchProps>(({ embeddedP
   const isEmbeddedChromeHidden = Boolean(
     paramObj?.isHideHeaderAndFooter ?? paramObj?.IsHideHeaderAndFooter,
   );
-  const showConfigurator = enableConfigurationMode && isAdminUser && !isEmbeddedChromeHidden;
+  const isWorkflowRunList = Array.isArray(dataModel.searchViewDto?.Columns)
+    && dataModel.searchViewDto.Columns.some((c: any) =>
+      c?.Name === 'WorkflowAutomationId'
+      || c?.Name === 'WorkflowTransactionId'
+      || c?.Name === 'WorkflowProgressStatus');
+  const showConfigurator = enableConfigurationMode && isAdminUser && !isEmbeddedChromeHidden && !isWorkflowRunList;
   const shouldShowCriteriaButtons = dataModel.uiControl.isShowCriterias && !dataModel.searchDto?.IsHideAllToolsBar;
   
   // State for User Views dropdown

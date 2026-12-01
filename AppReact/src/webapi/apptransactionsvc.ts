@@ -698,6 +698,43 @@ class AppTransactionService {
     return response.json();
   }
 
+  async getWorkflowCommandLogs(batchNumber: string, take = 100): Promise<any[]> {
+    const response = await fetch(
+      `${endpoints.BASE_URL}/webapi/AppTransaction/GetWorkflowCommandLogs?batchNumber=${encodeURIComponent(batchNumber || '')}&take=${take}`,
+      { headers: getHeaders() },
+    );
+    if (!response.ok) throw new Error('Failed to load workflow command logs');
+    const data = await response.json();
+    return Array.isArray(data) ? data : [];
+  }
+
+  async listWorkflowSchedulerTasks(transactionId: number): Promise<any> {
+    const response = await fetch(
+      `${endpoints.BASE_URL}/webapi/AppTransaction/ListWorkflowSchedulerTasks?transactionId=${transactionId}`,
+      { headers: getHeaders() },
+    );
+    if (!response.ok) throw new Error('Failed to list scheduled tasks');
+    return response.json();
+  }
+
+  async deleteWorkflowAutomation(transactionId: number): Promise<any> {
+    const response = await fetch(
+      `${endpoints.BASE_URL}/webapi/AppTransaction/DeleteWorkflowAutomation?transactionId=${transactionId}`,
+      { headers: getHeaders() },
+    );
+    if (!response.ok) throw new Error('Failed to delete workflow');
+    return response.json();
+  }
+
+  async resetWorkflowParameterUnit(transactionId: number): Promise<any> {
+    const response = await fetch(
+      `${endpoints.BASE_URL}/webapi/AppTransaction/ResetWorkflowParameterUnit?transactionId=${transactionId}`,
+      { method: 'POST', headers: getHeaders() },
+    );
+    if (!response.ok) throw new Error('Failed to reset workflow parameters');
+    return response.json();
+  }
+
   /**
    * Angular: appTransactionSvc.ForceStopWorkflowByBatchNumber(batchNumber, workflowAutomationId)
    */

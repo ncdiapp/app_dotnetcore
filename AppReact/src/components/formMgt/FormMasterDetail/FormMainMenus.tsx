@@ -278,7 +278,7 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
   const isWorkflowAutomation =
     transactionDto?.BusinessScopeId != null &&
     transactionScopeEnum?.WorkflowAutomation != null &&
-    transactionDto.BusinessScopeId === transactionScopeEnum.WorkflowAutomation;
+    Number(transactionDto.BusinessScopeId) === Number(transactionScopeEnum.WorkflowAutomation);
 
   // Hosted inside TransactionFormGroup (Data Model Template / Business Template runtime).
   const isTransactionFormGroup = Boolean(controllerModel?.param2Obj?.isTransactionFormGroup);
@@ -673,6 +673,42 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
   const workflowHasStarted = workflowStartTime != null && workflowStartTime !== '';
   const workflowHasRootPk =
     controllerModel?.rootPrimaryKeyValue != null && String(controllerModel.rootPrimaryKeyValue).trim() !== '';
+
+  const cancelWorkflowRun = useCallback(async () => {
+    if (!controllerModel?.transactionId || !workflowHasRootPk) return;
+    if (!window.confirm('Cancel this run? Work already written stays written.')) return;
+    dispatch(setIsBusy());
+    try {
+      const progress = await appTransactionService.getWorkflowAutomationRuntimeProgressData(
+        String(controllerModel.transactionId),
+        String(controllerModel.rootPrimaryKeyValue),
+      );
+      const batchNumber = progress?.BatchNumber;
+      if (!batchNumber) {
+        showError('This record has no running batch to cancel.');
+        return;
+      }
+      const data = await appTransactionService.forceStopWorkflowByBatchNumber(
+        batchNumber,
+        controllerModel.rootPrimaryKeyValue,
+      );
+      if (data?.ValidationResult?.Items?.length) showValidationMessages(data.ValidationResult, true);
+      (onReloadCurrentForm ?? onRefresh)?.();
+    } catch (e: any) {
+      showError(e?.message || 'Failed to cancel workflow');
+    } finally {
+      dispatch(setIsNotBusy());
+    }
+  }, [
+    controllerModel?.transactionId,
+    controllerModel?.rootPrimaryKeyValue,
+    workflowHasRootPk,
+    onReloadCurrentForm,
+    onRefresh,
+    dispatch,
+    showValidationMessages,
+    showError,
+  ]);
 
   const isWorkflowCommandConditionMet = useCallback(
     (cmd: any): boolean => {
@@ -2076,6 +2112,20 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
     );
   };
   
+  const renderWorkflowRunState = () => {
+    if (!isWorkflowAutomation) return null;
+    const text = !workflowHasRootPk
+      ? 'Workflow run record. Save it first; Start Run appears after the record has an id. One record runs once.'
+      : workflowHasStarted
+        ? 'This record has already started. Monitor shows progress. Cancel stops it while it is still running. Create another record to run again.'
+        : 'Record saved. Use Start Run to execute this workflow.';
+    return (
+      <span className={`text-xs ${theme.label} px-1 max-w-[28rem]`} title={text}>
+        {text}
+      </span>
+    );
+  };
+
   const renderWorkflowMonitorButton = () => {
     if (!isWorkflowAutomation || !workflowHasRootPk || !workflowHasStarted) return null;
     return (
@@ -2095,6 +2145,25 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
     );
   };
 
+  const renderWorkflowCancelButton = () => {
+    if (!isWorkflowAutomation || !workflowHasRootPk || !workflowHasStarted) return null;
+    return (
+      <button
+        type="button"
+        className={
+          isMobilePopup
+            ? 'w-full px-3 h-8 bg-gray-400 text-white rounded-[4px] text-sm hover:bg-gray-500 flex items-center justify-start gap-2'
+            : 'px-2 h-6 bg-gray-400 text-white rounded-[4px] text-xs hover:bg-gray-500 flex items-center gap-1'
+        }
+        title="Cancel the running batch. Work already written stays written."
+        onClick={cancelWorkflowRun}
+      >
+        <i className="fa-solid fa-stop" aria-hidden />
+        <span>Cancel</span>
+      </button>
+    );
+  };
+
   // Render Command Buttons
   const renderCommandButtons = () => {
     if (controllerModel.isFilePropertyEdit) return null;
@@ -2102,7 +2171,18 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
     
     const restrictedCommands = transactionDto?.RestrictedTransactionCommandIdList || [];
 
-    const allowed = commandActions
+    const byId = new Map<number, any>();
+    commandActions.forEach((cmd: any) => {
+      if (cmd?.Id != null) byId.set(Number(cmd.Id), cmd);
+    });
+    if (isWorkflowAutomation) {
+      (transactionDto?.CommandActionList || []).forEach((cmd: any) => {
+        if (cmd?.ActionAttribute?.IsWorkflowRootCommand === true && cmd?.Id != null) {
+          byId.set(Number(cmd.Id), cmd);
+        }
+      });
+    }
+    const allowed = Array.from(byId.values())
       .filter((cmd: any) => !restrictedCommands.includes(cmd.Id))
       .map((cmd: any) => {
         const conditionMet = isWorkflowCommandConditionMet(cmd);
@@ -2446,8 +2526,10 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
       {/* Command Buttons */}
       {renderCommandButtons()}
 
-      {/* Workflow: Monitor latest execution (Angular _FormMainMenus when StartTime is set) */}
+      {/* Workflow runtime: state, then monitor once StartTime is set */}
+      {renderWorkflowRunState()}
       {renderWorkflowMonitorButton()}
+      {renderWorkflowCancelButton()}
       
       {/* URL Link */}
       {renderUrlLinkButton()}

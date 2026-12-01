@@ -76,7 +76,10 @@ const MasterDetailFlexLayoutForm: React.FC<MasterDetailFlexLayoutFormProps> = ({
   const rootUnit = transactionExDto?.AppTransactionUnitList?.[0] || formStructureData?.AppTransactionUnitList?.[0];
   
   // Check if workflow automation
-  const isWorkflow = transactionExDto?.BusinessScopeId === transactionScopeEnum?.WorkflowAutomation;
+  const isWorkflow =
+    transactionExDto?.BusinessScopeId != null &&
+    transactionScopeEnum?.WorkflowAutomation != null &&
+    Number(transactionExDto.BusinessScopeId) === Number(transactionScopeEnum.WorkflowAutomation);
   
   // Get form width (default 800px)
   let formWidth = 800;

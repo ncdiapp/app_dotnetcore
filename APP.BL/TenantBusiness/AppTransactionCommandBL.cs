@@ -5260,19 +5260,81 @@ namespace App.BL
 
 
 
-        private static DatabaseFixture _appLogTrackDbFixture;
+        private static readonly HashSet<int> _workflowLogTablesReady = new HashSet<int>();
+
         private static DatabaseFixture GetAppLogTrackDbFixtureFromCache()
         {
-            if (_appLogTrackDbFixture != null)
-            {
-                return _appLogTrackDbFixture;
-            }
-            else
-            {
-                int? defaultDataSourceRegId = AppDataSourceRegisterBL.GetDefaultDataSourceRegId();
-                DatabaseFixture _appLogTrackDbFixture = AppMetaDataBL.GetNewInstanceDatbaseFixtureWtihSchmaOwner(defaultDataSourceRegId, null);
+            int? defaultDataSourceRegId = AppDataSourceRegisterBL.GetDefaultDataSourceRegId();
+            DatabaseFixture fixture = AppMetaDataBL.GetNewInstanceDatbaseFixtureWtihSchmaOwner(defaultDataSourceRegId, null);
+            EnsureWorkflowRuntimeLogTables(fixture, defaultDataSourceRegId);
+            return fixture;
+        }
 
-                return _appLogTrackDbFixture;
+        /// <summary>
+        /// Start Run and Monitor write AppBatchLog and AppLogTrack on the current tenant database.
+        /// Create them when a tenant was provisioned without the tables.
+        /// </summary>
+        private static void EnsureWorkflowRuntimeLogTables(DatabaseFixture fixture, int? dataSourceId)
+        {
+            int key = dataSourceId ?? 0;
+            lock (_workflowLogTablesReady)
+            {
+                if (_workflowLogTablesReady.Contains(key)) return;
+            }
+            if (fixture == null) return;
+            const string sql = @"
+IF OBJECT_ID(N'dbo.AppBatchLog', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.AppBatchLog
+    (
+        BatchLogId int IDENTITY(1,1) NOT NULL CONSTRAINT PK_AppBatchLog PRIMARY KEY,
+        BatchNumber nvarchar(2000) NULL,
+        Description nvarchar(4000) NULL,
+        TransactionId int NULL,
+        TransactionRId nvarchar(4000) NULL,
+        SequenceNumber int NULL,
+        StartTime datetime NULL,
+        EndTime datetime NULL,
+        RuntimeFormData nvarchar(max) NULL,
+        RuntimeWorkflowNodeTreeData nvarchar(max) NULL,
+        ExecutingCommandLogicTreeNodeId nvarchar(2000) NULL,
+        WorkflowProgressStatus nvarchar(2000) NULL,
+        Notes nvarchar(max) NULL,
+        AppCreatedById int NULL,
+        AppCreatedDate datetime NULL,
+        AppModifiedDate datetime NULL,
+        AppModifiedById int NULL,
+        AppCreatedByCompanyId int NULL
+    );
+END
+IF OBJECT_ID(N'dbo.AppLogTrack', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.AppLogTrack
+    (
+        TrackID int IDENTITY(1,1) NOT NULL CONSTRAINT PK_AppLogTrack PRIMARY KEY,
+        Catalogue nvarchar(4000) NULL,
+        Description nvarchar(4000) NULL,
+        StatusCode nvarchar(4000) NULL,
+        Message nvarchar(max) NULL,
+        OtherInfo nvarchar(max) NULL,
+        LogDate datetime NULL,
+        CommandId int NULL,
+        TransactionId int NULL,
+        TransactionRId nvarchar(4000) NULL,
+        BatchNumber nvarchar(2000) NULL,
+        TransactionName nvarchar(2000) NULL,
+        CommandLogicTreeNodeId nvarchar(2000) NULL,
+        AppCreatedById int NULL,
+        AppCreatedDate datetime NULL,
+        AppModifiedDate datetime NULL,
+        AppModifiedById int NULL,
+        AppCreatedByCompanyId int NULL
+    );
+END";
+            fixture.ExecuteNonQueryResult(sql, new List<DbParameter>());
+            lock (_workflowLogTablesReady)
+            {
+                _workflowLogTablesReady.Add(key);
             }
         }
 
@@ -6375,6 +6437,138 @@ namespace App.BL
             }
             return rows;
         }
+
+        /// <summary>Command log rows for one batch. Same table Start Run writes. Message is shortened for the screen and the agent.</summary>
+        public static List<WorkflowCommandLogRow> ListWorkflowCommandLogs(string batchNumber, int take)
+        {
+            take = take < 1 ? 1 : (take > 200 ? 200 : take);
+            if (string.IsNullOrWhiteSpace(batchNumber)) return new List<WorkflowCommandLogRow>();
+            foreach (var ch in batchNumber)
+            {
+                var ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+                if (!ok) throw new ArgumentException("batchNumber has unsupported characters.");
+            }
+
+            DatabaseFixture databaseFixtureInstance = GetAppLogTrackDbFixtureFromCache();
+            string queryToExecute = $@"SELECT TOP {take} [LogDate],[StatusCode],[Description],[CommandId],[Message]
+                  FROM [AppLogTrack]
+                  WHERE BatchNumber = '{batchNumber}'
+                  ORDER BY LogDate";
+            DataTable table = databaseFixtureInstance.RetriveDataTable(queryToExecute, new List<DbParameter>());
+            var rows = new List<WorkflowCommandLogRow>();
+            if (table == null) return rows;
+            foreach (DataRow row in table.Rows)
+            {
+                var message = row["Message"] == DBNull.Value ? null : Convert.ToString(row["Message"]);
+                if (message != null && message.Length > 500) message = message.Substring(0, 500);
+                rows.Add(new WorkflowCommandLogRow
+                {
+                    LogDate = row["LogDate"] == DBNull.Value ? null : Convert.ToString(row["LogDate"]),
+                    StatusCode = row["StatusCode"] == DBNull.Value ? null : Convert.ToString(row["StatusCode"]),
+                    Description = row["Description"] == DBNull.Value ? null : Convert.ToString(row["Description"]),
+                    CommandId = row["CommandId"] == DBNull.Value ? (int?)null : Convert.ToInt32(row["CommandId"]),
+                    Message = message
+                });
+            }
+            return rows;
+        }
+
+        /// <summary>Windows scheduled tasks whose command runs this Workflow. Reads the tasks this server created; does not create one.</summary>
+        public static OperationCallResult<List<WorkflowSchedulerTaskRow>> ListWorkflowSchedulerTasks(int workflowTransactionId)
+        {
+            var result = new OperationCallResult<List<WorkflowSchedulerTaskRow>>();
+            result.ValidationResult = new ValidationResult();
+            result.Object = new List<WorkflowSchedulerTaskRow>();
+            string output = "";
+            bool ok = ProcessHelper.ExecuteCommand("schtasks", "/query /fo CSV /v", ref output);
+            if (!ok)
+            {
+                result.ValidationResult.Items.Add(new ValidationItem(typeof(AppWinSchedulerTaskDto), "ListWorkflowSchedulerTasks", ValidationItemType.Error, string.IsNullOrWhiteSpace(output) ? "Could not query Windows scheduled tasks." : output));
+                return result;
+            }
+            var marker = "-workflow " + workflowTransactionId;
+            var lines = (output ?? "").Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            if (lines.Length == 0) return result;
+            var header = SplitCsv(lines[0]);
+            int nameIdx = IndexOfHeader(header, "TaskName");
+            int nextIdx = IndexOfHeader(header, "Next Run Time");
+            int statusIdx = IndexOfHeader(header, "Status");
+            int runIdx = IndexOfHeader(header, "Task To Run");
+            for (int i = 1; i < lines.Length; i++)
+            {
+                var cols = SplitCsv(lines[i]);
+                string run = Cell(cols, runIdx);
+                if (run.IndexOf(marker, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (workflowTransactionId > 0)
+                {
+                    var tail = run.Substring(run.IndexOf(marker, StringComparison.OrdinalIgnoreCase) + marker.Length);
+                    if (tail.Length > 0 && char.IsDigit(tail[0])) continue;
+                }
+                result.Object.Add(new WorkflowSchedulerTaskRow
+                {
+                    TaskName = Cell(cols, nameIdx),
+                    NextRunTime = Cell(cols, nextIdx),
+                    Status = Cell(cols, statusIdx),
+                    TaskToRun = run
+                });
+            }
+            return result;
+        }
+
+        private static int IndexOfHeader(List<string> header, string name)
+        {
+            for (int i = 0; i < header.Count; i++)
+                if (string.Equals(header[i], name, StringComparison.OrdinalIgnoreCase)) return i;
+            return -1;
+        }
+
+        private static string Cell(List<string> cols, int index)
+        {
+            if (index < 0 || index >= cols.Count) return "";
+            return cols[index] ?? "";
+        }
+
+        private static List<string> SplitCsv(string line)
+        {
+            var cells = new List<string>();
+            if (line == null) return cells;
+            var current = new System.Text.StringBuilder();
+            bool inQuotes = false;
+            for (int i = 0; i < line.Length; i++)
+            {
+                char ch = line[i];
+                if (ch == '"')
+                {
+                    if (inQuotes && i + 1 < line.Length && line[i + 1] == '"') { current.Append('"'); i++; }
+                    else inQuotes = !inQuotes;
+                }
+                else if (ch == ',' && !inQuotes)
+                {
+                    cells.Add(current.ToString());
+                    current.Clear();
+                }
+                else current.Append(ch);
+            }
+            cells.Add(current.ToString());
+            return cells;
+        }
+    }
+
+    public sealed class WorkflowSchedulerTaskRow
+    {
+        public string TaskName { get; set; }
+        public string NextRunTime { get; set; }
+        public string Status { get; set; }
+        public string TaskToRun { get; set; }
+    }
+
+    public sealed class WorkflowCommandLogRow
+    {
+        public string LogDate { get; set; }
+        public string StatusCode { get; set; }
+        public string Description { get; set; }
+        public int? CommandId { get; set; }
+        public string Message { get; set; }
     }
 
     public sealed class WorkflowBatchLogSummary

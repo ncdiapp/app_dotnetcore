@@ -167,12 +167,18 @@ const MasterDetailEditLayoutForm: React.FC<MasterDetailEditLayoutFormProps> = ({
 
   // Spec (Angular): conversation can dock Right or Bottom; default dock is Right when not set.
   const userContext = useSelector((s: RootState) => s.userSession?.userContext);
+  const transactionScopeEnum = useEnumValues('EmAppTransactionScopeUsage');
+  const isWorkflowRuntimeForm =
+    transactionDto?.BusinessScopeId != null &&
+    transactionScopeEnum?.WorkflowAutomation != null &&
+    Number(transactionDto.BusinessScopeId) === Number(transactionScopeEnum.WorkflowAutomation);
   const isConversationEnabled = Boolean(transactionDto?.IsNeedToSetComunication);
   const isAiEnabled = Boolean(transactionDto?.OtherOptions?.IsEnableTransactionAiAgent);
   const isDraftForm = Boolean(transactionDto?.IsDraft ?? transactionDto?.isDraft ?? controllerModel?.isDraft);
   const showConfigurator = isEnableConfigurationModeForUser(userContext)
     && isAdminUserFromContext(userContext)
-    && !isDraftForm;
+    && !isDraftForm
+    && !isWorkflowRuntimeForm;
   const isSidePanelEnabled = isConversationEnabled || isAiEnabled || showConfigurator;
   const aiDockPos: number | null =
     typeof transactionDto?.OtherOptions?.AiAgentDockPosition === 'number'

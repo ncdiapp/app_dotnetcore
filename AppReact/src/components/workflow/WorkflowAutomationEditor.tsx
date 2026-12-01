@@ -1210,33 +1210,24 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
   const handleResetDefaultUnit = useCallback(
     async (e?: React.MouseEvent) => {
       e?.stopPropagation();
-      if (!window.confirm('Confirm To Delete and Reset to Default Unit')) return;
-      const dsId = currentTransaction?.DataSourceFrom ?? defaultDataSourceId ?? '';
+      const tid = currentTransaction?.Id ?? workflowTransactionIdRef.current;
+      if (tid == null) {
+        showError('Save the Workflow before resetting parameters.');
+        return;
+      }
+      if (!window.confirm('Reset parameters to the default set? Temp and User Defined fields that no command uses will be removed. Built-in fields stay.')) return;
       dispatch(setIsBusy());
       try {
-        const transactionData = await appTransactionService.prepareNewWorkflowAutomation(String(dsId));
-        const defaultUnit = transactionData?.AppTransactionUnitList?.[0] ?? null;
-        if (!defaultUnit) return;
-        setCurrentTransaction((prev: any) => {
-          if (!prev) return prev;
-          const units = [...(prev.AppTransactionUnitList || [])];
-          if (units.length > 0) units[0] = defaultUnit;
-          else units.push(defaultUnit);
-          return { ...prev, AppTransactionUnitList: units, isModified: true };
-        });
-        const fieldList = defaultUnit.AppTransactionFieldList || [];
-        const cv = new CollectionView([...fieldList]);
-        cv.sortDescriptions.push(new SortDescription('SortOrder', true));
-        setTransactionFieldCV(cv);
-        setCurrentTransactionUnit(defaultUnit);
-        markChange();
+        const data = await appTransactionService.resetWorkflowParameterUnit(Number(tid));
+        if (data?.ValidationResult) showValidationMessages(data.ValidationResult);
+        await loadTransaction();
       } catch (err: any) {
         showError(err?.message || 'Failed to reset workflow parameters');
       } finally {
         dispatch(setIsNotBusy());
       }
     },
-    [currentTransaction?.DataSourceFrom, defaultDataSourceId, dispatch, markChange, showError],
+    [currentTransaction?.Id, dispatch, loadTransaction, showError, showValidationMessages],
   );
 
   const handleWorkflowTableColumnsSelected = useCallback(
@@ -1895,7 +1886,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
           const lastItem = data.ValidationResult.Items[data.ValidationResult.Items.length - 1];
           showValidationMessages({ Items: [lastItem] }, true);
         } else if (data?.IsSuccessful) {
-          showInfo('Transaction added to app menu successfully');
+          showInfo('Published to the application menu. Open that menu item, create a record, Save, then Start Run. One record runs once. Cancel is on the run form after it has started.');
         }
         if (data?.IsSuccessful) {
           refresh();
@@ -2490,6 +2481,30 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     }
   }, [schedulerTaskDto, dispatch, showError, showValidationMessages]);
 
+  const listWindowsSchedulerTasks = useCallback(async () => {
+    setWindowsSchedulerMenuOpen(false);
+    const tid = currentTransaction?.Id ?? workflowTransactionIdRef.current;
+    if (tid == null) {
+      showError('Save the Workflow before listing scheduled tasks.');
+      return;
+    }
+    dispatch(setIsBusy());
+    try {
+      const data = await appTransactionService.listWorkflowSchedulerTasks(Number(tid));
+      if (data?.ValidationResult?.Items?.length) showValidationMessages(data.ValidationResult, true);
+      const rows = Array.isArray(data?.Object) ? data.Object : [];
+      if (rows.length === 0) {
+        showInfo('No Windows scheduled task runs this Workflow.');
+        return;
+      }
+      showInfo(rows.map((row: any) => `${row.TaskName || ''}  ${row.Status || ''}  next ${row.NextRunTime || ''}`).join('\n'));
+    } catch (e: any) {
+      showError(e?.message || 'Failed to list scheduled tasks');
+    } finally {
+      dispatch(setIsNotBusy());
+    }
+  }, [currentTransaction?.Id, dispatch, showError, showInfo, showValidationMessages]);
+
   /** One app: add immediately. Multiple: small popup — click application row to add (no extra Add step). */
   const handleAddToAppMenuClick = useCallback(() => {
     if (applicationList.length === 0) {
@@ -2636,6 +2651,16 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                         onClick={openWindowsSchedulerTaskCreatorPopup}
                       >
                         Create Task
+                      </button>
+                    </li>
+                    <li role="none">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={`w-full min-w-0 px-3 py-2 text-left text-sm ${theme.contextMenu}`}
+                        onClick={listWindowsSchedulerTasks}
+                      >
+                        Scheduled Tasks
                       </button>
                     </li>
                   </ul>,

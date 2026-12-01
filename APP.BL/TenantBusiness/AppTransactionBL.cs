@@ -2828,6 +2828,29 @@ namespace App.BL
 
 
 
+        /// <summary>
+        /// Deletes the Workflow configuration. Run rows in AppWorkflowAutomation stay.
+        /// Refused while another Workflow runs a command of this one.
+        /// </summary>
+        public static OperationCallResult<object> DeleteWorkflowKeepingRunRecords(int transactionId)
+        {
+            var result = new OperationCallResult<object>();
+            result.ValidationResult = new ValidationResult();
+            var refs = App.BL.AIAgent.GenericAgent.WorkflowConfig.WorkflowUsageFinder.Find(0, transactionId, null, out var error);
+            if (refs == null)
+            {
+                result.ValidationResult.Items.Add(new ValidationItem(typeof(AppTransactionExDto), "DeleteWorkflow", ValidationItemType.Error, error ?? "Could not check where this Workflow is used."));
+                return result;
+            }
+            if (refs.Count > 0)
+            {
+                var names = string.Join(", ", refs.Select(r => string.IsNullOrWhiteSpace(r.OwnerName) ? ("Workflow " + r.OwnerTransactionId) : r.OwnerName).Distinct().Take(8));
+                result.ValidationResult.Items.Add(new ValidationItem(typeof(AppTransactionExDto), "DeleteWorkflow", ValidationItemType.Error, "Other Workflows still run a command of this one: " + names + ". Remove those links first."));
+                return result;
+            }
+            return DeleteOneAppTransaction(transactionId);
+        }
+
         public static OperationCallResult<object> DeleteOneAppTransaction(object transcactionId, bool isDeleteForm = true, bool isDeleteImportSetting = true)
         {
             OperationCallResult<object> aOperationCallResult = new OperationCallResult<object>();

@@ -117,7 +117,7 @@ const WorkflowAutomationManagement: React.FC = () => {
     if (!confirmed) return;
     try {
       dispatch(setIsBusy());
-      const result = await appTransactionService.deleteOneAppTransaction(String(item.Id));
+      const result = await appTransactionService.deleteWorkflowAutomation(Number(item.Id));
       if (result?.ValidationResult && !result.ValidationResult.IsValid) {
         showValidationMessages(result.ValidationResult, true);
       } else {
