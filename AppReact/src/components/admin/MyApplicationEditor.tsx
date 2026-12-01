@@ -18,6 +18,7 @@ import SearchManagement from './MyApplicationEditor/SearchManagement';
 import ImportAppConfig from './MyApplicationEditor/ImportAppConfig';
 import DatabaseDesignManagement from '../dbmgt/DatabaseDesignManagement';
 import WorkflowAutomation from './MyApplicationEditor/WorkflowAutomation';
+import AppBuilderTutorPanel from '../aiskill/AppBuilderTutorPanel';
 import MyApplicationEditorAgentDock, {
   EditorAgentFocus,
 } from './MyApplicationEditor/MyApplicationEditorAgentDock';
@@ -116,6 +117,7 @@ const MyApplicationEditor: React.FC = () => {
   });
   const [applicationData, setApplicationData] = useState<any>(null);
   const [currentSection, setCurrentSection] = useState<number>(() => getInitialCurrentSection(param));
+  const [tutorOpen, setTutorOpen] = useState(false);
   const [agentFocus, setAgentFocus] = useState<EditorAgentFocus | null>(null);
   const [showAgentDock, setShowAgentDock] = useState(true);
   /** Agent Chat dock width (px); drag divider between main area and dock. */
@@ -309,9 +311,29 @@ const MyApplicationEditor: React.FC = () => {
           ref={contentDockSplitRef}
           className={`w-1 flex-auto h-full overflow-hidden rounded-r-md flex gap-1`}
         >
-          <div className="w-1 flex-auto h-full min-w-0 overflow-hidden">
+          <div className={`relative w-1 flex-auto h-full min-w-0 overflow-hidden ${tutorOpen ? 'pr-[min(460px,calc(100%-100px))]' : ''}`}>
             {renderSectionContent()}
           </div>
+          {!tutorOpen && (
+            <button
+              type="button"
+              className={`absolute right-3 top-3 z-20 rounded-full px-3 py-2 text-xs shadow-md ${theme.button_default}`}
+              onClick={() => setTutorOpen(true)}
+              title="Open App Builder Tutor"
+            >
+              <i className="fa-solid fa-graduation-cap mr-1" aria-hidden />
+              Tutor
+            </button>
+          )}
+          {tutorOpen && (
+            <AppBuilderTutorPanel
+              applicationId={menuId}
+              applicationName={applicationData?.Name}
+              section={getSectionName(currentSection)}
+              sectionId={currentSection}
+              onClose={() => setTutorOpen(false)}
+            />
+          )}
           {showAgentDock && menuId && (
             <>
               <div
