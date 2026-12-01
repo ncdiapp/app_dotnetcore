@@ -52,6 +52,8 @@ export type ConfiguratorAgentDockProps =
       scope: string;
       onReload?: () => void | Promise<void>;
       onHidePanel?: () => void;
+      /** Open the execution monitor (view monitor or logs). The editor stays open in its own tab. */
+      onOpenView?: (view: 'monitor' | 'logs', args: { workflowTransactionId?: number; recordId?: string }) => void;
     } & DirtyGateProps);
 
 const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
@@ -63,6 +65,8 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
   const pendingReloadRef = useRef(false);
   const onReloadRef = useRef(props.onReload);
   onReloadRef.current = props.onReload;
+  const onOpenViewRef = useRef(props.kind === 'workflow' ? props.onOpenView : undefined);
+  onOpenViewRef.current = props.kind === 'workflow' ? props.onOpenView : undefined;
   const isDirty = !!props.isDirty;
   const onSaveDirtyRef = useRef(props.onSaveDirty);
   onSaveDirtyRef.current = props.onSaveDirty;
@@ -158,6 +162,21 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
       }
       pendingReloadRef.current = true;
       return { ok: true, deferredPrompt: true };
+    }
+    if (props.kind === 'workflow' && toolName === 'workflow_open') {
+      const view = String(_args?.view || 'editor').toLowerCase();
+      if (view === 'editor') return { ok: true, view: 'editor', alreadyOpen: true };
+      if (view === 'monitor' || view === 'logs') {
+        if (!onOpenViewRef.current) {
+          return { ok: false, error: 'Opening the execution monitor is not wired on this host.' };
+        }
+        onOpenViewRef.current(view, {
+          workflowTransactionId: _args?.workflowTransactionId != null ? Number(_args.workflowTransactionId) : undefined,
+          recordId: _args?.recordId != null ? String(_args.recordId) : undefined,
+        });
+        return { ok: true, view, opened: 'workflow-execution-monitor' };
+      }
+      return { ok: false, error: 'view must be editor, monitor, or logs. A separate run form is not available.' };
     }
     return { ok: false, error: `${toolName} is not a configurator host tool.` };
   }, [props.kind]);

@@ -6335,6 +6335,56 @@ namespace App.BL
 
 
         }
+
+        /// <summary>
+        /// Recent batch logs for one Workflow. Status and times only: form data and the node tree are not loaded.
+        /// </summary>
+        public static List<WorkflowBatchLogSummary> ListWorkflowBatchLogSummaries(int transactionId, int take, string batchNumber)
+        {
+            take = take < 1 ? 1 : (take > 50 ? 50 : take);
+            var batchFilter = "";
+            if (!string.IsNullOrWhiteSpace(batchNumber))
+            {
+                foreach (var ch in batchNumber)
+                {
+                    var ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+                    if (!ok) throw new ArgumentException("batchNumber has unsupported characters.");
+                }
+                batchFilter = " AND BatchNumber = '" + batchNumber + "'";
+            }
+
+            DatabaseFixture databaseFixtureInstance = GetAppLogTrackDbFixtureFromCache();
+            string queryToExecute = $@"SELECT TOP {take} [BatchNumber],[Description],[TransactionRId],[StartTime],[EndTime],[WorkflowProgressStatus]
+                  FROM [AppBatchLog]
+                  WHERE TransactionId = {transactionId}{batchFilter}
+                  ORDER BY StartTime DESC";
+            DataTable table = databaseFixtureInstance.RetriveDataTable(queryToExecute, new List<DbParameter>());
+            var rows = new List<WorkflowBatchLogSummary>();
+            if (table == null) return rows;
+            foreach (DataRow row in table.Rows)
+            {
+                rows.Add(new WorkflowBatchLogSummary
+                {
+                    BatchNumber = row["BatchNumber"] == DBNull.Value ? null : Convert.ToString(row["BatchNumber"]),
+                    Description = row["Description"] == DBNull.Value ? null : Convert.ToString(row["Description"]),
+                    TransactionRId = row["TransactionRId"] == DBNull.Value ? null : Convert.ToString(row["TransactionRId"]),
+                    StartTime = row["StartTime"] == DBNull.Value ? null : Convert.ToString(row["StartTime"]),
+                    EndTime = row["EndTime"] == DBNull.Value ? null : Convert.ToString(row["EndTime"]),
+                    WorkflowProgressStatus = row["WorkflowProgressStatus"] == DBNull.Value ? null : Convert.ToString(row["WorkflowProgressStatus"])
+                });
+            }
+            return rows;
+        }
+    }
+
+    public sealed class WorkflowBatchLogSummary
+    {
+        public string BatchNumber { get; set; }
+        public string Description { get; set; }
+        public string TransactionRId { get; set; }
+        public string StartTime { get; set; }
+        public string EndTime { get; set; }
+        public string WorkflowProgressStatus { get; set; }
     }
 
 

@@ -39,7 +39,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "attach_task {task,parent?,position?,skip?,continueOnError?,predictValue?} (re-attach an existing/orphan command) | " +
             "detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | " +
             "set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name} | " +
-            "remove_param {param} (deletes a temp parameter; refused while this Workflow's commands still use it) | set_binding {task,dataTransferSettingId} (bind an existing Execute Data Transfer 43 / Call API Operation 59 command to an existing Data Transfer setting) | add_param {key,name,defaultValue?,batchLogDescription?} (new temp parameter: text, no database column) | set_param {param,name?,defaultValue?,batchLogDescription?} (param = field id from workflow_get_tasks_hierarchy includeParameters=true, an add_param key, or the exact name; the formula token never changes; not available in a plan that creates the Workflow). " +
+            "remove_param {param} (deletes a temp parameter; refused while this Workflow's commands still use it) | set_binding {task,dataTransferSettingId} (bind an existing Execute Data Transfer 43 / Call API Operation 59 command to an existing Data Transfer setting) | add_param {key,name,defaultValue?,batchLogDescription?} (new temp parameter: text, no database column) | set_param {param,name?,defaultValue?,batchLogDescription?} (param = field id from workflow_get_tasks_hierarchy includeParameters=true, an add_param key, or the exact name; the formula token never changes; not available in a plan that creates the Workflow) | " +
+            "publish_to_menu {applicationId} (after confirmation, add this Workflow to the menu of the Application it already belongs to; it cannot move the Workflow) | upsert_start_trigger {name,scheduleType,startTime,repeatEvery?} (after confirmation, create a Windows scheduled task that starts THIS Workflow later; it does not start a run now; name is letters, digits, spaces, hyphens, underscores; scheduleType is MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY or ONCE; startTime is HH:mm). " +
             "parent omitted = root. Returns planRef, planHash, base revision, per-step preview and the validation result AFTER the change. " +
             "Plans that would introduce validation errors are rejected. Show the preview to the user, then call workflow_apply_configuration_plan.")]
         public string PlanConfiguration(
@@ -60,6 +61,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 string baseRevision;
                 List<WorkflowParam> baseParams = null; // null = parameter ops not available (plan creates the Workflow)
                 var creating = IsCreating(ops);
+                int? currentApplicationId = null;
                 if (creating)
                 {
                     if (workflowTransactionId.HasValue && workflowTransactionId.Value > 0)
@@ -68,6 +70,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     if (createErr != null) return ApiIntegrationConfigBL.Fail(createErr);
                     tid = 0;
                     workflowName = ops[0].Name.Trim();
+                    currentApplicationId = ops[0].ApplicationId;
                     commands = new List<AppProjectWorkFlowActionExDto> { SyntheticRoot(workflowName) };
                     baseRevision = NewWorkflowRevision;
                 }
@@ -76,6 +79,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     if (!WorkflowConfigPlugin.TryResolveWorkflow(context, workflowTransactionId, out tid, out var dto, out var err))
                         return ApiIntegrationConfigBL.Fail(err);
                     workflowName = dto.TransactionName;
+                    currentApplicationId = dto.SaasApplicationId;
                     commands = (dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
                     baseParams = WorkflowParameterModel.From(dto);
                     baseRevision = WorkflowRevision.Compute(commands);
@@ -84,7 +88,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
 
                 var simulated = WorkflowChangeApplier.Clone(commands);
-                var change = WorkflowChangeApplier.Apply(simulated, ops, new WorkflowChangeOptions { ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
+                var change = WorkflowChangeApplier.Apply(simulated, ops, new WorkflowChangeOptions { ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
                 if (!change.Ok) return ApiIntegrationConfigBL.Fail(change.Error);
 
                 var removalErr = CheckRemovalReferences(context, tid, change.RemovedCommandIds);
@@ -180,6 +184,36 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
+
+        [AgentTool("workflow_open",
+            "Open a Workflow window in the editor host. view: editor (the chat is already beside it) | monitor | logs (both open the execution monitor, the existing run screen). " +
+            "A separate run form is not available. This only opens a window; it does not start or change a run. Outside the Workflow editor it returns an error you can ignore.")]
+        public async Task<string> OpenWorkflowView(
+            AgentToolContext context = null,
+            [AgentParam("editor | monitor | logs.")] string view = null,
+            [AgentParam("Workflow TransactionId; omitted = the Workflow open in the editor.")] int? workflowTransactionId = null,
+            [AgentParam("Optional record id for the execution monitor.")] string recordId = null)
+        {
+            var v = (view ?? "editor").Trim().ToLowerInvariant();
+            if (v != "editor" && v != "monitor" && v != "logs")
+                return ApiIntegrationConfigBL.Fail("view must be editor, monitor, or logs. A separate run form is not available.");
+            var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
+            if (callbacks?.OnHostTool == null)
+                return ApiIntegrationConfigBL.Fail("This tool only runs inside an open Workflow editor.");
+            var evt = new FormHostToolEvent
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                ToolName = "workflow_open",
+                ArgsJson = JsonConvert.SerializeObject(new { view = v, workflowTransactionId, recordId })
+            };
+            try
+            {
+                var result = await callbacks.OnHostTool(evt).ConfigureAwait(false);
+                return string.IsNullOrWhiteSpace(result) ? ApiIntegrationConfigBL.Fail("Empty host result.") : result;
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
         /// <summary>Option keys workflow_config_one_task refuses: structure (type, order, children, rename) belongs to workflow_plan_configuration.</summary>
         private static readonly string[] StructuralOptionKeys =
             { "name", "actiontype", "actionflowoforder", "flowoforder", "childactionlist", "commandtransactionid", "id", "commandid" };
@@ -452,12 +486,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 string workflowName;
                 List<AppProjectWorkFlowActionExDto> commands;
                 List<WorkflowParam> baseParams = null; // null = parameter ops not available (the plan creates the Workflow)
+                int? currentApplicationId = null;
                 if (needCreateWorkflow)
                 {
                     var createErr = CheckCanCreate(context, ops[0]);
                     if (createErr != null) return ApiIntegrationConfigBL.Fail(createErr);
                     tid = 0;
                     workflowName = ops[0].Name.Trim();
+                    currentApplicationId = ops[0].ApplicationId;
                     commands = new List<AppProjectWorkFlowActionExDto> { SyntheticRoot(workflowName) };
                 }
                 else
@@ -466,6 +502,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     if (!WorkflowConfigPlugin.TryResolveWorkflow(context, objectId, out tid, out var dto, out var wfErr))
                         return ApiIntegrationConfigBL.Fail(wfErr);
                     workflowName = dto.TransactionName;
+                    currentApplicationId = dto.SaasApplicationId;
                     commands = (dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
                     baseParams = WorkflowParameterModel.From(dto);
                     if (!creating)
@@ -482,7 +519,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 // Dry run on a clone: the real application below runs the identical code.
                 var sim = WorkflowChangeApplier.Clone(commands);
-                var simResult = WorkflowChangeApplier.Apply(sim, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
+                var simResult = WorkflowChangeApplier.Apply(sim, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
                 if (!simResult.Ok) return ApiIntegrationConfigBL.Fail("The plan no longer applies cleanly: " + simResult.Error);
 
                 // Callers in other Workflows may have been added since the plan was built: check again before anything is written.
@@ -573,7 +610,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (fresh == null) return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial, "Could not reload the Workflow.");
                 var freshCommands = fresh.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>();
                 var freshParams = creating && needCreateWorkflow ? null : WorkflowParameterModel.From(fresh);
-                var real = WorkflowChangeApplier.Apply(freshCommands, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), Parameters = freshParams });
+                if (fresh.SaasApplicationId.HasValue) currentApplicationId = fresh.SaasApplicationId;
+                var publishOp = ops.FirstOrDefault(o => string.Equals(o.Op, "publish_to_menu", StringComparison.OrdinalIgnoreCase));
+                if (publishOp?.ApplicationId != null && fresh.SaasApplicationId == null)
+                    fresh.SaasApplicationId = publishOp.ApplicationId;
+                var real = WorkflowChangeApplier.Apply(freshCommands, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), Parameters = freshParams });
                 if (!real.Ok) return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial, "Applying the operations failed: " + real.Error);
                 var paramsWritten = freshParams == null ? 0 : WorkflowParameterModel.WriteBack(fresh, freshParams);
 
@@ -598,6 +639,38 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Applying, JsonConvert.SerializeObject(created), null);
                 }
                 if (real.RemovedParamIds.Count > 0) AppCacheManagerBL.RefreshOneHierarchyTransaction(tid);
+
+                // Phase 2c: menu and Windows Scheduler. Preview only described them; they run after the user confirmed and the Workflow is saved.
+                AppCacheManagerBL.RefreshOneHierarchyTransaction(tid);
+                foreach (var op in ops.Where(o => string.Equals(o.Op, "publish_to_menu", StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (created.ContainsKey("__menu")) continue;
+                    var menu = AppDatabaseViewBL.QuickGenerateTransactionDefaultSeachNavigation(tid);
+                    if (menu == null || menu.ValidationResult.HasErrors)
+                        return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial, "Adding the Workflow to the menu failed: " + FirstErrors(menu?.ValidationResult));
+                    wrote = true;
+                    created["__menu"] = op.ApplicationId ?? 0;
+                    AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Applying, JsonConvert.SerializeObject(created), null);
+                }
+                foreach (var op in ops.Where(o => string.Equals(o.Op, "upsert_start_trigger", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var skey = "__sched:" + (op.Name ?? "").Trim();
+                    if (created.ContainsKey(skey)) continue;
+                    var task = new AppWinSchedulerTaskDto
+                    {
+                        TransactionId = tid,
+                        TaskName = (op.Name ?? "").Trim(),
+                        ScheduleType = (op.ScheduleType ?? "").Trim(),
+                        StartTime = (op.StartTime ?? "").Trim(),
+                        RepeatEvery = string.IsNullOrWhiteSpace(op.RepeatEvery) ? null : op.RepeatEvery.Trim()
+                    };
+                    var sch = AppTransactionCommandBL.CreateWorkflowWindowsSchedulerTask(task);
+                    if (sch == null || sch.ValidationResult.HasErrors)
+                        return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial, "Creating the scheduled task failed: " + FirstErrors(sch?.ValidationResult));
+                    wrote = true;
+                    created[skey] = tid;
+                    AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Applying, JsonConvert.SerializeObject(created), null);
+                }
 
                 // Phase 3: read back and validate.
                 var back = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
@@ -855,7 +928,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         /// <summary>Progress keys that do not hold a command id: created parameters and deleted parameters.</summary>
         private static bool IsProgressAuxKey(string key) =>
             key.StartsWith(WorkflowChangeApplier.ParamKeyPrefix, StringComparison.OrdinalIgnoreCase)
-            || key.StartsWith(WorkflowChangeApplier.RemovedParamKeyPrefix, StringComparison.OrdinalIgnoreCase);
+            || key.StartsWith(WorkflowChangeApplier.RemovedParamKeyPrefix, StringComparison.OrdinalIgnoreCase)
+            || key.StartsWith("__menu", StringComparison.OrdinalIgnoreCase)
+            || key.StartsWith("__sched:", StringComparison.OrdinalIgnoreCase);
 
         private static Dictionary<string, int> ParseCreated(string json)
         {

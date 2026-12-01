@@ -46,7 +46,14 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         /// <summary>add_task (types 43 / 59) and set_binding: the Data Transfer setting the command executes.</summary>
         [JsonProperty("dataTransferSettingId", NullValueHandling = NullValueHandling.Ignore)] public int? DataTransferSettingId { get; set; }
         /// <summary>add_param / set_param: "Mapping To Batch Log Description" (the value is part of the batch description).</summary>
-        [JsonProperty("batchLogDescription", NullValueHandling = NullValueHandling.Ignore)] public bool? BatchLogDescription { get; set; }    }
+        [JsonProperty("batchLogDescription", NullValueHandling = NullValueHandling.Ignore)] public bool? BatchLogDescription { get; set; }
+        /// <summary>upsert_start_trigger: HH:mm. The platform creates a Windows scheduled task; it does not accept an arbitrary command.</summary>
+        [JsonProperty("startTime", NullValueHandling = NullValueHandling.Ignore)] public string StartTime { get; set; }
+        /// <summary>upsert_start_trigger: MINUTE | HOURLY | DAILY | WEEKLY | MONTHLY | ONCE.</summary>
+        [JsonProperty("scheduleType", NullValueHandling = NullValueHandling.Ignore)] public string ScheduleType { get; set; }
+        /// <summary>upsert_start_trigger: repeat interval for the schedule type (digits only).</summary>
+        [JsonProperty("repeatEvery", NullValueHandling = NullValueHandling.Ignore)] public string RepeatEvery { get; set; }
+    }
 
     public sealed class WorkflowChangeStep    {
         public int Index { get; set; }
@@ -72,6 +79,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public List<WorkflowParam> Parameters { get; set; }
         /// <summary>True when a Data Transfer setting with that id exists (required for add_task 43 / 59 and set_binding; preview and apply use the same resolver).</summary>
         public Func<int, bool> DataTransferSettingExists { get; set; }
+        /// <summary>Application the Workflow already belongs to. publish_to_menu cannot move it to a different one.</summary>
+        public int? CurrentApplicationId { get; set; }
     }
     public sealed class WorkflowChangeResult
     {
@@ -140,7 +149,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
         private static readonly Regex KeyRegex = new(@"^[a-z][a-z0-9_]{0,39}$", RegexOptions.Compiled);
         private static readonly string[] KnownOps =
-            { CreateWorkflowOp, "add_task", "attach_task", "attach_external", "detach", "detach_external", "remove_task", "reorder", "set_edge", "set_sql", "rename_task", "add_param", "set_param", "remove_param", "set_binding" };
+            { CreateWorkflowOp, "add_task", "attach_task", "attach_external", "detach", "detach_external", "remove_task", "reorder", "set_edge", "set_sql", "rename_task", "add_param", "set_param", "remove_param", "set_binding", "publish_to_menu", "upsert_start_trigger" };
 
         public static List<WorkflowChangeOp> ParseOps(string changesJson, out string error)
         {
@@ -227,8 +236,44 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 case "set_param": return SetParam(op, res, options, out summary);
                 case "remove_param": return RemoveParam(cmds, op, res, options, out summary);
                 case "set_binding": return SetBinding(cmds, op, res, options, out summary);
+                case "publish_to_menu": return PublishToMenu(op, options, out summary);
+                case "upsert_start_trigger": return UpsertStartTrigger(op, out summary);
             }
             return "unsupported operation";
+        }
+
+        private static readonly string[] ScheduleTypes = { "MINUTE", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "ONCE" };
+        private static readonly Regex TaskNameRegex = new Regex("^[A-Za-z0-9][A-Za-z0-9 _\\-]{0,79}$", RegexOptions.Compiled);
+        private static readonly Regex TimeRegex = new Regex("^([01][0-9]|2[0-3]):[0-5][0-9]$", RegexOptions.Compiled);
+
+        private static string PublishToMenu(WorkflowChangeOp op, WorkflowChangeOptions options, out string summary)
+        {
+            summary = null;
+            if (!op.ApplicationId.HasValue || op.ApplicationId.Value <= 0)
+                return "applicationId is required: the Application whose menu receives this Workflow.";
+            if (options?.CurrentApplicationId.HasValue == true && options.CurrentApplicationId.Value != op.ApplicationId.Value)
+                return $"this Workflow belongs to Application {options.CurrentApplicationId.Value}. publish_to_menu cannot move it to Application {op.ApplicationId.Value}.";
+            summary = $"Add this Workflow to Application {op.ApplicationId.Value}'s navigation menu (after the plan is confirmed).";
+            return null;
+        }
+
+        private static string UpsertStartTrigger(WorkflowChangeOp op, out string summary)
+        {
+            summary = null;
+            var name = (op.Name ?? "").Trim();
+            if (!TaskNameRegex.IsMatch(name))
+                return "name is required and may contain only letters, digits, spaces, hyphens and underscores (max 80).";
+            var schedule = (op.ScheduleType ?? "").Trim().ToUpperInvariant();
+            if (!ScheduleTypes.Contains(schedule))
+                return "scheduleType must be MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY or ONCE.";
+            if (string.IsNullOrWhiteSpace(op.StartTime) || !TimeRegex.IsMatch(op.StartTime.Trim()))
+                return "startTime is required as HH:mm (24-hour).";
+            if (!string.IsNullOrWhiteSpace(op.RepeatEvery) && !Regex.IsMatch(op.RepeatEvery.Trim(), "^[1-9][0-9]{0,3}$"))
+                return "repeatEvery must be a positive integer up to 9999, or omitted.";
+            summary = $"Create a Windows scheduled task '{name}' ({schedule} at {op.StartTime.Trim()}" +
+                      (string.IsNullOrWhiteSpace(op.RepeatEvery) ? "" : $", every {op.RepeatEvery.Trim()}") +
+                      "). It runs this Workflow; it does not start a run now.";
+            return null;
         }
 
         private static string CreateWorkflow(WorkflowChangeOp op, out string summary)

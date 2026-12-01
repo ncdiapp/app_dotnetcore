@@ -3020,6 +3020,20 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                 onReload={async () => {
                   await refresh();
                 }}
+                onOpenView={(view, args) => {
+                  const id = args?.workflowTransactionId && args.workflowTransactionId > 0
+                    ? args.workflowTransactionId
+                    : Number(currentTransaction.Id);
+                  addTabAndNavigate(
+                    'workflow-execution-monitor',
+                    view === 'logs' ? 'Workflow Logs' : 'Workflow Monitor',
+                    {
+                      id,
+                      ...(args?.recordId ? { param1: args.recordId } : {}),
+                    },
+                    true,
+                  );
+                }}
               />
             ) : (
               <div className={`h-full p-3 text-xs ${theme.mainContentSection} ${theme.label}`}>

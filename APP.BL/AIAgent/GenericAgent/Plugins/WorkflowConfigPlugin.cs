@@ -249,6 +249,48 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
+        [AgentTool("workflow_list_runs",
+            "List recent batch logs of ONE saved Workflow (batch number, status, start, end, record id). " +
+            "Does not return form data, work items, or incremental checkpoints. Read-only. This is history that already exists; it does not start a run.")]
+        public string ListRuns(
+            AgentToolContext context = null,
+            [AgentParam("Workflow TransactionId; omitted = the Workflow open in the editor.")] int? workflowTransactionId = null,
+            [AgentParam("Max rows (default 20, max 50).")] int take = 20)
+        {
+            try
+            {
+                if (!TryResolveWorkflow(context, workflowTransactionId, out var tid, out _, out var err))
+                    return ApiIntegrationConfigBL.Fail(err);
+                take = Math.Clamp(take <= 0 ? 20 : take, 1, 50);
+                var rows = App.BL.AppTransactionCommandBL.ListWorkflowBatchLogSummaries(tid, take, null);
+                return ApiIntegrationConfigBL.Ok(new { workflowTransactionId = tid, count = rows.Count, take, runs = rows });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("workflow_get_run",
+            "Read ONE batch log of a saved Workflow: batch number, status, start, end, record id. " +
+            "Omit batchNumber for the latest log. Does not return form data, work items, or incremental checkpoints. Read-only.")]
+        public string GetRun(
+            AgentToolContext context = null,
+            [AgentParam("Workflow TransactionId; omitted = the Workflow open in the editor.")] int? workflowTransactionId = null,
+            [AgentParam("Batch number. Omit for the latest log.")] string batchNumber = null)
+        {
+            try
+            {
+                if (!TryResolveWorkflow(context, workflowTransactionId, out var tid, out _, out var err))
+                    return ApiIntegrationConfigBL.Fail(err);
+                var batch = (batchNumber ?? "").Trim();
+                if (batch.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(batch, "^[A-Za-z0-9_\\-]{1,80}$"))
+                    return ApiIntegrationConfigBL.Fail("batchNumber may contain only letters, digits, underscores and hyphens.");
+                var rows = App.BL.AppTransactionCommandBL.ListWorkflowBatchLogSummaries(tid, 1, batch.Length == 0 ? null : batch);
+                if (rows.Count == 0)
+                    return ApiIntegrationConfigBL.Ok(new { workflowTransactionId = tid, found = false, batchNumber = batch.Length == 0 ? null : batch });
+                return ApiIntegrationConfigBL.Ok(new { workflowTransactionId = tid, found = true, run = rows[0] });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
         // ── helpers ────────────────────────────────────────────────────────────
 
         internal static IReadOnlyList<AppProjectWorkFlowActionExDto> ResolveExternalCommands(int transactionId)

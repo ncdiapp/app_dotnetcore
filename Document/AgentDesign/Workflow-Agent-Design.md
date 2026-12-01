@@ -484,7 +484,7 @@ App Workflow Agent 是本需求的统一配置入口，直接调用共享工具 
 
 已有计划操作：`create_workflow`、`add_task`、`rename_task`、`remove_task`、`reorder`、`attach_task`、`detach`、`attach_external`、`detach_external`、`set_edge`、`set_sql`、`set_binding`、`add_param`、`set_param`、`remove_param`。
 
-以后才加进同一计划、这次不写程序的操作：`bind_task_inputs_outputs`、`set_task_record_context`、`upsert_pipeline_routes`、`set_full_or_incremental_mode`、`upsert_start_trigger`、`reset_parameter_unit`、`publish_to_menu`、`delete_workflow`。`delete_workflow` 在计划里只生成删除提议，apply 之后才删除这份 Workflow 配置；运行记录和别人拥有的任务定义不删。
+已经写进 `workflow_plan_configuration`、确认后才执行的操作：`publish_to_menu`（把这份 Workflow 加到它已经所属的 Application 菜单；不能把它改挂到另一个 Application）、`upsert_start_trigger`（创建 Windows 计划任务，以后启动这份 Workflow；不会立刻开跑；任务名只允许字母、数字、空格、连字符、下划线）。以后才加进同一计划、这次不写程序的操作：`bind_task_inputs_outputs`、`set_task_record_context`、`upsert_pipeline_routes`、`set_full_or_incremental_mode`、`reset_parameter_unit`、`delete_workflow`。`delete_workflow` 在计划里只生成删除提议，apply 之后才删除这份 Workflow 配置；运行记录和别人拥有的任务定义不删。
 
 父子关系和整包修改放在同一次 `changesJson` 里，不拆成几十次独立调用。
 
@@ -511,19 +511,19 @@ App Workflow Agent 是本需求的统一配置入口，直接调用共享工具 
 
 模型创建须验证用户提供 Schema / 多个样本 / 元数据的一致性，允许覆盖长度、精度、nullable、主键和关联。已有目标表时返回复用 / 修改 / 新建计划，不得默认 drop/recreate。建模是配置期操作，不是每个产品执行时反复建表。
 
-### 8.4 运行、调度和窗口工具（以后才做）
+### 8.4 运行、调度和窗口工具
 
-这些工具现在没有程序。运行中的停止、继续、重试失败工作项、认定未知远端写入，都放进 `workflow_change_run` 的 `action`，不各做一个工具。
+`workflow_list_runs`、`workflow_get_run`、`workflow_open` 已有程序，范围写在表里。其余还没有程序。运行中的停止、继续、重试失败工作项、认定未知远端写入，都放进 `workflow_change_run` 的 `action`，不各做一个工具。
 
 | Tool | 关键契约 |
 |---|---|
 | `workflow_get_scheduler` | `section=capabilities` / `status` / `triggers` / `trigger_matches`。能力、健康、启动触发器、某次触发会命中什么。不返回认证密钥，不创建 Run |
 | `workflow_preview_run` | 用样本演练一次运行，展示步骤、SQL / Payload 和预期写入。不创建 Run |
 | `workflow_start_run` | 先给出这一次的配置版本、参数、全量或增量、范围和影响。用户确认后才启动，返回 RunId。不另做运行计划工具 |
-| `workflow_list_runs` | 列出历史运行 |
-| `workflow_get_run` | `section=status` / `record` / `logs` / `checkpoints`。一次运行的状态、保存的参数记录、日志、增量已提交边界 |
+| `workflow_list_runs` | 已实现：列出已有批次日志（批号、状态、起止时间）。不含表单数据、工作项、检查点 |
+| `workflow_get_run` | 已实现：按批号或最新一条读取批次日志的状态和时间。没有 record / logs / checkpoints 分段，也不返回表单数据 |
 | `workflow_list_run_work_items` | 一次运行里的工作项（例如一个产品的一个 Tab），不是 Task |
-| `workflow_open` | `view=editor` / `run_form` / `monitor` / `logs`。只打开窗口，不执行 |
+| `workflow_open` | 已实现：`view=editor` / `monitor` / `logs`（monitor 和 logs 都打开执行监视器）。没有单独的 run form。只打开窗口，不执行 |
 | `workflow_change_run` | `action=cancel` / `resume` / `retry_failed_items` / `resolve_unknown`。cancel 只请求停止，不撤销已完成的写入。`retry_failed_items` 只重试已失败的工作项。`resolve_unknown` 凭证据认定某次远端写入是成功、未执行，或仍未知 |
 | `integration_reconcile` | 数量、关键字段、悬空引用、缺失映射、文件完整性检查；输出持久化报告引用 |
 
@@ -1535,7 +1535,7 @@ D07～D11 是可配置的初始行为，不是 PLM 能力或容量保证。新�
 6. **与恢复和增量一致：** 未知项不随服务重启、租约过期、失败项重试或全量重跑自动重发；后续同一目标的依赖操作按策略等待。未知结果阻止相关增量进度按默认规则提交，独立 Pipeline 可继续；Run 总体不得显示完全成功。
 7. **结果能力边界：** 本地账本防止可控的重复派发，但不能在远端缺少幂等 / 可靠核对能力时消除发送与提交之间的不确定性。正式验收应证明系统保留并能解决这类状态，不要求虚构自动核对，也不接受以停止全部 API 导出作为实现结果。
 
-`workflow_resolve_unknown_outcome`、运行 UI 和日志使用同一确定性服务；证据结论、远端 ID、操作者及版本进入审计。已有授权的处理不再增加包内重复确认；任何改变实际业务范围的新运行仍遵守原运行授权契约。
+`workflow_change_run` 的 `resolve_unknown`、运行 UI 和日志使用同一确定性服务；证据结论、远端 ID、操作者及版本进入审计。已有授权的处理不再增加包内重复确认；任何改变实际业务范围的新运行仍遵守原运行授权契约。
 
 ### 23.3 首批 SQL Server 时间增量的实施细节
 

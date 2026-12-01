@@ -446,4 +446,30 @@ public class WorkflowChangeSetTests
         var none = WorkflowChangeApplier.Apply(Sample(), Ops(@"[{""op"":""detach_external"",""transaction"":555,""task"":""7""}]"), ExternalWorld());
         Assert.False(none.Ok);
         Assert.Contains("not attached", none.Error);
-    }}
+    }
+
+    [Fact]
+    public void Publish_to_menu_previews_the_menu_and_refuses_moving_application()
+    {
+        var cmds = Sample();
+        var ok = WorkflowChangeApplier.Apply(cmds, Ops(@"[{""op"":""publish_to_menu"",""applicationId"":3}]"), new WorkflowChangeOptions { CurrentApplicationId = 3 });
+        Assert.True(ok.Ok, ok.Error);
+        Assert.Equal(3, cmds.Count);
+        Assert.Contains("navigation menu", ok.Steps[0].Summary);
+
+        var moved = WorkflowChangeApplier.Apply(Sample(), Ops(@"[{""op"":""publish_to_menu"",""applicationId"":9}]"), new WorkflowChangeOptions { CurrentApplicationId = 3 });
+        Assert.False(moved.Ok);
+        Assert.Contains("belongs to Application 3", moved.Error);
+    }
+
+    [Fact]
+    public void Start_trigger_accepts_a_safe_schedule_and_rejects_an_unsafe_name()
+    {
+        var ok = WorkflowChangeApplier.Apply(Sample(), Ops(@"[{""op"":""upsert_start_trigger"",""name"":""Nightly Import"",""scheduleType"":""daily"",""startTime"":""09:00"",""repeatEvery"":""1""}]"));
+        Assert.True(ok.Ok, ok.Error);
+        Assert.Contains("Nightly Import", ok.Steps[0].Summary);
+
+        var bad = WorkflowChangeApplier.Apply(Sample(), Ops(@"[{""op"":""upsert_start_trigger"",""name"":""a&b"",""scheduleType"":""DAILY"",""startTime"":""09:00""}]"));
+        Assert.False(bad.Ok);
+    }
+}
