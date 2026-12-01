@@ -1,6 +1,6 @@
 # App Workflow Agent — Design / 开发计划
 
-**状态：** Draft v0.24，供产品讨论和其它 AI 编程工具实施；**部分实现（Phase 1 基础切片 + Phase 2 整包计划与首批写工具，见下方“实施进度”）**，整体远未完成，不能按正式首版交付对待。
+**状态：** Draft v0.25，供产品讨论和其它 AI 编程工具实施；**部分实现（Phase 1 基础切片 + Phase 2 整包计划与首批写工具，见下方“实施进度”）**，整体远未完成，不能按正式首版交付对待。
 
 **实施进度（2026-11-30，Phase 1 基础切片 + Phase 2 整包计划与首批写工具）：**
 
@@ -9,19 +9,21 @@
 | Agent 常量（SkillKey / LibraryKey / HostSurface） | 已实现 | `APP.BL/AIAgent/GenericAgent/WorkflowConfigConstants.cs` |
 | 版本化契约（27 个 workflowEmbedded Operation 类型、边 / 条件 / 标识语义、已知契约陷阱、诚实的工具清单） | 已实现，并用单元测试对照服务端枚举 | `.../WorkflowConfig/WorkflowContractCatalog.cs` |
 | 纯函数结构校验器（根、悬空 / 循环 / 空显示边、重复 Sort、未支持类型、SQL 存错字段、Call API / Data Transfer 缺绑定、导入设置缺失、Batch 来源不全、外部 Transaction 引用） | 已实现 | `.../WorkflowConfig/WorkflowValidator.cs` |
-| 只读工具 `wf_get_contract` / `wf_list` / `wf_get_definition` / `wf_validate`（支持 HostContext 的 `workflowTransactionId`，冲突即拒绝） | 已实现 | `.../Plugins/WorkflowConfigPlugin.cs` |
+| 只读工具 `workflow_get_module_and_task_config_guide` / `workflow_list_workflows` / `workflow_get_tasks_hierarchy` / `workflow_validate`（支持 HostContext 的 `workflowTransactionId`，冲突即拒绝） | 已实现 | `.../Plugins/WorkflowConfigPlugin.cs` |
 | Agent Management 注册（计划表、库、9 个工具、Agent、订阅；重复部署不覆盖管理员修改；提示词只追加一次） | 已合并为单一迁移 `V095`（计划表 + 只读 / 计划 / 应用工具 + Agent 提示词；旧草稿创建的 Agent 通过带标记的追加补齐）；`V095` 旧版本已在开发租户 `TenantDB_PLMDOD` 生效，合并后的完整版本**尚未重跑** | `AppAI.Web/Migrations/V095__WorkflowConfiguratorAgent_xhu.sql` |
-| 首轮真实聊天复盘修复：契约分节（每节 <6K 字符，测试强制）；`wf_get_definition` 返回服务端构建的可执行树 + `orphanCommandIds`；孤儿命令上的错误降级为警告。最新两轮真实对话已验证：模型按分节读取契约、孤儿命令 103 报告正确、调用 `wf_validate` | 已实现并验证 | `.../WorkflowConfig/WorkflowTreeBuilder.cs` |
-| **整包计划与应用（设计 §14.2）**：服务端不可变计划（`planRef` + `planHash`，绑定用户 / Agent / 对象 / 基准版本 / 操作内容）；`wf_plan_configuration` 先在克隆上预演并重新校验，新增校验错误即拒绝；`wf_apply_configuration_plan` 内部通过交互回调**由平台向用户确认一次**（模型无法传 `confirmed`），复核哈希 / 身份 / 版本（冲突即拒绝，写入前不改任何数据），先创建新命令并记录真实 ID，再用同一套代码在最新数据上应用并一次保存，回读校验；状态 planned / applying / applied / partial / failed / declined / superseded，原子状态切换防并发，partial 可幂等续作；`wf_get_definition` 返回 `revision`；首批操作：add_task（仅 Composition 200 / Execute SQL 42）、attach_task（可修复孤儿命令）、detach、remove_task、reorder、set_edge、set_sql、rename_task | 已实现；纯逻辑由单元测试覆盖，真实写入路径（CreateOneTransactionCommand / SaveOneWorkflowAutomation / 平台确认弹窗）已在开发租户 Workflow 2380 上经真实聊天端到端验证（把命令 103 挂到根并设置 SQL，数据库回读一致） | `.../WorkflowConfig/WorkflowChangeSet.cs`、`.../ConfigPlan/AgentConfigPlanStore.cs`、`.../Plugins/WorkflowConfigPlanPlugin.cs` |
+| 首轮真实聊天复盘修复：契约分节（每节 <6K 字符，测试强制）；`workflow_get_tasks_hierarchy` 返回服务端构建的可执行树 + `orphanCommandIds`；孤儿命令上的错误降级为警告。最新两轮真实对话已验证：模型按分节读取契约、孤儿命令 103 报告正确、调用 `workflow_validate` | 已实现并验证 | `.../WorkflowConfig/WorkflowTreeBuilder.cs` |
+| **整包计划与应用（设计 §14.2）**：服务端不可变计划（`planRef` + `planHash`，绑定用户 / Agent / 对象 / 基准版本 / 操作内容）；`workflow_plan_configuration` 先在克隆上预演并重新校验，新增校验错误即拒绝；`workflow_apply_configuration_plan` 内部通过交互回调**由平台向用户确认一次**（模型无法传 `confirmed`），复核哈希 / 身份 / 版本（冲突即拒绝，写入前不改任何数据），先创建新命令并记录真实 ID，再用同一套代码在最新数据上应用并一次保存，回读校验；状态 planned / applying / applied / partial / failed / declined / superseded，原子状态切换防并发，partial 可幂等续作；`workflow_get_tasks_hierarchy` 返回 `revision`；首批操作：add_task（仅 Composition 200 / Execute SQL 42）、attach_task（可修复孤儿命令）、detach、remove_task、reorder、set_edge、set_sql、rename_task | 已实现；纯逻辑由单元测试覆盖，真实写入路径（CreateOneTransactionCommand / SaveOneWorkflowAutomation / 平台确认弹窗）已在开发租户 Workflow 2380 上经真实聊天端到端验证（把命令 103 挂到根并设置 SQL，数据库回读一致） | `.../WorkflowConfig/WorkflowChangeSet.cs`、`.../ConfigPlan/AgentConfigPlanStore.cs`、`.../Plugins/WorkflowConfigPlanPlugin.cs` |
 | **新建 Workflow**：作为计划的**第一个操作** `create_workflow {name, applicationId?}`（不传 `workflowTransactionId`），同一个计划里后续操作（`add_task` 的 `parent` 省略即根命令等）直接配置新 Workflow，**仍然只有一次平台确认**。默认参数 Unit（`AppWorkflowAutomation`，18 个字段）和根 Composition 命令的构造已从 `AppTransactionController.PrepareNewWorkflowAutomation` 抽到 BL 的 `WorkflowDefinitionFactory`，控制器改为委托它（单一实现，不重复）；创建走和编辑器首次保存相同的 `SaveOneWorkflowAutomation`。计划阶段在合成根命令上预演；同名 Workflow 已存在、或聊天已绑定打开的 Workflow 时拒绝；创建后的 ID 记入 `CreatedIdsJson`（键 `__workflow`），中断后可幂等续作。 | 已实现并在开发租户经真实聊天验证（创建 Workflow 2381：1 个参数 Unit / 18 个字段 / 表单 / 根命令 + 子命令，结构与编辑器创建的 2380 一致）；`applicationId` 必须在当前用户的 Application 列表（与聊天里的应用选择器同一来源）内，列表无法获取时拒绝创建（该校验为后加，尚未用真实聊天验证）；预览里的占位根命令显示为“the new Workflow's root command”，不再泄露内部占位 ID | `APP.BL/TenantBusiness/WorkflowDefinitionFactory.cs`、`.../Plugins/WorkflowConfigPlanPlugin.cs` |
-| **`wf_where_used` 与删除保护**：只读工具，列出**其它** Workflow 中通过外部 Transaction 边（`ChildActionList.ExternalTransactionId` = 本 Workflow）运行本 Workflow 命令的引用（可按 `commandId` 过滤）；`remove_task` 在计划阶段和应用前（写入前）都会自动检查，存在引用返回 `REMOVAL_REFERENCED`，检查本身无法执行返回 `REMOVAL_UNCHECKED`（失败即关闭，建议改用 detach）。实现为对 `AppProjectWorkFlowAction.FormulaExpression` 的 `LIKE` 粗筛 + JSON 精确匹配（避免 12 命中 123）。**范围限制**：不检查 Windows Scheduler 任务、菜单、Batch 来源等其它引用。 | 已实现；JSON 解析 / 过滤有单元测试；已在开发租户只读核对存储格式（`"ExternalTransactionId":N` 紧凑 JSON，开发库当前无外部边数据，所以真实命中路径未用实际数据验证） | `.../WorkflowConfig/WorkflowUsageFinder.cs`、`.../Plugins/WorkflowConfigPlugin.cs`（`wf_where_used`）、`.../Plugins/WorkflowConfigPlanPlugin.cs`（`CheckRemovalReferences`） |
-| **外部 Transaction 任务边**：计划新增操作 `attach_external {transaction, task, parent?, position?, skip?, continueOnError?, predictValue?}`（运行**另一个** Transaction 里的命令，`task` 为该命令在对方 Transaction 内的 ID）和 `detach_external {transaction, task, parent?}`。边的形状与编辑器 `applyExternalCommand` 一致（`ExternalTransactionId` + `CommandId` + 显示名 `External: <名称>`）；对方命令通过与校验器相同的解析器读取，不存在 / 无法访问 / 指向本 Workflow 自身 / 重复挂载均拒绝；预演与应用使用同一解析器；预览提示“外部任务在新记录上下文运行，记录键为空”；对方 Transaction 从不被修改，新增边引入的循环 / 缺失仍由“新增校验错误即拒绝”拦住；保存时 `SaveOneTransactionCommandActionList` 会再验证外部命令存在。`reorder` 仍不支持含外部边的父命令。 | 已实现并在开发租户经真实聊天验证（2380 的根命令下挂上 2381 的命令 106，`wf_validate` 0 错误 / 0 警告 / 1 条 `EXTERNAL_TASK_CONTEXT` 提示，数据库中边为 `ExternalTransactionId=2381, CommandId=106`）；纯逻辑另有单元测试。**尚未校验用户对“对方 Transaction”的访问权限**（属“写入权限细化”）；边的显示文本以后会被平台在读取时按自己的规则（`User Defined: ` / `Extrenal: ` 前缀）重新生成，无功能影响 | `.../WorkflowConfig/WorkflowChangeSet.cs`（`AttachExternal` / `DetachExternal` / `WorkflowChangeOptions.ExternalCommands`）、`.../Plugins/WorkflowConfigPlanPlugin.cs` |
+| **`workflow_get_where_used_by_other_workflows` 与删除保护**：只读工具，列出**其它** Workflow 中通过外部 Transaction 边（`ChildActionList.ExternalTransactionId` = 本 Workflow）运行本 Workflow 命令的引用（可按 `commandId` 过滤）；`remove_task` 在计划阶段和应用前（写入前）都会自动检查，存在引用返回 `REMOVAL_REFERENCED`，检查本身无法执行返回 `REMOVAL_UNCHECKED`（失败即关闭，建议改用 detach）。实现为对 `AppProjectWorkFlowAction.FormulaExpression` 的 `LIKE` 粗筛 + JSON 精确匹配（避免 12 命中 123）。**范围限制**：不检查 Windows Scheduler 任务、菜单、Batch 来源等其它引用。 | 已实现；JSON 解析 / 过滤有单元测试；已在开发租户只读核对存储格式（`"ExternalTransactionId":N` 紧凑 JSON，开发库当前无外部边数据，所以真实命中路径未用实际数据验证） | `.../WorkflowConfig/WorkflowUsageFinder.cs`、`.../Plugins/WorkflowConfigPlugin.cs`（`workflow_get_where_used_by_other_workflows`）、`.../Plugins/WorkflowConfigPlanPlugin.cs`（`CheckRemovalReferences`） |
+| **外部 Transaction 任务边**：计划新增操作 `attach_external {transaction, task, parent?, position?, skip?, continueOnError?, predictValue?}`（运行**另一个** Transaction 里的命令，`task` 为该命令在对方 Transaction 内的 ID）和 `detach_external {transaction, task, parent?}`。边的形状与编辑器 `applyExternalCommand` 一致（`ExternalTransactionId` + `CommandId` + 显示名 `External: <名称>`）；对方命令通过与校验器相同的解析器读取，不存在 / 无法访问 / 指向本 Workflow 自身 / 重复挂载均拒绝；预演与应用使用同一解析器；预览提示“外部任务在新记录上下文运行，记录键为空”；对方 Transaction 从不被修改，新增边引入的循环 / 缺失仍由“新增校验错误即拒绝”拦住；保存时 `SaveOneTransactionCommandActionList` 会再验证外部命令存在。`reorder` 仍不支持含外部边的父命令。 | 已实现并在开发租户经真实聊天验证（2380 的根命令下挂上 2381 的命令 106，`workflow_validate` 0 错误 / 0 警告 / 1 条 `EXTERNAL_TASK_CONTEXT` 提示，数据库中边为 `ExternalTransactionId=2381, CommandId=106`）；纯逻辑另有单元测试。**尚未校验用户对“对方 Transaction”的访问权限**（属“写入权限细化”）；边的显示文本以后会被平台在读取时按自己的规则（`User Defined: ` / `Extrenal: ` 前缀）重新生成，无功能影响 | `.../WorkflowConfig/WorkflowChangeSet.cs`（`AttachExternal` / `DetachExternal` / `WorkflowChangeOptions.ExternalCommands`）、`.../Plugins/WorkflowConfigPlanPlugin.cs` |
 | **Workflow 编辑器右侧 Configurator 区域（§6.3 第 1–4 点）**：编辑器的 AI 按钮不再打开旧的悬浮硬编码 Agent，而是在右侧打开可拖拽调宽的 `ConfiguratorAgentDock`（`kind="workflow"`），使用 Agent Management 里的同一个受管 Agent `app-workflow-configurator`。后端新增会话键 `workflow-config:{userId}:{workflowId}:{scope}`（含“键必须属于当前用户”校验）、`EnsureWorkflowConfigSession`、`SharedAgentController.EnsureWorkflowConfigChat`；前端新增 `genericAgentSvc.EnsureWorkflowConfigChat`；HostContext 传 `surface=workflow-automation` 与 `workflowTransactionId`（工具读取它作为默认 Workflow）。新增宿主工具 `request_workflow_reload`（应用计划成功后调用）→ 编辑器弹“重新加载”确认；编辑器有未保存修改时，聊天被锁定并要求先“保存”或“丢弃并重新加载”，Agent 写库后若仍有本地修改，只提供“丢弃并重新加载”，不会先保存覆盖。未保存的新 Workflow 只显示“请先保存”。V095 已追加 `request_workflow_reload` 工具行和“INSIDE THE WORKFLOW EDITOR”提示词段。 | 已实现：后端编译通过、前端 `tsc` 无错、工具清单反射测试通过；**尚未在运行中的应用里点开验证**（需重启应用并重跑合并后的 V095）。**未做**：把“当前选中的 Command / 配置版本”放进 HostContext（§6.4 提到）、`IsAiConfigured` / 管理员显示规则、独立 Agent 聊天里的“导航链接”。旧 `WorkflowAutomationAgentPanel.tsx` 与其后端 Controller 已不再被编辑器调用，但文件和 API 尚未删除（§6.3 第 6 点：待兼容审计后再决定） | `AppReact/src/components/workflow/WorkflowAutomationEditor.tsx`、`.../aiskill/ConfiguratorAgentDock.tsx`、`AppReact/src/webapi/genericAgentSvc.ts`、`AppAI.Web/Controllers/SharedAgentController.cs`、`.../GenericAgent/WorkflowConfigConstants.cs`、`.../AppGenericAgentSessionBL.cs`、`.../Plugins/WorkflowConfigPlanPlugin.cs` |
-| **Parameter 配置（§21.3 的一部分）**：计划新增操作 `add_param {key,name,defaultValue?,batchLogDescription?}`（新建临时参数：文本、无数据库列，创建方式与编辑器 Add Temp Field 相同，调用平台字段服务 `CreateNewAppTransactionFieldExDto`，由平台分配唯一字段名并回读）和 `set_param {param,name?,defaultValue?,batchLogDescription?}`（改显示名、默认值、Mapping To Batch Log Description；`param` 为字段 ID、同一计划里的 add_param key 或精确名称）。重命名只改显示名，公式 / SQL 里用的字段标记不变；主键字段、名称重复、超长、不存在的参数均拒绝；`wf_get_definition includeParameters=true` 现在返回 `id:库字段名 "名称" [temp] [batchLogDesc] default=…`。应用顺序：先创建新临时参数 → 重新加载 → 在同一次保存里写入已有参数的修改（与编辑器保存同一路径）；中断后重试按 `param:<key>` 复用已创建的字段，不会重复创建。纯逻辑（预览与应用共用同一份代码）在参数模型上运行，不改平台 DTO。 | 已实现；80 个单元测试通过（含新增 5 个参数测试）；`V095` 已追加 `add_param` / `set_param` 的工具描述与 WORKFLOW PARAMETERS 提示词段（引号配对检查通过，**尚未重跑**）。**尚未在运行的应用里端到端验证**（尤其“新增临时参数后立即保存工作流”的写入路径）。**未做**：删除参数（需先检查公式 / SQL / 条件 / API / Batch 引用）、改类型 / 控件、添加内置表列、重置默认 Unit；创建 Workflow 的同一计划里加参数（现拒绝，需第二个计划，因为预览阶段还不知道新 Workflow 的默认参数） | `.../WorkflowConfig/WorkflowParameters.cs`、`.../WorkflowConfig/WorkflowChangeSet.cs`（`AddParam` / `SetParam`）、`.../Plugins/WorkflowConfigPlanPlugin.cs`（阶段 1b、写回）、`APP.BL.Tests/WorkflowConfig/WorkflowParameterOpsTests.cs` |
+| **Parameter 配置（§21.3 的一部分）**：计划新增操作 `add_param {key,name,defaultValue?,batchLogDescription?}`（新建临时参数：文本、无数据库列，创建方式与编辑器 Add Temp Field 相同，调用平台字段服务 `CreateNewAppTransactionFieldExDto`，由平台分配唯一字段名并回读）和 `set_param {param,name?,defaultValue?,batchLogDescription?}`（改显示名、默认值、Mapping To Batch Log Description；`param` 为字段 ID、同一计划里的 add_param key 或精确名称）。重命名只改显示名，公式 / SQL 里用的字段标记不变；主键字段、名称重复、超长、不存在的参数均拒绝；`workflow_get_tasks_hierarchy includeParameters=true` 现在返回 `id:库字段名 "名称" [temp] [batchLogDesc] default=…`。应用顺序：先创建新临时参数 → 重新加载 → 在同一次保存里写入已有参数的修改（与编辑器保存同一路径）；中断后重试按 `param:<key>` 复用已创建的字段，不会重复创建。纯逻辑（预览与应用共用同一份代码）在参数模型上运行，不改平台 DTO。 | 已实现；80 个单元测试通过（含新增 5 个参数测试）；`V095` 已追加 `add_param` / `set_param` 的工具描述与 WORKFLOW PARAMETERS 提示词段（引号配对检查通过，**尚未重跑**）。**尚未在运行的应用里端到端验证**（尤其“新增临时参数后立即保存工作流”的写入路径）。**未做**：删除参数（需先检查公式 / SQL / 条件 / API / Batch 引用）、改类型 / 控件、添加内置表列、重置默认 Unit；创建 Workflow 的同一计划里加参数（现拒绝，需第二个计划，因为预览阶段还不知道新 Workflow 的默认参数） | `.../WorkflowConfig/WorkflowParameters.cs`、`.../WorkflowConfig/WorkflowChangeSet.cs`（`AddParam` / `SetParam`）、`.../Plugins/WorkflowConfigPlanPlugin.cs`（阶段 1b、写回）、`APP.BL.Tests/WorkflowConfig/WorkflowParameterOpsTests.cs` |
 | **编辑器 Data Model 列不显示外部 Transaction 名**（缺陷修复） | 原因：服务端构建任务树时用的“Transaction 名称字典”不包含 Workflow 类型的 Transaction，所以指向**另一个 Workflow** 的外部任务名称为空。已改为包含所有类型（`AppTransactionCommandBL`）。 | 已改代码；**需重启应用后在编辑器里再看一眼**（2380 → 2381 的外部边应显示 2381 的名称） | `APP.BL/TenantBusiness/AppTransactionCommandBL.cs` |
-| **批量收尾（v0.24）**：① 计划新增 emove_param {param}（只允许临时参数或 UserDefined* 字段，与编辑器 Remove Field 同规则；本 Workflow 自己的命令（SQL / 公式 / 消息 / 字段 ID 属性）仍引用时拒绝 PARAM_REFERENCED，需先改引用；**其它 Workflow、Data Transfer 映射、Scheduler 的引用不检查**，预览里会提示；删除在 Workflow 保存成功之后，调用平台 DeleteFieldAndRefs，进度记账可断点续跑）；② dd_task 可创建类型 200/42/49/50/205/44/45/43/59（计划只配置 SQL；43/59 必须给**已存在**的 dataTransferSettingId，创建后其余设置仍需在编辑器里完成）+ set_binding {task,dataTransferSettingId}；③ 新工具 wf_save_as（复制**已保存**的 Workflow 为新名字，平台单独确认，名称在目标 Application 内重复则拒绝）。 | 单元测试覆盖解析 / 引用查找 / 绑定校验；V095 已追加工具行与提示词块（未执行）；Apply 阶段 2b 删除、wf_save_as 的平台调用**只编译通过，未在运行中的应用里验证** | WorkflowChangeSet.cs、WorkflowParameters.cs、WorkflowConfigPlanPlugin.cs |
+| **批量收尾（v0.24）**：① 计划新增 
+emove_param {param}（只允许临时参数或 UserDefined* 字段，与编辑器 Remove Field 同规则；本 Workflow 自己的命令（SQL / 公式 / 消息 / 字段 ID 属性）仍引用时拒绝 PARAM_REFERENCED，需先改引用；**其它 Workflow、Data Transfer 映射、Scheduler 的引用不检查**，预览里会提示；删除在 Workflow 保存成功之后，调用平台 DeleteFieldAndRefs，进度记账可断点续跑）；② dd_task 可创建类型 200/42/49/50/205/44/45/43/59（计划只配置 SQL；43/59 必须给**已存在**的 dataTransferSettingId，创建后其余设置仍需在编辑器里完成）+ set_binding {task,dataTransferSettingId}；③ 新工具 workflow_save_as（复制**已保存**的 Workflow 为新名字，平台单独确认，名称在目标 Application 内重复则拒绝）。 | 单元测试覆盖解析 / 引用查找 / 绑定校验；V095 已追加工具行与提示词块（未执行）；Apply 阶段 2b 删除、workflow_save_as 的平台调用**只编译通过，未在运行中的应用里验证** | WorkflowChangeSet.cs、WorkflowParameters.cs、WorkflowConfigPlanPlugin.cs |
+| **命令详细配置与实测修复（v0.25）** | 新增 `workflow_get_one_task_config`（读一个命令的完整设置）与 `workflow_config_one_task`（对已存在命令按 Operation 编辑器的选项规则配置 SQL / 公式 / 数据传输与 API 绑定 / 消息 / 标志位；复用 Form 配置的命令服务；只更新，不建 / 不删 / 不改类型、名称、顺序、子项；平台展示前后差异并确认）。Data Transfer 绑定校验由“存在”收紧为“存在且属于本 Workflow”。`workflow_save_as` 修正：平台不返回新 Workflow，改为按名称在目标 Application 内查回 id；必须有目标 Application（与编辑器一致）。`workflow_apply_configuration_plan` 在用户确认之后再复核一次版本，确认期间 Workflow 被改则 `CONFLICT` 且不写入。历史里的工具记录改写为内部日志措辞，提示词禁止先用文字问 Apply。 | 已在运行的应用里实测通过：读结构 / 校验、加 SQL 任务、改名改 SQL、加 / 删参数（含引用保护）、Refresh 类型、43 缺 id / 假 id / 他人 setting 被拒、`workflow_config_one_task`、Save As（取消 / 确认，副本内容一致）、挂外部任务（Data Model 显示 Nightly load）、重排、Force Skip、摘除外部任务、确认期间改库触发 `CONFLICT`、拒绝运行 / 跨 Workflow 创建。未实测：Apply 连点保护、未保存修改时的 Save / Discard、43 / 59 绑定成功路径、`remove_task` 跨 Workflow 引用保护 | `WorkflowConfigPlanPlugin.cs`、`WorkflowConfigPlugin.cs`、`ChatHistoryBuilder.cs` |
 | 单元测试 | 87 个通过（`dotnet test APP.BL.Tests --filter WorkflowConfig`）；含 `implemented` 工具清单必须等于插件实际注册工具的反射校验 | `APP.BL.Tests/WorkflowConfig/*.cs` |
-| **未实现（planned）** | Parameter 编辑、除 200 / 42 以外 Operation 类型的配置、写入权限细化、（`wf_where_used` 之外的）Scheduler / 菜单引用检查、运行 / 监控 / 日志工具、Host 导航、API / Query Pipeline、ID Map、Worker、增量、调度、知识包、前端入口、旧 Agent 退役 | 契约 `toolInventory` 逐项列出；Agent Prompt 明确禁止承诺 |
+| **未实现（planned）** | Parameter 编辑、除 200 / 42 以外 Operation 类型的配置、写入权限细化、（`workflow_get_where_used_by_other_workflows` 之外的）Scheduler / 菜单引用检查、运行 / 监控 / 日志工具、Host 导航、API / Query Pipeline、ID Map、Worker、增量、调度、知识包、前端入口、旧 Agent 退役 | 契约 `toolInventory` 逐项列出；Agent Prompt 明确禁止承诺 |
 
 验证范围：后端编译、纯逻辑单元测试（含用开发租户 Workflow 2380 的真实命令数据做过一次克隆 / 版本 / 预演往返探测）、合并后 `V095` 的 SQL 语法解析检查、以及对开发租户最近两轮真实聊天的只读复盘；既有 Workflow 的写入路径已在运行中的应用里端到端验证（2380）；“新建 Workflow”和含 `create_workflow` 的合并 `V095` 尚未在运行中的应用里试运行（SQL 已做语法解析检查，未执行），也未验证任何外部系统。
 
@@ -450,7 +452,7 @@ App Workflow Agent 是本需求的统一配置入口，直接调用共享工具 
 约定：
 
 - `dryRun=true`：不修改配置、不写业务数据、不发远端变更请求。
-- 配置预览与连接测试分开。`wf_preview` 只使用保存样本 / 模拟数据；真实取样走显式命名的测试工具，说明会访问外部系统。
+- 配置预览与连接测试分开。`workflow_preview_run` 只使用保存样本 / 模拟数据；真实取样走显式命名的测试工具，说明会访问外部系统。
 - 写工具沿用 `confirmed` 模式；权限、对象范围、版本和必要参数必须由服务端验证，不能只靠 Prompt。
 - 完整配置由配置包服务承接一次确认，包内共享服务调用继承该包的有效授权范围；不得让 Agent 对每个子工具再调用一次 ask_user，也不得以模型传入 confirmed=true 冒充已批准配置包。
 - 配置更新携带 `expectedRevision`，冲突时返回差异并要求重新读取。
@@ -461,33 +463,30 @@ App Workflow Agent 是本需求的统一配置入口，直接调用共享工具 
 - 错误不以“已成功创建”掩盖部分失败。跨对象操作无法原子提交时记录每个对象状态和续作 token，支持幂等继续。
 - 密钥、连接串、完整文件内容不得进入工具输出或聊天；只使用已有 Provider / DataSourceRegisterId 和服务端密钥引用。
 
-### 8.2 Workflow 配置工具（建议）
+### 8.2 Workflow 配置工具
 
-| Tool | 输入重点 | 输出 / 要求 |
-|---|---|---|
-| `wf_get_contract` | schemaVersion? | 支持的 kind、真实 ActionType、必需字段、绑定规则、表达式语法、限制 |
-| `wf_list` | 应用、关键字、分页 | Workflow ID、key、名称、版本 |
-| `wf_get_definition` | Workflow ID/key | 完整树、实际顺序、绑定、循环、条件、策略、版本；不能只读顶层名称 |
-| `wf_plan_configuration` | Workflow 蓝图及依赖配置、expectedRevisions | 生成整包差异、执行依赖、临时键解析计划和不可变 planRef / planHash；只保存计划元数据，不应用业务配置 |
-| `wf_get_configuration_plan` | planRef | 包内容、确认 / 应用状态、每个子操作的成功 / 失败、真实 ID 和可继续条件 |
-| `wf_apply_configuration_plan` | planRef、planHash、服务端关联的确认上下文 | 校验一次整包批准，依赖顺序应用及幂等续作；子操作不重复弹确认；返回完整结果和最终回读 |
-| `wf_upsert_definition` | 蓝图、expectedRevision、confirmed/dryRun | 创建或更新 Workflow / 根命令、解析 stable key；先验证全包 |
-| `wf_upsert_step` | stepKey、parentStepKey、kind、config、版本 | 单步骤配置及真实 Command ID |
-| `wf_delete_step` | stepKey、引用处理、版本 | 删除预览；同步父级引用；拒绝产生悬空引用 |
-| `wf_reorder_steps` | parentStepKey、完整子步骤顺序 | 同步 `ChildActionList.Sort` 等实际执行顺序 |
-| `wf_bind_inputs_outputs` | 绑定列表、类型和作用域 | 参数和输出绑定验证；保存规范化表达 |
-| `wf_upsert_routes` | routeSetKey、匹配条件、目标 Pipeline | 路由覆盖、歧义和缺失检测 |
-| `wf_upsert_sync_policy` | Workflow 的 full / incremental、各源的增量适配、初始化 / 窗口规则 | 纳入配置包，预检可靠性及与现有 checkpoint 的兼容性 |
-| `wf_get_checkpoints` | Workflow、源流及范围过滤 | 已提交边界、在途窗口、失败 / 暂缓阻塞项和初始化状态；不泄露不透明 token 的敏感内容 |
-| `wf_list_triggers` | Workflow ID、分页 | 启动方式、启用状态、版本、授权和运行摘要；不返回认证密钥 |
-| `wf_upsert_trigger` | triggerKey、type、参数 / 范围、调度或事件配置、版本 | 作为配置包的一部分预览和保存；新建 / 修改配置不自动取得运行预授权或立即启动 |
-| `wf_preview_trigger` | triggerKey、示例参数 / 事件、计划时间范围 | 参数绑定、候选时间和命中范围；不领取计划、不投递事件、不创建 Run |
-| `wf_validate` | Workflow、版本 | 结构 / 类型 / 外部引用 / 依赖 / 映射 / 运行策略错误 |
-| `wf_preview` | Workflow、样本输入、sampleRef | 步骤顺序、转换前后、SQL / Payload、预期写入和缺失映射；无副作用 |
-| `wf_where_used` | Workflow / Step / Pipeline ID | 删除 / 更新影响和被运行版本引用情况 |
-| `request_workflow_reload` | Workflow ID、版本 | 通知编辑器有配置变化，使用现有 Reload 模式 |
+配置侧保持 12 个工具。增删任务、改顺序、参数、发布菜单、删除整个 Workflow 都是 `workflow_plan_configuration` 里的操作，不再各做一个工具。
 
-`wf_upsert_definition` 是逻辑整包操作，具体是一次调用传完整 JSON，还是先上传蓝图再传引用，由工具上下文容量和现有文件工具决定。不可要求模型用几十次独立调用才能维护基本父子关系。
+| Tool | 作用 |
+|---|---|
+| `workflow_get_module_and_task_config_guide` | 模块说明、Operation 类型、陷阱、工具清单。以后用 `section=feature` 和 `section=builtin_parameters` 承载功能帮助与可加为参数的内置字段 |
+| `workflow_list_workflows` | 按应用、名称列出 Workflow |
+| `workflow_get_tasks_hierarchy` | 一个 Workflow 的任务树、孤儿命令、版本；`includeParameters=true` 时带参数 |
+| `workflow_validate` | 按执行器契约校验已保存的 Workflow |
+| `workflow_get_where_used_by_other_workflows` | 哪些其它 Workflow 通过外部边调用本 Workflow 的任务 |
+| `workflow_get_one_task_config` | 一条已有任务的完整设置 |
+| `workflow_config_one_task` | 改一条已有任务的详细设置。不新建、不删除、不改类型和顺序 |
+| `workflow_plan_configuration` | 生成配置计划，不写入 |
+| `workflow_get_configuration_plan` | 查看计划状态和预览 |
+| `workflow_apply_configuration_plan` | 用户确认后应用计划 |
+| `workflow_save_as` | 把已保存的 Workflow 复制为新名字 |
+| `request_workflow_reload` | 通知打开的编辑器重新加载 |
+
+已有计划操作：`create_workflow`、`add_task`、`rename_task`、`remove_task`、`reorder`、`attach_task`、`detach`、`attach_external`、`detach_external`、`set_edge`、`set_sql`、`set_binding`、`add_param`、`set_param`、`remove_param`。
+
+以后才加进同一计划、这次不写程序的操作：`bind_task_inputs_outputs`、`set_task_record_context`、`upsert_pipeline_routes`、`set_full_or_incremental_mode`、`upsert_start_trigger`、`reset_parameter_unit`、`publish_to_menu`、`delete_workflow`。`delete_workflow` 在计划里只生成删除提议，apply 之后才删除这份 Workflow 配置；运行记录和别人拥有的任务定义不删。
+
+父子关系和整包修改放在同一次 `changesJson` 里，不拆成几十次独立调用。
 
 ### 8.3 数据集成和模型工具（建议）
 
@@ -512,21 +511,20 @@ App Workflow Agent 是本需求的统一配置入口，直接调用共享工具 
 
 模型创建须验证用户提供 Schema / 多个样本 / 元数据的一致性，允许覆盖长度、精度、nullable、主键和关联。已有目标表时返回复用 / 修改 / 新建计划，不得默认 drop/recreate。建模是配置期操作，不是每个产品执行时反复建表。
 
-### 8.4 运行工具（建议）
+### 8.4 运行、调度和窗口工具（以后才做）
+
+这些工具现在没有程序。运行中的停止、继续、重试失败工作项、认定未知远端写入，都放进 `workflow_change_run` 的 `action`，不各做一个工具。
 
 | Tool | 关键契约 |
 |---|---|
-| `wf_plan_run` | 固定配置版本、参数、full / incremental 模式、增量上下界及 checkpoint、范围、预计工作项、目标影响；预检权限和映射 |
-| `wf_start_run` | runPlanRef、手动运行确认、可选 canary 范围；与 Scheduler / API / Webhook 共用启动服务，返回持久化 RunId，快速返回 |
-| `wf_plan_trigger_authorization` | triggerKey、配置版本、允许参数 / 数据范围、有效期和运行身份；生成独立的自动运行授权预览 |
-| `wf_set_trigger_authorization` | 已确认的授权计划、启用 / 撤销操作；将授权关联到 Trigger，配置包批准不能代替此项运行授权 |
-| `wf_get_run` | 汇总阶段和工作项统计、心跳、错误数、配置版本 |
-| `wf_get_run_logs` | 指定 Run / Batch、stepInstanceKey / WorkItem / Attempt、日志类型和游标；返回分页日志及缺失 / 未启用 / 无权限等明确状态 |
-| `wf_list_work_items` | RunId、状态 / 产品 / Tab 筛选、分页；返回可追踪 ID |
-| `wf_retry_failed` | 选定失败项、错误类别、前置条件；不得自动重发结果未知的远端写入 |
-| `wf_resolve_unknown_outcome` | 指定远端操作 / Attempt、证据引用及结论；校验证据和作用域，记录审计后确认成功 / 确认未应用 / 继续未知；不能仅传一个布尔值就把未知项变成可重发 |
-| `wf_resume_run` | 恢复同一版本的可恢复工作；过期租约按策略接管 |
-| `wf_cancel_run` | 停止领取新任务，标记取消请求；明确已经完成的外部 / 本地写入不被自动撤销 |
+| `workflow_get_scheduler` | `section=capabilities` / `status` / `triggers` / `trigger_matches`。能力、健康、启动触发器、某次触发会命中什么。不返回认证密钥，不创建 Run |
+| `workflow_preview_run` | 用样本演练一次运行，展示步骤、SQL / Payload 和预期写入。不创建 Run |
+| `workflow_start_run` | 先给出这一次的配置版本、参数、全量或增量、范围和影响。用户确认后才启动，返回 RunId。不另做运行计划工具 |
+| `workflow_list_runs` | 列出历史运行 |
+| `workflow_get_run` | `section=status` / `record` / `logs` / `checkpoints`。一次运行的状态、保存的参数记录、日志、增量已提交边界 |
+| `workflow_list_run_work_items` | 一次运行里的工作项（例如一个产品的一个 Tab），不是 Task |
+| `workflow_open` | `view=editor` / `run_form` / `monitor` / `logs`。只打开窗口，不执行 |
+| `workflow_change_run` | `action=cancel` / `resume` / `retry_failed_items` / `resolve_unknown`。cancel 只请求停止，不撤销已完成的写入。`retry_failed_items` 只重试已失败的工作项。`resolve_unknown` 凭证据认定某次远端写入是成功、未执行，或仍未知 |
 | `integration_reconcile` | 数量、关键字段、悬空引用、缺失映射、文件完整性检查；输出持久化报告引用 |
 
 运行工具不把长任务挂在一次 LLM tool call 或 HTTP 请求上等待完成。Agent 可查询进度，但 Worker 与聊天会话生命周期独立。
@@ -1106,7 +1104,7 @@ Run 结束时统计 selected / succeeded / skipped / failed / deferred / unknown
 区分 Command 定义与树上的引用边、当前表单与外部 Transaction 新建/已有记录上下文，以及配置 ID、运行记录 ID 和 BatchNumber。
 打开编辑器、运行参数表单、监控或日志窗口时使用受控 Host 工具；打开窗口不等于实际运行，Test Run This Command 可能有真实业务副作用。
 你通过共享工具配置完整集成链路，包括 API、目标模型、映射、Data Transfer、Command 和 Workflow；先发现并复用现有对象，缺失时纳入配置包创建，不要求先调用其它 Agent。
-你通过已注册工具操作配置；仅使用 wf_get_contract / integration_get_contract 返回的能力。
+你通过已注册工具操作配置；仅使用 workflow_get_module_and_task_config_guide / integration_get_contract 返回的能力。
 导入和导出分别配置为独立 Workflow，不自动配对触发，不承诺双方变更的自动冲突合并。
 每个 Workflow 可选全量或增量；增量须验证来源能力、初始化和 checkpoint，失败或未解决项不能被悄悄越过。
 先检查当前 Workflow、Provider、数据源、模型、Data Transfer、映射和路由，不编造业务 ID。
@@ -1399,32 +1397,32 @@ Parameter 面板配置 Workflow 根 Unit 的 Transaction Field；不是 Provider
 1. 受管理 Agent 的短 Prompt 只放职责、知识索引、关键错误边界和工作顺序；详细知识以可更新资源配置在 Agent Management 的 Files / 知识机制中，不在 BL 写死完整 Prompt。
 2. Workflow 知识至少拆为：配置结构与生命周期、Task 图与内外 Transaction 上下文、Parameter、Operation 共用设置与类型索引、Batch / 条件、Scheduler / Trigger、运行窗口与结果日志、API / Query 集成、ID Map / 资源 / 恢复。各篇有版本、源码路径和能力键。
 3. 共用 Operation 知识使用同一权威源，避免复制出一份永久漂移的 Workflow 专属 Command 手册。现有文件位于 app-configurator 种子目录，需让新 Agent 合法访问共享资源，或部署同步副本并记录来源 / hash；不能直接假定新 SkillKey 的 `source/commands-knowledge.md` 已存在。
-4. `wf_get_contract` 返回知识版本与入口；`wf_get_feature_help(featureKey, actionType?)` 按功能加载必要章节，并返回适用上下文、UI 步骤、DTO path、必填 / 互斥 / 类型、运行限制和实际配置例子。它是需要建设的能力，不是假定现有工具。
+4. `workflow_get_module_and_task_config_guide` 返回知识版本与入口。按功能加载章节用以后的 `section=feature`（可再传 `actionType`），返回适用上下文、UI 步骤、DTO path、必填 / 互斥 / 类型、运行限制和实际配置例子。这是指南工具的一节，不是另一个工具。
 5. 基础结构知识在配置前加载，类型专属知识按需获取；写工具校验相关契约版本和知识加载状态。不能只检查模型说“我已阅读”，也不能把被截断的文件标记为完整已读。
 6. 当前会话已读状态仅是上下文约束；服务重启、知识升级、长会话压缩或版本变更后应重新提供必要内容。现有内存字典和仅按文件名的标记不可直接充当跨版本知识完整性的证明。
 7. 参数和动作配置最终由服务端 Schema / validator 验证；知识已读不意味着任意字段组合就合法。对遗留值做到可读、解释、迁移，不因新目录不支持就保存时悄悄删除。
 
 **知识质量要求：** 每项功能都必须包含“什么时候用 → 如何从 UI 配 → 保存到哪里 → 运行如何消费 → Agent 用什么工具 → 常见失败 → 如何验证”。本次已发现旧知识规划中的类别描述与当前 taxonomy 分类不同；实施时核对当前源码，而不是机械复制文档里的类别 / 数量。静态知识与机器契约冲突时报告差异并修正文档，不能任选一种写入。
 
-### 21.10 需要加强 / 新增的工具清单
+### 21.10 需要加强的能力
 
-下表补充第 8 节；均为建议工具名，实施时遵守现有命名及 provider limits。优先增强共享 FormConfig / Workflow 服务，不重复建同功能 CRUD；新库订阅需可在 Agent Management 中发现和配置。
+下表补充第 8 节。配置类动作加进 `workflow_plan_configuration` 的操作，不新开工具。运行、调度和打开窗口只用第 8.4 节那 8 个尚未实现的工具。
 
-| 能力 | 工具或增强项 | 必须返回 / 校验 |
+| 能力 | 放在哪里 | 必须返回 / 校验 |
 |---|---|---|
-| 全模块目录 | 增强 `wf_get_contract`；新增 `wf_get_feature_help`、`wf_list_operation_types` | UI 上下文与后端支持矩阵、全部适用设置、知识版本、遗留限制；替代从 enum 猜支持 |
-| Task 定义 | 增强共享 `get_commands / get_command_detail / upsert_command` | ownerTransactionId、支持的全部属性、实际执行契约及 dependency refs；修正 Host scope，不能允许随意越权修改外部模型 |
-| Task 引用边 | 新增 `wf_attach_task / wf_update_task_link / wf_detach_task`，或等价扩展第 8 节 step 工具 | edgeKey、owner、externalTransaction、Command、Sort、switch / change trigger / skip / continue；detach 与 delete 区分 |
-| 跨 Transaction 上下文 | 新增或扩展 `wf_bind_task_context` | new / existing / batch、记录键、输入 / 返回、Global 来源、是否保存、支持限制与调用权限 |
-| Parameter | `wf_get_parameters / wf_list_available_builtin_fields / wf_upsert_parameter / wf_remove_parameter / wf_plan_reset_parameter_unit` | converter 复用、真实类型 / ID / token、保护字段、引用检测、默认值、日志描述标记；纳入整包预览 |
+| 全模块目录 | 增强 `workflow_get_module_and_task_config_guide` 的 `section=feature` | UI 上下文与后端支持矩阵、全部适用设置、知识版本、遗留限制；替代从 enum 猜支持 |
+| Task 定义 | 增强共享 `get_commands / get_command_detail / upsert_command`；结构变化仍走计划里的 `add_task` / `rename_task` / `remove_task` | ownerTransactionId、支持的全部属性、实际执行契约及 dependency refs；修正 Host scope，不能允许随意越权修改外部模型 |
+| Task 引用边 | 计划操作 `attach_task` / `set_edge` / `detach`（已有） | edgeKey、owner、externalTransaction、Command、Sort、switch / change trigger / skip / continue；detach 与 delete 区分 |
+| 跨 Transaction 上下文 | 计划操作 `set_task_record_context` | new / existing / batch、记录键、输入 / 返回、Global 来源、是否保存、支持限制与调用权限 |
+| Parameter | `workflow_get_tasks_hierarchy` 的 `includeParameters`；计划操作 `add_param` / `set_param` / `remove_param` / `reset_parameter_unit`；内置字段用 guide 的 `section=builtin_parameters` | converter 复用、真实类型 / ID / token、保护字段、引用检测、默认值、日志描述标记；纳入整包预览 |
 | Batch / 条件 | 增强共享 Command 与 Field / DataSet / Search 发现工具 | 真实结果 Schema / 主键列、Search criteria mapping、Child Unit、switch OR 语义、嵌套作用域和错误策略 |
 | 依赖功能 | 复用 / 增强公式、DataLoad、DataTransfer、Matrix、Entity、消息 / 模板、插件 / 方法、ImportSetting 工具 | 能配置底层依赖后绑定任务，不只把 ID 填到命令；尚无写工具的功能必须补齐 |
-| 另存 / 发布 / 删除 | `wf_plan_clone / wf_apply_clone_plan / wf_publish_menu / wf_plan_delete`，或配置包对应子操作 | 复制依赖与重绑计划、共享对象保留范围、目标应用、菜单去重、删除影响；应用配置不能误删运行记录 / 外部共享定义 |
-| Scheduler | `wf_get_scheduler_capabilities / wf_get_scheduler_status`，增强 `wf_list_triggers / wf_upsert_trigger` 并支持 enable / disable / delete | runner 健康、OS task 归属 / 冲突、日程校验、下一次运行、部署状态 / 漂移；不提供任意 OS 命令参数 |
-| 运行记录 / 历史 | `wf_list_runs / wf_get_run_record`，增强 `wf_plan_run / wf_start_run` | 配置与运行标识映射、参数、版本、创建 / 加载记录、重复执行规则；启动返回实际受理结果 |
-| 结果及排错 | 增强 `wf_get_run / wf_get_run_logs / integration_reconcile`；新增日志配置检查能力 | 指定历史 Run、节点 / 行 / attempt、分页、日志缺失原因、结果与外部未知状态 |
-| 停止 / 重试 | 增强 `wf_cancel_run / wf_retry_failed / wf_resume_run` | 只操作合法状态、明确停止请求与实际停止、保留快照与幂等边界；不通过清日志重跑 |
-| UI 导航 | `wf_open_editor / wf_open_run_form / wf_open_monitor / wf_open_logs` 或单一白名单 `wf_open_view` | 实际 Host 回执、参数保护、未保存冲突、无 Host 降级；窗口打开与执行分离 |
+| 另存 / 发布 / 删除 | 另存继续用 `workflow_save_as`。发布和删除整个 Workflow 是计划操作 `publish_to_menu`、`delete_workflow` | 复制依赖与重绑计划、共享对象保留范围、目标应用、菜单去重、删除影响；应用配置不能误删运行记录 / 外部共享定义 |
+| Scheduler | 以后的 `workflow_get_scheduler`；写入是计划操作 `upsert_start_trigger` | runner 健康、OS task 归属 / 冲突、日程校验、下一次运行、部署状态 / 漂移；不提供任意 OS 命令参数 |
+| 运行记录 / 历史 | `workflow_list_runs`、`workflow_get_run`、`workflow_start_run` | 配置与运行标识映射、参数、版本、创建 / 加载记录、重复执行规则；启动返回实际受理结果 |
+| 结果及排错 | `workflow_get_run` 的 `section=logs`；`integration_reconcile` | 指定历史 Run、节点 / 行 / attempt、分页、日志缺失原因、结果与外部未知状态 |
+| 停止 / 重试 | `workflow_change_run` | 只操作合法状态、明确停止请求与实际停止、保留快照与幂等边界；不通过清日志重跑 |
+| UI 导航 | `workflow_open` | 实际 Host 回执、参数保护、未保存冲突、无 Host 降级；窗口打开与执行分离 |
 | 刷新 | 增强 `request_workflow_reload` | 合并 / 刷新前检查版本和未保存内容；外部模型变化也能正确刷新 |
 
 工具不能因为需要几十个 UI 字段就返回不受约束的动态 JSON 写入口。可按 Feature / ActionType 使用版本化 Schema 和有类型的 config 对象，内部委托共用 BL；提供批量配置包使 AI 能一次表达完整计划。只读发现与运行写操作按权限分开，工具注册名称、DTO、前端 Host handler、知识引用和集成测试必须成套交付。
@@ -1537,7 +1535,7 @@ D07～D11 是可配置的初始行为，不是 PLM 能力或容量保证。新�
 6. **与恢复和增量一致：** 未知项不随服务重启、租约过期、失败项重试或全量重跑自动重发；后续同一目标的依赖操作按策略等待。未知结果阻止相关增量进度按默认规则提交，独立 Pipeline 可继续；Run 总体不得显示完全成功。
 7. **结果能力边界：** 本地账本防止可控的重复派发，但不能在远端缺少幂等 / 可靠核对能力时消除发送与提交之间的不确定性。正式验收应证明系统保留并能解决这类状态，不要求虚构自动核对，也不接受以停止全部 API 导出作为实现结果。
 
-`wf_resolve_unknown_outcome`、运行 UI 和日志使用同一确定性服务；证据结论、远端 ID、操作者及版本进入审计。已有授权的处理不再增加包内重复确认；任何改变实际业务范围的新运行仍遵守原运行授权契约。
+`workflow_resolve_unknown_outcome`、运行 UI 和日志使用同一确定性服务；证据结论、远端 ID、操作者及版本进入审计。已有授权的处理不再增加包内重复确认；任何改变实际业务范围的新运行仍遵守原运行授权契约。
 
 ### 23.3 首批 SQL Server 时间增量的实施细节
 
@@ -1564,4 +1562,4 @@ D07～D11 是可配置的初始行为，不是 PLM 能力或容量保证。新�
 
 - 数据集成 Phase 2–4（外部系统凭据 / 映射 / ID 映射表 / 管道运行）：依赖 §19 尚未确认的外部事实，且需要新表与后台运行时，无法在不知道对方系统的情况下验证。
 - Scheduler、菜单发布、运行 / 监控 / 日志工具：涉及运行时副作用与新的存储 / 工作进程，需单独设计与测试。
-- 类型 49/50/205/44/45 的详细配置（wf_upsert_step）：各类型配置结构差异大，目前只创建默认命令，由用户在编辑器里补全。
+- 类型 49/50/205/44/45 的详细配置：已由 `workflow_config_one_task` 覆盖（v0.25）；消息 60-63、53、74 等类型以命令服务自身的警告为准，尚未逐一实测。

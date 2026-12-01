@@ -579,7 +579,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             summary = null;
             var ps = options?.Parameters;
             if (ps == null) return ParamsUnavailable;
-            if (string.IsNullOrWhiteSpace(op.Param)) return "param is required: the parameter's field id (from wf_get_definition includeParameters=true), the key of an earlier add_param, or its exact name.";
+            if (string.IsNullOrWhiteSpace(op.Param)) return "param is required: the parameter's field id (from workflow_get_tasks_hierarchy includeParameters=true), the key of an earlier add_param, or its exact name.";
             if (op.Name == null && op.DefaultValue == null && op.BatchLogDescription == null)
                 return "nothing to change: give at least one of name, defaultValue, batchLogDescription.";
             var p = ResolveParam(ps, res, op.Param.Trim(), out var err);
@@ -633,7 +633,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (byName.Count == 1) return byName[0];
             error = byName.Count > 1
                 ? $"more than one parameter is named '{reference}'; use its field id."
-                : $"parameter '{reference}' was not found (use the field id from wf_get_definition includeParameters=true, or the key of an earlier add_param).";
+                : $"parameter '{reference}' was not found (use the field id from workflow_get_tasks_hierarchy includeParameters=true, or the key of an earlier add_param).";
             return null;
         }
 
@@ -644,7 +644,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (options?.DataTransferSettingExists == null)
                 return "the Data Transfer setting cannot be verified in this context.";
             if (!options.DataTransferSettingExists(dataTransferSettingId.Value))
-                return $"Data Transfer setting {dataTransferSettingId.Value} does not exist.";
+                return $"Data Transfer setting {dataTransferSettingId.Value} does not exist for this Workflow (a setting belongs to the Transaction that owns the command; settings of other Transactions cannot be used here).";
             return null;
         }
 

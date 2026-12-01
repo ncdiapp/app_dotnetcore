@@ -1,4 +1,4 @@
-﻿using App.BL.AIAgent.GenericAgent.WorkflowConfig;
+using App.BL.AIAgent.GenericAgent.WorkflowConfig;
 using APP.Components.EntityDto;
 
 namespace APP.BL.Tests.WorkflowConfig;
@@ -224,7 +224,7 @@ public class WorkflowContractCatalogTests
             .Select(a => a.Name)
             .OrderBy(x => x).ToArray();
         Assert.Equal(registered, implemented.OrderBy(x => x).ToArray());
-        Assert.Equal(10, registered.Length);
+        Assert.Equal(12, registered.Length);
     }
     [Fact]
     public void Every_agent_visible_section_fits_the_tool_result_cap()

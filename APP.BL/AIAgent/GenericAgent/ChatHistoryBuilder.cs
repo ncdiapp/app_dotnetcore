@@ -125,13 +125,15 @@ namespace App.BL.AIAgent.GenericAgent
             return turns;
         }
 
+        /// <summary>History-only log of earlier tool calls. Worded so the model does not copy it into replies the user would see.</summary>
+        private const string ToolNotePrefix = "[Internal log of earlier tool calls - history only, never copy or mention this in a reply:";
         private const int MaxToolNoteSteps = 6;
         private const int MaxToolNoteChars = 800;
 
         internal static string ToolNote(JArray? steps)
         {
             if (steps == null || steps.Count == 0) return "";
-            var sb = new StringBuilder("[Tools used this turn:");
+            var sb = new StringBuilder(ToolNotePrefix);
             foreach (var step in steps.OfType<JObject>().Take(MaxToolNoteSteps))
             {
                 var name = step.Value<string>("toolName");
@@ -143,7 +145,7 @@ namespace App.BL.AIAgent.GenericAgent
                 if (sb.Length + line.Length > MaxToolNoteChars) break;
                 sb.Append(line);
             }
-            if (sb.Length == "[Tools used this turn:".Length) return "";
+            if (sb.Length == ToolNotePrefix.Length) return "";
             return sb.Append(']').ToString();
         }
 

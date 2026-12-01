@@ -128,7 +128,7 @@ public class AppTransactionController : SecureBaseController
     [HttpGet]
     public AppTransactionExDto PrepareNewWorkflowAutomation(int? dataSourceFrom = null)
     {
-        // Shared with the App Workflow Agent (wf_plan_configuration create_workflow): one implementation in the business layer.
+        // Shared with the App Workflow Agent (workflow_plan_configuration create_workflow): one implementation in the business layer.
         return WorkflowDefinitionFactory.PrepareNewWorkflowTransaction(dataSourceFrom);
     }
 

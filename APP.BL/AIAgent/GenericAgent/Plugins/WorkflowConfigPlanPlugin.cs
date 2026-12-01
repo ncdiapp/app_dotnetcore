@@ -30,7 +30,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         private const int MaxSummaryChars = 200;
         private const int MaxModelSteps = 12;
 
-        [AgentTool("wf_plan_configuration",
+        [AgentTool("workflow_plan_configuration",
             "Build a configuration PLAN for ONE Workflow (nothing is written). changesJson = JSON array of operations, max 30, applied in order. " +
             "To CREATE a new Workflow make the FIRST operation create_workflow {name,applicationId?} and omit workflowTransactionId: the new Workflow gets the " +
             "default parameters and a root Composition, and the following operations (add_task with parent omitted = root, ...) configure it in the same plan. " +
@@ -39,14 +39,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "attach_task {task,parent?,position?,skip?,continueOnError?,predictValue?} (re-attach an existing/orphan command) | " +
             "detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | " +
             "set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name} | " +
-            "remove_param {param} (deletes a temp parameter; refused while this Workflow's commands still use it) | set_binding {task,dataTransferSettingId} (bind an existing Execute Data Transfer 43 / Call API Operation 59 command to an existing Data Transfer setting) | add_param {key,name,defaultValue?,batchLogDescription?} (new temp parameter: text, no database column) | set_param {param,name?,defaultValue?,batchLogDescription?} (param = field id from wf_get_definition includeParameters=true, an add_param key, or the exact name; the formula token never changes; not available in a plan that creates the Workflow). " +
+            "remove_param {param} (deletes a temp parameter; refused while this Workflow's commands still use it) | set_binding {task,dataTransferSettingId} (bind an existing Execute Data Transfer 43 / Call API Operation 59 command to an existing Data Transfer setting) | add_param {key,name,defaultValue?,batchLogDescription?} (new temp parameter: text, no database column) | set_param {param,name?,defaultValue?,batchLogDescription?} (param = field id from workflow_get_tasks_hierarchy includeParameters=true, an add_param key, or the exact name; the formula token never changes; not available in a plan that creates the Workflow). " +
             "parent omitted = root. Returns planRef, planHash, base revision, per-step preview and the validation result AFTER the change. " +
-            "Plans that would introduce validation errors are rejected. Show the preview to the user, then call wf_apply_configuration_plan.")]
+            "Plans that would introduce validation errors are rejected. Show the preview to the user, then call workflow_apply_configuration_plan.")]
         public string PlanConfiguration(
             AgentToolContext context = null,
             [AgentParam("Workflow TransactionId (configuration id). Required for an existing Workflow; OMIT when the first operation is create_workflow.")] int? workflowTransactionId = null,
             [AgentParam("JSON array of operations (see tool description).", isRequired: true)] string changesJson = null,
-            [AgentParam("Optional: revision returned by wf_get_definition; the plan is rejected when the Workflow changed since.")] string expectedRevision = null)
+            [AgentParam("Optional: revision returned by workflow_get_tasks_hierarchy; the plan is rejected when the Workflow changed since.")] string expectedRevision = null)
         {
             try
             {
@@ -80,11 +80,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     baseParams = WorkflowParameterModel.From(dto);
                     baseRevision = WorkflowRevision.Compute(commands);
                     if (!string.IsNullOrWhiteSpace(expectedRevision) && !string.Equals(expectedRevision.Trim(), baseRevision, StringComparison.OrdinalIgnoreCase))
-                        return ApiIntegrationConfigBL.Fail($"STALE_REVISION: the Workflow changed (current revision {baseRevision}, you had {expectedRevision.Trim()}). Call wf_get_definition again and rebuild the plan.");
+                        return ApiIntegrationConfigBL.Fail($"STALE_REVISION: the Workflow changed (current revision {baseRevision}, you had {expectedRevision.Trim()}). Call workflow_get_tasks_hierarchy again and rebuild the plan.");
                 }
 
                 var simulated = WorkflowChangeApplier.Clone(commands);
-                var change = WorkflowChangeApplier.Apply(simulated, ops, new WorkflowChangeOptions { ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, DataTransferSettingExists = WorkflowConfigPlugin.DataTransferSettingExists, Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
+                var change = WorkflowChangeApplier.Apply(simulated, ops, new WorkflowChangeOptions { ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
                 if (!change.Ok) return ApiIntegrationConfigBL.Fail(change.Error);
 
                 var removalErr = CheckRemovalReferences(context, tid, change.RemovedCommandIds);
@@ -151,7 +151,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         preview.remainingIssues,
                         preview.notices
                     },
-                    NextStep = "Show the user the steps and the validation result. To execute, call wf_apply_configuration_plan with planRef and planHash: " +
+                    NextStep = "Show the user the steps and the validation result. To execute, call workflow_apply_configuration_plan with planRef and planHash: " +
                                "the platform asks the user for confirmation itself. Do not ask a separate confirmation question and never claim the plan was applied before that tool returns."
                 });
             }
@@ -159,7 +159,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("request_workflow_reload",
-            "After wf_apply_configuration_plan succeeded (status applied or partial), ask the open Workflow editor to reload from the database " +
+            "After workflow_apply_configuration_plan succeeded (status applied or partial), ask the open Workflow editor to reload from the database " +
             "(the user may be asked to save or discard unsaved editor changes first). Only works when this chat runs inside the Workflow editor; " +
             "otherwise it returns an error you can ignore. Call it once per applied plan.")]
         public async Task<string> RequestWorkflowReload(AgentToolContext context = null)
@@ -180,7 +180,136 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
-        [AgentTool("wf_save_as",
+        /// <summary>Option keys workflow_config_one_task refuses: structure (type, order, children, rename) belongs to workflow_plan_configuration.</summary>
+        private static readonly string[] StructuralOptionKeys =
+            { "name", "actiontype", "actionflowoforder", "flowoforder", "childactionlist", "commandtransactionid", "id", "commandid" };
+
+        [AgentTool("workflow_config_one_task",
+            "Configure the DETAILS of ONE existing command (task) of the Workflow with the same option rules as the Operation editor: " +
+            "SQL (42, notificationMessage), Command Formula (57, optionsJson.executionFormulaUI), Execute Data Transfer / Call API (43 / 59, optionsJson.dataTransferSettingId of a setting that belongs to THIS Workflow), " +
+            "Send Message / SMS (60-63: notificationSubject, notificationMessage, destination field ids, messageTemplateId), Navigate To Search (53, linkedSearchId), Print From Message Template (74, messageTemplateId), " +
+            "flags linkToUI / isShowOnTopMenu / isAutoExecuteOnFormOpen / isNeedToOpenNewForm, and actionAttribute{...}. " +
+            "It never creates or deletes a command and never changes type, name, order or children: use workflow_plan_configuration for structure. " +
+            "Read the current values first with workflow_get_one_task_config. The PLATFORM shows the user the before/after changes and asks to confirm. " +
+            "Never invent field ids, setting ids or template ids; resolve them from the definition / parameters or ask the user. Does not run the command.")]
+        public async Task<string> ConfigOneTask(
+            AgentToolContext context = null,
+            [AgentParam("Workflow TransactionId; omitted = the Workflow open in the editor.")] int? workflowTransactionId = null,
+            [AgentParam("Command id inside this Workflow (from workflow_get_tasks_hierarchy).", isRequired: true)] int? commandId = null,
+            [AgentParam("SQL body for type 42, or message body for messaging types. NOT for type 57.")] string notificationMessage = null,
+            [AgentParam("JSON object of options (see tool description). Structural keys (name, actionType, childActionList, actionFlowOrder) are refused.")] string optionsJson = null)
+        {
+            try
+            {
+                if (context == null || context.UserId <= 0) return ApiIntegrationConfigBL.Fail("No authenticated user in this chat.");
+                if (!commandId.HasValue || commandId.Value <= 0) return ApiIntegrationConfigBL.Fail("commandId is required.");
+                if (notificationMessage == null && string.IsNullOrWhiteSpace(optionsJson))
+                    return ApiIntegrationConfigBL.Fail("Nothing to change: give notificationMessage and/or optionsJson.");
+                if (!WorkflowConfigPlugin.TryResolveWorkflow(context, workflowTransactionId, out var tid, out var dto, out var err))
+                    return ApiIntegrationConfigBL.Fail(err);
+
+                var own = (dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>())
+                    .FirstOrDefault(c => c?.Id != null && Convert.ToInt32(c.Id) == commandId.Value);
+                if (own == null)
+                    return ApiIntegrationConfigBL.Fail($"Command {commandId} is not a command of Workflow {tid}. Commands of other Transactions cannot be changed here.");
+                if (own.ActionAttribute?.IsWorkflowRootCommand == true)
+                    return ApiIntegrationConfigBL.Fail("The Workflow root command is managed by the platform; change its children with workflow_plan_configuration.");
+
+                JObject opts = null;
+                if (!string.IsNullOrWhiteSpace(optionsJson))
+                {
+                    try { opts = JObject.Parse(optionsJson); }
+                    catch (Exception ex) { return ApiIntegrationConfigBL.Fail("optionsJson is not valid JSON: " + ex.Message); }
+                    foreach (var p in opts.Properties())
+                        if (StructuralOptionKeys.Contains(p.Name.ToLowerInvariant()))
+                            return ApiIntegrationConfigBL.Fail($"optionsJson.{p.Name} is structural and cannot be changed here. Use workflow_plan_configuration (rename_task / reorder / add_task / attach_task ...).");
+                    if (opts["actionAttribute"] is JObject aa && aa.Properties().Any(p => p.Name.Equals("childActionList", StringComparison.OrdinalIgnoreCase)))
+                        return ApiIntegrationConfigBL.Fail("actionAttribute.childActionList is structural. Use workflow_plan_configuration.");
+                    var settingTok = opts["dataTransferSettingId"] ?? opts["DataTransferSettingId"] ?? opts["dataTransferId"] ?? opts["DataTransferId"];
+                    if (settingTok != null && settingTok.Type != JTokenType.Null && int.TryParse(settingTok.ToString(), out var sid) && sid > 0
+                        && !WorkflowConfigPlugin.DataTransferSettingExists(sid, tid))
+                        return ApiIntegrationConfigBL.Fail($"Data Transfer setting {sid} does not exist for this Workflow (a setting belongs to the Transaction that owns the command).");
+                }
+
+                // Before / after through the shared command service (preview = dryRun, nothing is written).
+                var before = JObject.Parse(FormConfigCommandDataTransferService.GetCommandDetail(tid, commandId.Value));
+                if (before.Value<bool?>("ok") != true) return before.ToString();
+                var preview = JObject.Parse(FormConfigCommandDataTransferService.UpsertCommand(tid, commandId, null, null, notificationMessage, optionsJson, false, true));
+                if (preview.Value<bool?>("ok") != true) return preview.ToString();
+
+                var diff = DiffCommand(before["command"] as JObject, preview["proposed"]?["command"] as JObject);
+                var warnings = (preview["warnings"] as JArray)?.Select(w => w.ToString()).ToList() ?? new List<string>();
+                if (diff.Count == 0)
+                    return ApiIntegrationConfigBL.Ok(new { configured = false, message = "The command already has these values; nothing to change.", warnings });
+
+                var onAsk = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnAskUser;
+                if (onAsk == null) return ApiIntegrationConfigBL.Fail("No interactive confirmation channel is available in this chat. Nothing was changed.");
+                var sb = new StringBuilder();
+                sb.Append("Change command ").Append(commandId).Append(" '").Append(own.Name).Append("' (").Append(WorkflowContractCatalog.NameOf(own.ActionType)).Append(") in Workflow ").Append(tid).Append("?\n");
+                foreach (var d in diff.Take(12)) sb.Append("- ").Append(d).Append('\n');
+                if (diff.Count > 12) sb.Append("... and ").Append(diff.Count - 12).Append(" more change(s).\n");
+                if (warnings.Count > 0) sb.Append("Warnings: ").Append(Trunc(string.Join(" | ", warnings.Take(4)), 500)).Append('\n');
+                var evt = new AgentAskUserEvent
+                {
+                    Prompt = sb.ToString().TrimEnd(),
+                    Mode = "single_choice", Ui = "button_group", Layout = "horizontal",
+                    Options = new List<LookupItemDto>
+                    {
+                        new LookupItemDto { Id = "apply", Display = "Apply" },
+                        new LookupItemDto { Id = "cancel", Display = "Cancel" }
+                    }
+                };
+                AgentAskUserResponse resp;
+                try { resp = await onAsk(evt).ConfigureAwait(false); }
+                catch (Exception ex) { return ApiIntegrationConfigBL.Fail("Confirmation failed (" + ex.Message + "). Nothing was changed."); }
+                var sel = resp?.SelectedIds ?? new List<string>();
+                if (resp == null || resp.Cancelled || !(sel.Count == 1 && string.Equals(sel[0], "apply", StringComparison.OrdinalIgnoreCase)))
+                    return ApiIntegrationConfigBL.Ok(new { configured = false, message = "The user did not confirm. Nothing was changed." });
+
+                var saved = JObject.Parse(FormConfigCommandDataTransferService.UpsertCommand(tid, commandId, null, null, notificationMessage, optionsJson, true, false));
+                if (saved.Value<bool?>("ok") != true) return saved.ToString();
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    configured = true,
+                    workflowTransactionId = tid,
+                    commandId,
+                    changes = diff,
+                    warnings,
+                    NextStep = "Call request_workflow_reload once, then tell the user what changed. Use workflow_validate if asked."
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        /// <summary>Human-readable list of changed fields between two DetailCommand objects (top level + actionAttribute).</summary>
+        internal static List<string> DiffCommand(JObject before, JObject after)
+        {
+            var res = new List<string>();
+            if (before == null || after == null) return res;
+            string V(JToken t) => t == null || t.Type == JTokenType.Null ? "(empty)" : Trunc(t.ToString(Formatting.None).Trim('"'), 80);
+            void Cmp(string label, JToken a, JToken b)
+            {
+                if (JToken.DeepEquals(a ?? JValue.CreateNull(), b ?? JValue.CreateNull())) return;
+                res.Add($"{label}: {V(a)} -> {V(b)}");
+            }
+            foreach (var p in after.Properties())
+            {
+                if (p.Name == "actionAttribute")
+                {
+                    var ba = before["actionAttribute"] as JObject; var aa = p.Value as JObject;
+                    if (aa == null) continue;
+                    foreach (var q in aa.Properties())
+                    {
+                        if (q.Name.Equals("childActionList", StringComparison.OrdinalIgnoreCase)) continue; // structure; display names may be re-enriched
+                        Cmp(q.Name, ba?[q.Name], q.Value);
+                    }
+                }
+                else Cmp(p.Name, before[p.Name], p.Value);
+            }
+            return res;
+        }
+
+        [AgentTool("workflow_save_as",
             "Copy a SAVED Workflow into a NEW Workflow with a new name (same as the editor's Save As). The PLATFORM asks the user to confirm; " +
             "the source Workflow is not changed and unsaved editor changes are not copied. Refused when the name already exists in the target Application. " +
             "Returns the new workflowTransactionId. Does not run the Workflow and does not add it to a menu.")]
@@ -199,6 +328,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (name.Length == 0) return ApiIntegrationConfigBL.Fail("newName is required: ask the user for the name of the new Workflow.");
                 if (name.Length > WorkflowChangeApplier.MaxNameChars) return ApiIntegrationConfigBL.Fail($"newName is longer than {WorkflowChangeApplier.MaxNameChars} characters.");
                 int? targetApp = applicationId ?? (dto.SaasApplicationId.HasValue ? Convert.ToInt32(dto.SaasApplicationId) : (int?)null);
+                // Like the editor's Save As dialog, the platform needs a target Application.
+                if (!targetApp.HasValue)
+                    return ApiIntegrationConfigBL.Fail("applicationId is required: this Workflow has no Application of its own. Ask the user which Application the copy belongs to (list_tenant_saas_applications shows the choices).");
                 var problem = CheckTargetApplicationAndName(name, targetApp);
                 if (problem != null) return ApiIntegrationConfigBL.Fail(problem);
 
@@ -206,8 +338,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (onAsk == null) return ApiIntegrationConfigBL.Fail("No interactive confirmation channel is available in this chat. Nothing was copied.");
                 var evt = new AgentAskUserEvent
                 {
-                    Prompt = $"Save Workflow {tid} '{dto.TransactionName}' as a NEW Workflow '{name}'" +
-                             (targetApp.HasValue ? $" in Application {targetApp}" : " (no Application)") +
+                    Prompt = $"Save Workflow {tid} '{dto.TransactionName}' as a NEW Workflow '{name}' in Application {targetApp}" +
                              "?\nThe saved definition is copied; the original is not changed.",
                     Mode = "single_choice", Ui = "button_group", Layout = "horizontal",
                     Options = new List<LookupItemDto>
@@ -224,25 +355,37 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     return ApiIntegrationConfigBL.Ok(new { copied = false, message = "The user did not confirm. Nothing was copied." });
 
                 var res = App.BL.AppApplicationImportBL.SaveAsOneWorkflowAutomation(tid, "", name, targetApp);
-                if (res == null || res.ValidationResult.HasErrors || res.Object == null || TransactionIdOf(res.Object) <= 0)
+                if (res == null || res.ValidationResult.HasErrors)
                     return ApiIntegrationConfigBL.Fail("Save As failed: " + FirstErrors(res?.ValidationResult));
+
+                // The platform does not return the new Workflow; find it by name in the target Application.
+                int newId = 0;
+                try
+                {
+                    var created = (App.BL.AppTransactionBL.RetrieveSaasApplicationWorkflowAutomationList(targetApp) ?? new List<AppTransactionDto>())
+                        .Where(t => t?.Id != null && string.Equals((t.TransactionName ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase))
+                        .Select(t => Convert.ToInt32(t.Id)).OrderByDescending(x => x).FirstOrDefault();
+                    newId = created;
+                }
+                catch { /* reported below as unknown id */ }
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     copied = true,
                     sourceWorkflowTransactionId = tid,
-                    newWorkflowTransactionId = TransactionIdOf(res.Object),
+                    newWorkflowTransactionId = newId > 0 ? (int?)newId : null,
+                    idNote = newId > 0 ? null : "The copy was created but its id could not be looked up; tell the user to find it by name in the Application.",
                     name,
                     applicationId = targetApp,
-                    NextStep = "Tell the user the new Workflow id. Use wf_get_definition / wf_validate on it if asked. The editor stays on the original Workflow."
+                    NextStep = "Tell the user the new Workflow id. Use workflow_get_tasks_hierarchy / workflow_validate on it if asked. The editor stays on the original Workflow."
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
-        [AgentTool("wf_get_configuration_plan",
+        [AgentTool("workflow_get_configuration_plan",
             "Read a configuration plan: status (planned | applying | applied | partial | failed | declined | superseded), preview steps, created ids and the stored result. Read-only.")]
         public string GetConfigurationPlan(
             AgentToolContext context = null,
-            [AgentParam("planRef returned by wf_plan_configuration.", isRequired: true)] string planRef = null)
+            [AgentParam("planRef returned by workflow_plan_configuration.", isRequired: true)] string planRef = null)
         {
             try
             {
@@ -266,14 +409,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
-        [AgentTool("wf_apply_configuration_plan",
-            "Execute a configuration plan built by wf_plan_configuration. The PLATFORM asks the user to approve (you cannot approve for them). " +
+        [AgentTool("workflow_apply_configuration_plan",
+            "Execute a configuration plan built by workflow_plan_configuration. The PLATFORM asks the user to approve (you cannot approve for them). " +
             "Verifies identity, plan hash and that the Workflow is unchanged, writes in order, reads back and validates. " +
             "Safe to call again after status=partial (resumes without duplicating created tasks). Returns the real command ids, the new revision and the validation result.")]
         public async Task<string> ApplyConfigurationPlan(
             AgentToolContext context = null,
-            [AgentParam("planRef returned by wf_plan_configuration.", isRequired: true)] string planRef = null,
-            [AgentParam("planHash returned by wf_plan_configuration (must match the stored plan).", isRequired: true)] string planHash = null)
+            [AgentParam("planRef returned by workflow_plan_configuration.", isRequired: true)] string planRef = null,
+            [AgentParam("planHash returned by workflow_plan_configuration (must match the stored plan).", isRequired: true)] string planHash = null)
         {
             AgentConfigPlanRow row = null;
             int ds = context?.DataSourceId ?? 0;
@@ -286,9 +429,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (row.Status == ConfigPlanStatus.Applied)
                     return ApiIntegrationConfigBL.Ok(new { alreadyApplied = true, row.PlanRef, result = TryJson(row.ResultJson) });
                 if (row.Status == ConfigPlanStatus.Applying)
-                    return ApiIntegrationConfigBL.Fail("This plan is being applied right now (or an earlier apply was interrupted). Check wf_get_configuration_plan before retrying.");
+                    return ApiIntegrationConfigBL.Fail("This plan is being applied right now (or an earlier apply was interrupted). Check workflow_get_configuration_plan before retrying.");
                 if (row.Status != ConfigPlanStatus.Planned && row.Status != ConfigPlanStatus.Partial)
-                    return ApiIntegrationConfigBL.Fail($"Plan status is '{row.Status}' and cannot be applied. Build a new plan with wf_plan_configuration.");
+                    return ApiIntegrationConfigBL.Fail($"Plan status is '{row.Status}' and cannot be applied. Build a new plan with workflow_plan_configuration.");
                 if (DateTime.UtcNow > row.ExpiresAt)
                     return ApiIntegrationConfigBL.Fail("The plan has expired. Re-read the Workflow and build a new plan.");
 
@@ -296,7 +439,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (!string.Equals(expectedHash, row.PlanHash, StringComparison.OrdinalIgnoreCase))
                     return ApiIntegrationConfigBL.Fail("PLAN_INTEGRITY: the stored plan does not match its hash; refusing to apply.");
                 if (string.IsNullOrWhiteSpace(planHash) || !string.Equals(planHash.Trim(), row.PlanHash, StringComparison.OrdinalIgnoreCase))
-                    return ApiIntegrationConfigBL.Fail("planHash does not match the plan the user was shown. Use the planHash returned by wf_plan_configuration.");
+                    return ApiIntegrationConfigBL.Fail("planHash does not match the plan the user was shown. Use the planHash returned by workflow_plan_configuration.");
 
                 var ops = WorkflowChangeApplier.ParseOps(row.PlanJson, out var opsErr);
                 if (ops == null) return ApiIntegrationConfigBL.Fail("Stored plan is unreadable: " + opsErr);
@@ -332,14 +475,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         {
                             if (row.Status == ConfigPlanStatus.Planned)
                                 AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Superseded, null, null);
-                            return ApiIntegrationConfigBL.Fail($"CONFLICT: the Workflow changed after the plan was built (plan base {row.BaseRevision}, now {currentRevision}). Nothing was written. Re-read it with wf_get_definition and build a new plan.");
+                            return ApiIntegrationConfigBL.Fail($"CONFLICT: the Workflow changed after the plan was built (plan base {row.BaseRevision}, now {currentRevision}). Nothing was written. Re-read it with workflow_get_tasks_hierarchy and build a new plan.");
                         }
                     }
                 }
 
                 // Dry run on a clone: the real application below runs the identical code.
                 var sim = WorkflowChangeApplier.Clone(commands);
-                var simResult = WorkflowChangeApplier.Apply(sim, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, DataTransferSettingExists = WorkflowConfigPlugin.DataTransferSettingExists, Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
+                var simResult = WorkflowChangeApplier.Apply(sim, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
                 if (!simResult.Ok) return ApiIntegrationConfigBL.Fail("The plan no longer applies cleanly: " + simResult.Error);
 
                 // Callers in other Workflows may have been added since the plan was built: check again before anything is written.
@@ -364,6 +507,18 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         });
                     }
                     AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, row.Status, null, null, markConfirmed: true, confirmedByUserId: context.UserId);
+
+                    // The user may have taken a while: check again that the Workflow is still what the preview was built on.
+                    if (!creating && row.Status == ConfigPlanStatus.Planned
+                        && WorkflowConfigPlugin.TryResolveWorkflow(context, row.ObjectId, out _, out var dtoNow, out _))
+                    {
+                        var nowRevision = WorkflowRevision.Compute((dtoNow.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList());
+                        if (!string.Equals(nowRevision, row.BaseRevision, StringComparison.OrdinalIgnoreCase))
+                        {
+                            AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Superseded, null, null);
+                            return ApiIntegrationConfigBL.Fail($"CONFLICT: the Workflow changed while the plan was waiting for approval (plan base {row.BaseRevision}, now {nowRevision}). Nothing was written. Re-read it with workflow_get_tasks_hierarchy and build a new plan.");
+                        }
+                    }
                 }
 
                 if (!AgentConfigPlanStore.TryTransition(row.PlanRef, ds, ConfigPlanStatus.Applying, ConfigPlanStatus.Planned, ConfigPlanStatus.Partial))
@@ -418,7 +573,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (fresh == null) return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial, "Could not reload the Workflow.");
                 var freshCommands = fresh.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>();
                 var freshParams = creating && needCreateWorkflow ? null : WorkflowParameterModel.From(fresh);
-                var real = WorkflowChangeApplier.Apply(freshCommands, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, DataTransferSettingExists = WorkflowConfigPlugin.DataTransferSettingExists, Parameters = freshParams });
+                var real = WorkflowChangeApplier.Apply(freshCommands, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), Parameters = freshParams });
                 if (!real.Ok) return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial, "Applying the operations failed: " + real.Error);
                 var paramsWritten = freshParams == null ? 0 : WorkflowParameterModel.WriteBack(fresh, freshParams);
 
@@ -469,7 +624,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         .Select(i => new { i.Severity, i.Code, i.CommandId, message = Trunc(i.Message, 160) }).ToList(),
                     treeNodeCount = tree.NodeCount,
                     orphanCommandIds = tree.OrphanCommandIds,
-                    NextStep = "Report the result honestly (counts, ids, validation). If this chat runs inside the Workflow editor, call request_workflow_reload once so the editor shows the change. Call wf_get_definition if the user wants to see the resulting tree."
+                    NextStep = "Report the result honestly (counts, ids, validation). If this chat runs inside the Workflow editor, call request_workflow_reload once so the editor shows the change. Call workflow_get_tasks_hierarchy if the user wants to see the resulting tree."
                 };
                 var resultJson = JsonConvert.SerializeObject(result);
                 AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Applied, JsonConvert.SerializeObject(created), resultJson, markApplied: true);
@@ -519,7 +674,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             var first = refs.Take(3).Select(r => $"command {r.TargetCommandId} is run by Workflow {r.OwnerTransactionId}" +
                 (string.IsNullOrWhiteSpace(r.OwnerName) ? "" : $" '{r.OwnerName}'") + $" (command {r.OwnerCommandId})");
             return $"REMOVAL_REFERENCED: {refs.Count} reference(s) from other Workflows would break: {string.Join("; ", first)}" +
-                   (refs.Count > 3 ? "; ..." : "") + ". Nothing was planned. Use detach instead, or change those Workflows first (see wf_where_used).";
+                   (refs.Count > 3 ? "; ..." : "") + ". Nothing was planned. Use detach instead, or change those Workflows first (see workflow_get_where_used_by_other_workflows).";
         }
 
         private static int TransactionIdOf(AppTransactionExDto dto)
@@ -541,7 +696,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             return CheckTargetApplicationAndName(op.Name, op.ApplicationId);
         }
 
-        /// <summary>Shared by create_workflow and wf_save_as: the Application must be visible to the user, and the name must be free in it.</summary>
+        /// <summary>Shared by create_workflow and workflow_save_as: the Application must be visible to the user, and the name must be free in it.</summary>
         private static string CheckTargetApplicationAndName(string rawName, int? applicationId)
         {
             var op = new { Name = rawName, ApplicationId = applicationId };
@@ -641,13 +796,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 error = message,
                 createdCommandIds = created,
                 note = anyWritten
-                    ? "Some commands were already created and are kept (unreferenced until the plan completes). Nothing was rolled back. Call wf_apply_configuration_plan again with the same planRef/planHash to resume, or rebuild the plan."
+                    ? "Some commands were already created and are kept (unreferenced until the plan completes). Nothing was rolled back. Call workflow_apply_configuration_plan again with the same planRef/planHash to resume, or rebuild the plan."
                     : "Nothing was written."
             };
             var json = JsonConvert.SerializeObject(result);
             AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, status, created.Count > 0 ? JsonConvert.SerializeObject(created) : null, json);
             return ApiIntegrationConfigBL.Fail(message + (anyWritten
-                ? " (partially applied: created commands " + string.Join(", ", created.Select(kv => kv.Key + "=" + kv.Value)) + "; call wf_apply_configuration_plan again to resume)"
+                ? " (partially applied: created commands " + string.Join(", ", created.Select(kv => kv.Key + "=" + kv.Value)) + "; call workflow_apply_configuration_plan again to resume)"
                 : " (nothing was written)"));
         }
 

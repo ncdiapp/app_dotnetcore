@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Linq;
 using App.BL;
 using App.BL.AIAgent.GenericAgent.ConfigPlan;
@@ -323,11 +323,11 @@ public class WorkflowChangeSetTests
     public void Contract_marks_plan_tools_implemented_and_unbuilt_tools_planned()
     {
         string Status(string tool) => WorkflowContractCatalog.ToolInventory.First(t => t.Tool == tool).Status;
-        Assert.Equal("implemented", Status("wf_plan_configuration"));
-        Assert.Equal("implemented", Status("wf_apply_configuration_plan"));
-        Assert.Equal("implemented", Status("wf_get_configuration_plan"));
-        Assert.DoesNotContain(WorkflowContractCatalog.ToolInventory, t => t.Tool == "wf_create_workflow");   // creation is an op of the plan, not a separate tool
-        Assert.Equal("planned", Status("wf_upsert_step"));
+        Assert.Equal("implemented", Status("workflow_plan_configuration"));
+        Assert.Equal("implemented", Status("workflow_apply_configuration_plan"));
+        Assert.Equal("implemented", Status("workflow_get_configuration_plan"));
+        Assert.DoesNotContain(WorkflowContractCatalog.ToolInventory, t => t.Tool == "workflow_create_workflow");   // creation is an op of the plan, not a separate tool
+        Assert.Equal("implemented", Status("workflow_config_one_task"));
     }
 
     // ── create_workflow ────────────────────────────────────────────────────
