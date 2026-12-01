@@ -360,6 +360,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch { return false; }
         }
 
+        internal static int? DataTransferSettingTransferType(int id)
+        {
+            try
+            {
+                var d = App.BL.AppTransactionDataTransferSettingBL.RetrieveOneAppTransactionDataTransferSettingExDto(id);
+                if (d?.TransferTypeId == null) return null;
+                return Convert.ToInt32(d.TransferTypeId);
+            }
+            catch { return null; }
+        }
+
         internal static int? ReadHostWorkflowId(AgentToolContext context)
         {
             var hostJson = FormHostContextStore.Get(context?.ChatSessionKey);

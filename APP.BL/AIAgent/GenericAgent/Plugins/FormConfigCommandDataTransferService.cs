@@ -379,7 +379,6 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
 
                 if (description != null) dto.Description = description;
-                if (internalCode != null) dto.InternalCode = internalCode;
                 if (transferTypeId.HasValue)
                 {
                     if (!IsValidTransferType(transferTypeId.Value))
@@ -394,6 +393,28 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 else if (isCreate && !dto.TransferTypeId.HasValue)
                 {
                     dto.TransferTypeId = (int)EmAppTransactionDataTransferType.FromDataModelToDataModel;
+                }
+
+                // API types store settingParameterId in InternalCode (int string). Accept actionCode and resolve.
+                if (internalCode != null)
+                {
+                    var tForApi = dto.TransferTypeId ?? (int)EmAppTransactionDataTransferType.FromDataModelToDataModel;
+                    if ((tForApi == (int)EmAppTransactionDataTransferType.FromApiToDataModel
+                         || tForApi == (int)EmAppTransactionDataTransferType.FromDataModelToApi)
+                        && !string.IsNullOrWhiteSpace(internalCode)
+                        && !int.TryParse(internalCode.Trim(), out _))
+                    {
+                        var api = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDtoByActionCode(internalCode.Trim());
+                        if (api?.Id == null)
+                            return Fail(
+                                "internalCode must be the API settingParameterId (integer string) or a known actionCode. " +
+                                "'" + internalCode.Trim() + "' was not found. Use api_cfg_get_api / api_cfg_list_apis.");
+                        dto.InternalCode = Convert.ToInt32(api.Id).ToString();
+                    }
+                    else
+                    {
+                        dto.InternalCode = internalCode;
+                    }
                 }
 
                 if (destinationTransactionId.HasValue) dto.DestinationTransactionId = destinationTransactionId;
@@ -432,19 +453,31 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         if (m == null || m.Type == JTokenType.Null) continue;
                         if (m.Value<bool?>("delete") == true) continue;
 
+                        var jsonPath = m.Value<string>("jsonPropertyPathName")
+                                ?? m.Value<string>("jsonPath")
+                                ?? m.Value<string>("sourceFieldName")
+                                ?? m.Value<string>("jsonPropertyPath")
+                                ?? "";
+                        var sourceFieldId = m.Value<int?>("sourceFieldId") ?? m.Value<int?>("sourceFiledId");
+                        var targetFieldId = m.Value<int?>("targetFieldId") ?? m.Value<int?>("targetFiledId");
+                        var explicitBlank = m.Value<bool?>("isBlankTargetField") ?? m.Value<bool?>("isResponseMapping");
+                        // Call API (type 4) After Publish = API response → DM field: json path + targetFieldId, no source field.
+                        // Default IsBlankTargetField=true so rows appear on the After Publish tab (not empty Before Publish).
+                        var tMap = dto.TransferTypeId ?? 0;
+                        var defaultResponseRow = tMap == (int)EmAppTransactionDataTransferType.FromDataModelToApi
+                            && !string.IsNullOrWhiteSpace(jsonPath)
+                            && targetFieldId.HasValue
+                            && !sourceFieldId.HasValue
+                            && string.IsNullOrWhiteSpace(m.Value<string>("name"));
                         var mapDto = new AppTransactionSaveAsMappingExDto
                         {
                             TransactionId = dto.TransactionId ?? transactionId,
-                            SourceFiledId = m.Value<int?>("sourceFieldId") ?? m.Value<int?>("sourceFiledId"),
-                            TargetFiledId = m.Value<int?>("targetFieldId") ?? m.Value<int?>("targetFiledId"),
+                            SourceFiledId = sourceFieldId,
+                            TargetFiledId = targetFieldId,
                             MappingUnitId = m.Value<int?>("mappingUnitId"),
                             Name = m.Value<string>("name") ?? "",
-                            JsonPropertyPathName = m.Value<string>("jsonPropertyPathName")
-                                ?? m.Value<string>("jsonPath")
-                                ?? "",
-                            IsBlankTargetField = m.Value<bool?>("isBlankTargetField")
-                                ?? m.Value<bool?>("isResponseMapping")
-                                ?? false
+                            JsonPropertyPathName = jsonPath,
+                            IsBlankTargetField = explicitBlank ?? defaultResponseRow
                         };
                         // Runtime transfer keys by MappingUnitId (= source field's unit). Infer when Agent omits it.
                         if (!mapDto.MappingUnitId.HasValue && mapDto.SourceFiledId.HasValue)
@@ -480,12 +513,21 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         "or find_fields(name, transactionId=destinationTransactionId).");
                 }
 
+                // Type 3 is valid for Execute Data Transfer (43). Call API (59) requires type 4 — soft warnings were ignored.
+                var callApiTypeWarning =
+                    dto.TransferTypeId == (int)EmAppTransactionDataTransferType.FromApiToDataModel
+                        ? "CALL_API_WRONG_TRANSFER_TYPE: transferTypeId=3 will NOT show in Call API (59) UI and is the wrong kind for GET→current form. " +
+                          "For Call API use transferTypeId=4 on the receiving form (transactionId=that DM); After Publish: isResponseMapping=true + jsonPropertyPathName + targetFieldId. " +
+                          "Type 3 is only for Execute Data Transfer (43)."
+                        : null;
+
                 if (dryRun == true || confirmed != true)
                 {
                     return Ok(new
                     {
                         preview = true,
                         message = "Preview only. ask_user then confirmed=true.",
+                        warning = callApiTypeWarning,
                         proposed = new
                         {
                             action = isCreate || dto.IsNew ? "create" : "update",
@@ -553,6 +595,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     dataTransferId = savedId,
                     mappingApplyNote,
                     commandBind,
+                    warning = callApiTypeWarning,
                     changed = new[] { new { type = "dataTransfer", id = savedId } },
                     NextStep = nextStep
                 });
@@ -693,9 +736,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 {
                     FromDataModelToDataModel = "Rows: sourceFieldId (from TX) + targetFieldId (destination TX). transferTypeId=2, destinationTransactionId required. Load destinationFields from get_data_transfer_detail / upsert preview before mapping.",
                     FromDataModelToMessageTemplate = "Rows: sourceFieldId + name (template token). transferTypeId=1. internalCode may identify template.",
-                    FromApiToDataModel = "Rows: jsonPropertyPathName (API) + targetFieldId (DM). transferTypeId=3. internalCode = API operation id. destinationTransactionId = target DM.",
-                    FromDataModelToApi = "Rows mix: (1) name=API input param + sourceFieldId; (2) jsonPropertyPathName + sourceFieldId for payload; (3) isBlankTargetField=true + jsonPropertyPathName + targetFieldId for response. transferTypeId=4. internalCode = API operation id. Call get_data_transfer_detail after create to see targetApiInputParameters / structure."
+                    FromApiToDataModel = "Rows: jsonPropertyPathName (API) + targetFieldId (DM). transferTypeId=3. internalCode = API operation id. destinationTransactionId = target DM. NOT for Call API Operation (59) UI — that editor stays empty for type 3.",
+                    FromDataModelToApi = "REQUIRED for Call API Operation (59). Rows: (1) name=API input param + sourceFieldId (Before); (2) jsonPropertyPathName + sourceFieldId for request payload (Before); (3) isBlankTargetField/isResponseMapping=true + jsonPropertyPathName + targetFieldId for API response→field (After Publish). transferTypeId=4. internalCode = API settingParameterId."
                 },
+                callApiNote = "Call API task mapping UI (Before/After Publish) only initializes for transferTypeId=4. Type 3 Api→DM looks empty there even if mappings exist in the database.",
                 targetApiInputParameters = dto?.TargetApiInputParameterList,
                 hasPayloadStructure = dto?.TargetApiPayloadDataStructure != null,
                 hasResponseStructure = dto?.TargetApiResponseDataStructure != null
@@ -811,10 +855,24 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     "Invalid sourceFieldId(s) not on source transaction " + dto.TransactionId + ": " +
                     string.Join(",", badSrc.Distinct()) + ".");
             if (badDest.Count > 0)
-                errors.Add(
-                    "Invalid targetFieldId(s) not on destination transaction " + dto.DestinationTransactionId + ": " +
-                    string.Join(",", badDest.Distinct()) +
-                    ". UI shows raw numbers when id is missing from To Data Model.");
+            {
+                if (tType == (int)EmAppTransactionDataTransferType.FromDataModelToApi)
+                {
+                    errors.Add(
+                        "Invalid targetFieldId(s) not on Call API command-owner (current form) transaction " +
+                        dto.TransactionId + ": " + string.Join(",", badDest.Distinct()) +
+                        ". After Publish maps API RESPONSE into the CURRENT form fields. " +
+                        "To fill another Data Model, create the Call API Data Transfer with transactionId=<that DM> " +
+                        "(or attach_external its Call API task). Type 3 Api→DM is not the Call API (59) editor path.");
+                }
+                else
+                {
+                    errors.Add(
+                        "Invalid targetFieldId(s) not on destination transaction " + dto.DestinationTransactionId + ": " +
+                        string.Join(",", badDest.Distinct()) +
+                        ". UI shows raw numbers when id is missing from To Data Model.");
+                }
+            }
             if (copied.Count > 0)
                 errors.Add(
                     "DM→DM cannot use the same id for source and target across different transactions (" +

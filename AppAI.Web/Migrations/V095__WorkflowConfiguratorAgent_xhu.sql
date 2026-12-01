@@ -699,6 +699,29 @@ GO
 UPDATE dbo.AppAgentSkillSet
 SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
 
+FULL API RESPONSE DATA MODEL (DEFAULT — NO SIMPLIFIED TABLES)
+- Default when creating a new local Data Model / tables for API import: store the FULL payload of the chosen API sample response (api_cfg_get_api jsonSampleData / sampleResponse), not a short "key fields" subset.
+- Before propose_schema / create_database_table: call api_cfg_get_api, read the entire sample JSON, enumerate every property (including nested objects/arrays such as TabFieldValues.* and child collections). Flatten nested object properties onto the root entity when they are scalar; model repeating arrays as child tables. Include null-valued keys from the sample — they are still part of the contract.
+- Forbidden by default: propose_schema requirements that list only a handful of columns (e.g. ProductReferenceId, StyleNo, Nomenclature, Division…) while omitting most sample keys. That is a simplified table and must not be the first proposal.
+- Only omit or collapse fields when the user explicitly asks for a simplified / subset model after seeing the full field list. If unsure, ask_user whether to keep FULL sample fields or a subset — default choice presented first must be FULL.
+- When showing the Data Model gate or ConfirmSchema preview, state that the design is based on the full API sample response (actionCode + field count), not a simplified import demo.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%FULL API RESPONSE DATA MODEL (DEFAULT — NO SIMPLIFIED TABLES)%');
+GO
+
+-- Strengthen LOCAL STORE bullet so first-read agents also see the full-response rule next to derive-shape guidance.
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- Derive the store shape from the API response (api_cfg_get_api / sample JSON paths such as ProductReferenceId, StyleNo, Nomenclature, ...). Do not invent a destination that search_platform / get_existing_transactions / get_transaction_details cannot find.',
+ N'- Derive the store shape from the FULL api_cfg_get_api sample JSON (jsonSampleData / sampleResponse)—every property, including nested TabFieldValues.* and child arrays—not a short example list like ProductReferenceId/StyleNo/Nomenclature only. Do not invent a destination that search_platform / get_existing_transactions / get_transaction_details cannot find.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%- Derive the store shape from the API response (api_cfg_get_api / sample JSON paths such as ProductReferenceId, StyleNo, Nomenclature, ...).%';
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
 REAL ITERATION TASK (NOT SQL BATCH)
 - After Call API (59) exists, enable Iteration with workflow_config_one_task optionsJson.actionAttribute: IsBatchCommand=true plus a real BatchCommandSourceFromType (1 DataSet / 2 Search / 3 ChildUnit) and the matching source ids/field names. Then workflow_get_one_task_config and confirm IsBatchCommand is true before telling the user Iteration is done.
 - Never attach or leave an Execute SQL (42) task whose SQL is SELECT ... FROM (VALUES (...)) of hard-coded reference ids and call that an Iteration Task or "batch import". Prefer remove_task / detach on such fakes when replacing with Call API + Iteration.
@@ -746,4 +769,83 @@ SET SystemPrompt = REPLACE(SystemPrompt,
  N'- Do NOT duplicate the platform Apply/Cancel prompt in chat text before workflow_apply_configuration_plan, workflow_config_one_task or workflow_save_as. Still MUST use ask_user with optionsJson for business choices (which API, which Data Model, create vs reuse, fix vs keep) BEFORE building those plans. Never skip ask_user and jump straight to Apply when the API or destination is ambiguous.')
 WHERE AgentCode = N'app-workflow-configurator'
   AND SystemPrompt LIKE N'%- Do NOT ask your own Apply / yes-no question in text before workflow_apply_configuration_plan%';
+GO
+
+-- file_read for commands-knowledge.md (required by Form Config upsert_data_transfer).
+DECLARE @AgentIdFiles int;
+SELECT @AgentIdFiles = AgentID FROM dbo.AppAgentSkillSet WHERE AgentCode = N'app-workflow-configurator';
+
+IF @AgentIdFiles IS NOT NULL
+   AND EXISTS (SELECT 1 FROM dbo.AppAgentToolLibrary WHERE LibraryKey = N'agent-files')
+   AND NOT EXISTS (SELECT 1 FROM dbo.AppAgentLibrarySubscription WHERE AgentID = @AgentIdFiles AND LibraryKey = N'agent-files')
+    INSERT INTO dbo.AppAgentLibrarySubscription (AgentID, LibraryKey) VALUES (@AgentIdFiles, N'agent-files');
+
+IF @AgentIdFiles IS NOT NULL
+   AND EXISTS (SELECT 1 FROM dbo.AppAgentLibrarySubscription WHERE AgentID = @AgentIdFiles AND LibraryKey = N'agent-files')
+BEGIN
+    INSERT INTO dbo.AppAgentToolExclusion (LibraryKey, ToolName, AgentID)
+    SELECT N'agent-files', v.ToolName, @AgentIdFiles
+    FROM (VALUES
+        (N'file_write'), (N'file_delete'), (N'file_mkdir'), (N'file_list'), (N'execute_agent_sql_file')
+    ) v(ToolName)
+    WHERE EXISTS (SELECT 1 FROM dbo.AppAgentLibraryTool t WHERE t.LibraryKey = N'agent-files' AND t.ToolName = v.ToolName)
+      AND NOT EXISTS (
+        SELECT 1 FROM dbo.AppAgentToolExclusion x
+        WHERE x.AgentID = @AgentIdFiles AND x.LibraryKey = N'agent-files' AND x.ToolName = v.ToolName);
+END
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+COMMANDS KB BEFORE DATA TRANSFER
+- upsert_data_transfer prefers that commands-knowledge.md is available for this skill. The platform auto-loads it when missing; you may still call file_read path=source/commands-knowledge.md once. If you still get COMMANDS_KB_REQUIRED, file_read that path once and retry — never switch to manual editor steps because of that error.
+- Call API Operation (59) mapping UI (Before/After Publish) requires transferTypeId=4 (DataModel→Api), NOT type 3. Response→field rows MUST set isBlankTargetField or isResponseMapping true with jsonPropertyPathName + targetFieldId (After Publish tab). Type 3 Api→DM settings look empty in that Call API editor even when 50+ rows exist in the database.
+- For Call API (59): internalCode = API settingParameterId integer string (e.g. "56"). Prefer get_data_transfer_detail after create to confirm hasResponseStructure and ApiResponseMappingList. find_fields / get_unit_fields for destination DM fields must pass transactionId=destination Data Model (unit ids on Product Management are not on the Workflow TX).
+- Type 3 Api→DM is only for Execute Data Transfer (43) / standalone Api→DM — do not bind type 3 to Call API (59).
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%COMMANDS KB BEFORE DATA TRANSFER%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+CALL API GET → CURRENT FORM (NOT TYPE 3)
+- A Transaction/Form CAN call a GET API and put the RESPONSE into the CURRENT form. That is Call API (59) with transferTypeId=4: Before Publish = request/params (often empty for GET); After Publish = API response JSON → current form fields (isBlankTargetField/isResponseMapping=true). The setting''s transactionId MUST be the form that receives the data (command-owner).
+- Do NOT use transferTypeId=3 (Api→DM) for Call API (59). Type 3 is a different Data Transfer kind (destinationTransactionId = another TX) and the Call API editor will show an empty mapping grid. Ignore older prompt lines that say "type 3/4" or "type 3 then add_task 59".
+- Workflow importing into another Data Model (e.g. PLM Product Management): create the Call API Data Transfer + command ON that Data Model (transactionId=destination), map After Publish to ITS fields, then Workflow attach_external that command — or ask_user which form owns the Call API. Never upsert_data_transfer(transferTypeId=3) on the Workflow and bind it to actionType 59.
+- If upsert_data_transfer returns WARNING about type 3 / Call API UI, treat it as a hard failure: delete/recreate as type 4 on the correct transactionId; do not apply a type 3 setting to Call API.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%CALL API GET → CURRENT FORM (NOT TYPE 3)%');
+GO
+
+-- Scrub older bullets that still tell the model to use type 3 for Call API.
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- Only after destinationTransactionId and field ids exist: upsert_data_transfer (type 3) then add_task actionType 59. Skipping the local store and attaching an old Execute SQL (42) orphan is forbidden.',
+ N'- Only after the receiving Data Model exists: upsert_data_transfer transferTypeId=4 on THAT transaction (After Publish response→field mappings), then Workflow add_task 59 / attach_external. Never type 3 for Call API. Skipping the local store and attaching an old Execute SQL (42) orphan is forbidden.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%- Only after destinationTransactionId and field ids exist: upsert_data_transfer (type 3) then add_task actionType 59.%';
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- get_data_transfers on the open Workflow often returns []. For Call API import that means create the mapping setting for the Call API task: upsert_data_transfer with transactionId = the Workflow, transferTypeId 3 or 4, destinationTransactionId = target Data Model, internalCode = API operation id, mappings via find_fields on the destination; then add_task actionType 59 with that id. Do not narrate this as a separate "Data Transfer step" the user must approve first.',
+ N'- get_data_transfers on the open Workflow often returns []. For Call API import: upsert_data_transfer transferTypeId=4 on the receiving Data Model (transactionId=that DM), After Publish isResponseMapping rows from find_fields on that DM, internalCode=API settingParameterId; then Workflow add_task 59 with set_binding or attach_external. Never transferTypeId 3 for Call API. Do not narrate mapping as a separate business step.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%- get_data_transfers on the open Workflow often returns []. For Call API import that means create the mapping setting for the Call API task: upsert_data_transfer with transactionId = the Workflow, transferTypeId 3 or 4%';
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+KEEP DRIVING THE IMPORT PIPELINE (ask_user to continue)
+- After you finish a major import milestone (API confirmed, or local Data Model created/chosen), do NOT stop with a long "do the rest in the Workflow Editor" guide. Immediately ask_user: configure the next Workflow step now? Options must include at least: configure_call_api_now (Call API task with Data Transfer mapping + Iteration if needed), pause_here, other_describe.
+- When the user already said "config the workflow", "help me do the workflow", "do the next steps", or similar: treat that as consent to continue — call tools (file_read KB → upsert_data_transfer → plan add_task 59 → Iteration) without waiting for another nudge. Only stop for decision gates, platform Apply/Revise, or a real tool gap.
+- Forbidden after a tool failure you can fix: dumping manual UI click-paths and ending the turn. Fix (e.g. COMMANDS_KB_REQUIRED → file_read → retry) or ask_user with concrete options; do not abandon the agent path.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%KEEP DRIVING THE IMPORT PIPELINE (ask_user to continue)%');
 GO

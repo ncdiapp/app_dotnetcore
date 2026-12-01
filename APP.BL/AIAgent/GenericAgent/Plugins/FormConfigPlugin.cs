@@ -50,12 +50,30 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             AgentToolContext context,
             [AgentParam("Unit id from HostContext / get_current_transaction_config / find_fields.")] int? unitId = null,
             [AgentParam("Unit display or table name when unitId is unknown.")] string unitName = null,
-            [AgentParam("Required when HostContext is multi-transaction and unitId alone is ambiguous.")] int? transactionId = null)
+            [AgentParam("Required when HostContext is multi-transaction and unitId alone is ambiguous. On Workflow surface, pass destination Data Model transactionId when unitId is on that DM.")] int? transactionId = null)
         {
             if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
                 return Fail(err);
             try
             {
+                // Destination DM units (e.g. Product Management) are not on the open Workflow TX.
+                // If unitId is known but missing here, resolve its owning Transaction on Workflow surface.
+                if (unitId.HasValue && unitId.Value > 0 && !transactionId.HasValue)
+                {
+                    try
+                    {
+                        var unitEntity = AppTransactionBL.RetrieveOneAppTransactionUnitEntity(unitId.Value);
+                        var ownerTxn = unitEntity?.TransactionId != null ? Convert.ToInt32(unitEntity.TransactionId) : 0;
+                        if (ownerTxn > 0 && ownerTxn != txnId
+                            && TryAllowWorkflowPeerTransaction(context, ownerTxn, out var peerTxn, out _))
+                            txnId = peerTxn;
+                    }
+                    catch
+                    {
+                        // keep resolved txnId; fail below with a clear message if unit still missing
+                    }
+                }
+
                 AppCacheManagerBL.RefreshOnetHierarchyTranscation(txnId);
                 var tx = AppTransactionBL.GetHierarchyTranscationFromDatabase(txnId);
                 if (tx == null) return Fail($"Transaction {txnId} not found.");
@@ -75,7 +93,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     unit = meta?.Unit;
                 }
                 if (unit == null || meta == null)
+                {
+                    if (unitId.HasValue)
+                    {
+                        try
+                        {
+                            var unitEntity = AppTransactionBL.RetrieveOneAppTransactionUnitEntity(unitId.Value);
+                            var ownerTxn = unitEntity?.TransactionId != null ? Convert.ToInt32(unitEntity.TransactionId) : 0;
+                            if (ownerTxn > 0 && ownerTxn != txnId)
+                                return Fail(
+                                    $"Unit {unitId.Value} belongs to transaction {ownerTxn}, not {txnId}. " +
+                                    "Pass transactionId=" + ownerTxn + " (destination Data Model) with this unitId.");
+                        }
+                        catch { /* fall through */ }
+                    }
                     return Fail("Unit not found. Pass unitId from find_fields or get_current_transaction_config.");
+                }
 
                 var fields = (unit.AppTransactionFieldList ?? Enumerable.Empty<AppTransactionFieldExDto>())
                     .Select(f => SummarizeField(f, meta))
@@ -468,7 +501,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("If true, never persist.")] bool? dryRun = null,
             [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
         {
-            var kbErr = AgentCommandsKbSessionStore.RequireLoadedOrError(context?.ChatSessionKey);
+            var kbErr = AgentCommandsKbSessionStore.EnsureLoadedOrError(context);
             if (kbErr != null) return Fail(kbErr);
             if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
                 return Fail(err);
@@ -545,7 +578,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("If true, never persist.")] bool? dryRun = null,
             [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
         {
-            var kbErr = AgentCommandsKbSessionStore.RequireLoadedOrError(context?.ChatSessionKey);
+            var kbErr = AgentCommandsKbSessionStore.EnsureLoadedOrError(context);
             if (kbErr != null) return Fail(kbErr);
             if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
                 return Fail(err);
@@ -640,7 +673,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("If true, never persist.")] bool? dryRun = null,
             [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
         {
-            var kbErr = AgentCommandsKbSessionStore.RequireLoadedOrError(context?.ChatSessionKey);
+            var kbErr = AgentCommandsKbSessionStore.EnsureLoadedOrError(context);
             if (kbErr != null) return Fail(kbErr);
             if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
                 return Fail(err);
@@ -709,7 +742,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("If true, never persist.")] bool? dryRun = null,
             [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
         {
-            var kbErr = AgentCommandsKbSessionStore.RequireLoadedOrError(context?.ChatSessionKey);
+            var kbErr = AgentCommandsKbSessionStore.EnsureLoadedOrError(context);
             if (kbErr != null) return Fail(kbErr);
             if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
                 return Fail(err);
@@ -786,7 +819,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("If true, never persist.")] bool? dryRun = null,
             [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
         {
-            var kbErr = AgentCommandsKbSessionStore.RequireLoadedOrError(context?.ChatSessionKey);
+            var kbErr = AgentCommandsKbSessionStore.EnsureLoadedOrError(context);
             if (kbErr != null) return Fail(kbErr);
             if (!unitId.HasValue) return Fail("unitId is required.");
             if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))

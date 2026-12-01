@@ -79,6 +79,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public List<WorkflowParam> Parameters { get; set; }
         /// <summary>True when a Data Transfer setting with that id exists (required for add_task 43 / 59 and set_binding; preview and apply use the same resolver).</summary>
         public Func<int, bool> DataTransferSettingExists { get; set; }
+        /// <summary>Optional: return TransferTypeId of a Data Transfer setting (for Call API vs Api→DM checks).</summary>
+        public Func<int, int?> DataTransferSettingTransferType { get; set; }
         /// <summary>Application the Workflow already belongs to. publish_to_menu cannot move it to a different one.</summary>
         public int? CurrentApplicationId { get; set; }
     }
@@ -307,7 +309,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             var isBinding = BindingActionTypes.Contains(op.ActionType.Value);
             if (isBinding)
             {
-                var bindErr = CheckBinding(op.DataTransferSettingId, options);
+                var bindErr = CheckBinding(op.DataTransferSettingId, options, op.ActionType);
                 if (bindErr != null) return bindErr;
             }
             else if (op.DataTransferSettingId.HasValue)
@@ -682,7 +684,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             return null;
         }
 
-        private static string CheckBinding(int? dataTransferSettingId, WorkflowChangeOptions options)
+        private static string CheckBinding(int? dataTransferSettingId, WorkflowChangeOptions options, int? actionType = null)
         {
             if (!dataTransferSettingId.HasValue || dataTransferSettingId.Value <= 0)
                 return "dataTransferSettingId is required for Execute Data Transfer (43) and Call API Operation (59): create or update the setting with upsert_data_transfer on the command-owner Transaction first, then pass its id here.";
@@ -690,6 +692,13 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 return "the Data Transfer setting cannot be verified in this context.";
             if (!options.DataTransferSettingExists(dataTransferSettingId.Value))
                 return $"Data Transfer setting {dataTransferSettingId.Value} does not exist for this Workflow (a setting belongs to the Transaction that owns the command; settings of other Transactions cannot be used here).";
+            if (actionType == WorkflowContractCatalog.CallApiOperationActionType
+                && options.DataTransferSettingTransferType != null)
+            {
+                var tt = options.DataTransferSettingTransferType(dataTransferSettingId.Value);
+                if (tt != (int)EmAppTransactionDataTransferType.FromDataModelToApi)
+                    return $"Call API Operation (59) requires Data Transfer transferTypeId=4 (DataModel→Api / After Publish = response→current form). Setting {dataTransferSettingId.Value} is transferTypeId={tt?.ToString() ?? "unknown"}. Type 3 Api→DM cannot be bound to Call API (empty mapping UI).";
+            }
             return null;
         }
 
@@ -700,7 +709,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (task == null) return te;
             if (!task.ActionType.HasValue || !BindingActionTypes.Contains(task.ActionType.Value))
                 return $"{Describe(task)} is not an Execute Data Transfer (43) or Call API Operation (59) command.";
-            var err = CheckBinding(op.DataTransferSettingId, options);
+            var err = CheckBinding(op.DataTransferSettingId, options, task.ActionType);
             if (err != null) return err;
             var before = task.DataTransferSettingId;
             task.DataTransferSettingId = op.DataTransferSettingId;

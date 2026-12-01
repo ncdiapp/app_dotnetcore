@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using APP.Framework.Plugin;
 
 namespace App.BL.AIAgent.GenericAgent
 {
@@ -12,6 +13,7 @@ namespace App.BL.AIAgent.GenericAgent
     public static class AgentCommandsKbSessionStore
     {
         public const string KbFileName = "commands-knowledge.md";
+        public const string SharedConfiguratorSkillKey = "app-configurator";
 
         static readonly ConcurrentDictionary<string, byte> Loaded = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
 
@@ -85,6 +87,61 @@ namespace App.BL.AIAgent.GenericAgent
         {
             if (HasLoaded(chatSessionKey)) return null;
             return "COMMANDS_KB_REQUIRED: Call file_read path=source/commands-knowledge.md once in this chat before upsert_command / upsert_data_load / upsert_data_transfer / upsert_message_template / upsert_linked_search. Do not invent Operation rules from memory. After a successful read, do not file_read the same KB again in this chat.";
+        }
+
+        /// <summary>
+        /// Prefer auto-loading the KB for the chat (so Workflow / Form upsert_* is not blocked when the model skips file_read).
+        /// Tries this skill's chat source, then the shared app-configurator starter seed.
+        /// </summary>
+        public static string EnsureLoadedOrError(AgentToolContext context)
+        {
+            var sessionKey = context?.ChatSessionKey;
+            if (HasLoaded(sessionKey)) return null;
+            if (string.IsNullOrWhiteSpace(sessionKey) || context == null || context.CompanyId <= 0)
+                return RequireLoadedOrError(sessionKey);
+
+            var skillKey = context.SkillKey;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(skillKey))
+                {
+                    GenericAgentFileBL.EnsureRoot(sessionKey, context.CompanyId, skillKey);
+                    try
+                    {
+                        var kb = GenericAgentFileBL.ReadText(sessionKey, "source/" + KbFileName, context.CompanyId, skillKey);
+                        if (IsUsableKbContent(kb?.Content))
+                        {
+                            MarkLoaded(sessionKey);
+                            return null;
+                        }
+                    }
+                    catch
+                    {
+                        // Missing in this skill's starter — fall through to shared configurator seed.
+                    }
+                }
+
+                // Shared Form Config KB lives under app-configurator seeds; Workflow Agent reuses the same rules.
+                try
+                {
+                    var shared = GenericAgentFileBL.ReadDefaultSourceText(SharedConfiguratorSkillKey, KbFileName, context.CompanyId);
+                    if (IsUsableKbContent(shared?.Content))
+                    {
+                        MarkLoaded(sessionKey);
+                        return null;
+                    }
+                }
+                catch
+                {
+                    // leave for RequireLoadedOrError message
+                }
+            }
+            catch
+            {
+                // fall through
+            }
+
+            return RequireLoadedOrError(sessionKey);
         }
     }
 }
