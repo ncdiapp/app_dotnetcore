@@ -14,6 +14,10 @@ import { PopupModalOverlay } from '../../../formMgt/PopupModalOverlay';
 import { ChildCommandEditorPopup } from './ChildCommandEditorPopup';
 import { buildCommandDisplayName, resolveIsBatchCommand } from './childCommandGridHelpers';
 import appHelper from '../../../../helper/appHelper';
+import {
+  commandEditorItemNounPlural,
+  type CommandEditorHostContext,
+} from '../commandEditorContext';
 
 export const EmAppTransactionCommandTypeCompositionCommand = 200;
 
@@ -31,6 +35,7 @@ export function CompositionCommandSection(props: {
   transactionFieldLookUpList: any[];
   rootLevelAllFieldLookUpList: any[];
   operationTypeOptions: OperationTypeOption[];
+  hostContext?: CommandEditorHostContext;
   onMarkChange: () => void;
   onCommandAdded?: (commandDto: any) => void;
 }) {
@@ -48,6 +53,7 @@ export function CompositionCommandSection(props: {
     rootLevelConditionTransFieldLookUpList,
     transactionFieldLookUpList,
     rootLevelAllFieldLookUpList,
+    hostContext = 'applicationFormBuilder',
     operationTypeOptions,
     onMarkChange,
     onCommandAdded,
@@ -385,7 +391,7 @@ export function CompositionCommandSection(props: {
   return (
     <>
       <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
-        <label className={`text-xs ${theme.label}`}>Child Operations Switch Condition Field</label>
+        <label className={`text-xs ${theme.label}`}>Child {commandEditorItemNounPlural(hostContext)} Switch Condition Field</label>
         <select
           className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
           value={action?.ActionAttribute?.ChildCommandsSwitchConditionFieldId ?? ''}
@@ -405,7 +411,7 @@ export function CompositionCommandSection(props: {
       </div>
 
       <div className="flex items-center gap-2 flex-wrap mt-2 mb-1">
-        <div className={`text-xs font-semibold ${theme.title} shrink-0`}>Child Operations</div>
+        <div className={`text-xs font-semibold ${theme.title} shrink-0`}>Child {commandEditorItemNounPlural(hostContext)}</div>
         <div className="flex items-center gap-2 flex-wrap">
           <div className="relative inline-block" ref={addExistingDropdownRef}>
             <button
@@ -489,7 +495,7 @@ export function CompositionCommandSection(props: {
               template={(cell: any) => <span>{getCommandDataModelDisplay(cell.item?.ExternalTransactionId)}</span>}
             />
           </FlexGridColumn>
-          <FlexGridColumn binding="IsBatchCommand" header="Is Batch Operation" width={150} isReadOnly dataType="Boolean" />
+          <FlexGridColumn binding="IsBatchCommand" header="Is Iteration Task" width={150} isReadOnly dataType="Boolean" />
           {action?.ActionAttribute?.ChildCommandsSwitchConditionFieldId ? (
             <FlexGridColumn
               binding="PredictValue"
@@ -525,7 +531,7 @@ export function CompositionCommandSection(props: {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-2">
-              <span className={`text-md font-semibold ${theme.title}`}>Available Child Operations</span>
+              <span className={`text-md font-semibold ${theme.title}`}>Available Child {commandEditorItemNounPlural(hostContext)}</span>
               <button type="button" onClick={() => setInternalSelectorOpen(false)} className="text-lg leading-none">
                 &times;
               </button>

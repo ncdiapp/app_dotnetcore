@@ -685,7 +685,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         private static string CheckBinding(int? dataTransferSettingId, WorkflowChangeOptions options)
         {
             if (!dataTransferSettingId.HasValue || dataTransferSettingId.Value <= 0)
-                return "dataTransferSettingId is required for Execute Data Transfer (43) and Call API Operation (59): the id of an existing Data Transfer setting (these operations cannot create one).";
+                return "dataTransferSettingId is required for Execute Data Transfer (43) and Call API Operation (59): create or update the setting with upsert_data_transfer on the command-owner Transaction first, then pass its id here.";
             if (options?.DataTransferSettingExists == null)
                 return "the Data Transfer setting cannot be verified in this context.";
             if (!options.DataTransferSettingExists(dataTransferSettingId.Value))

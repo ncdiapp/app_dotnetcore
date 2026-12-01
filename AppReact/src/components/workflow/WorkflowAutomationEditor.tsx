@@ -2,7 +2,7 @@
  * Workflow Automation Editor – migrated from AngularJS workflowAutomationEditorCtrl + WorkflowAutomationEditor.cshtml.
  * Route: workflow-automation-editor/:param (param = JSON with id, transactionId, isCreateNewItem, modelName, etc.)
  * Header: Workflow Setting Name, Description, Refresh, Save, Save As New Workflow, Add To App Menu, Windows Scheduler, Config Parameters, Close.
- * Left: Operations (tree grid). Right: Current Edit Operation (form for selected operation).
+ * Left: Tasks (tree grid). Right: Current Edit Task (form for selected task).
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -2135,7 +2135,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     let trans = currentTransactionRef.current ?? currentTransaction;
     let parentRoot = resolveWorkflowParentRoot(trans, rootCommand, compositionCommandActionType);
     if (!trans?.CommandActionList?.length || !parentRoot) {
-      showError('Workflow root operation is missing. Save the workflow or refresh the page.');
+      showError('Workflow root task is missing. Save the workflow or refresh the page.');
       return;
     }
     const workflowId = await ensureWorkflowHasId();
@@ -2145,7 +2145,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     trans = currentTransactionRef.current ?? currentTransaction;
     parentRoot = resolveWorkflowParentRoot(trans, rootCommand, compositionCommandActionType);
     if (!trans || !parentRoot) {
-      showError('Workflow root operation is missing. Refresh the page and try again.');
+      showError('Workflow root task is missing. Refresh the page and try again.');
       return;
     }
     setRootCommand(parentRoot);
@@ -2313,7 +2313,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
         ? resolveWorkflowParentRoot(trans, parentAction, compositionCommandActionType) ?? parentAction
         : resolveWorkflowParentRoot(trans, rootCommand, compositionCommandActionType);
       if (!trans?.CommandActionList?.length || !parent) {
-        showError('Workflow operation is missing. Save the workflow or refresh the page.');
+        showError('Workflow task is missing. Save the workflow or refresh the page.');
         return;
       }
       const workflowId = await ensureWorkflowHasId();
@@ -2325,7 +2325,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
         ? resolveWorkflowParentRoot(trans, parentAction, compositionCommandActionType) ?? parentAction
         : resolveWorkflowParentRoot(trans, rootCommand, compositionCommandActionType);
       if (!trans || !parent) {
-        showError('Workflow operation is missing. Refresh the page and try again.');
+        showError('Workflow task is missing. Refresh the page and try again.');
         return;
       }
       if (!parentAction || Number(parent?.Id) === Number(rootCommand?.Id)) {
@@ -2866,7 +2866,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
         />
       ) : null}
 
-      {/* Main: Operations (left) + Current Edit (center) + AI Panel (right, optional) */}
+      {/* Main: Tasks (left) + Current Edit (center) + AI Panel (right, optional) */}
       <div ref={opsSplitRef} className={`w-full h-1 flex-auto flex px-3 py-3 overflow-x-auto overflow-y-hidden min-w-0 ${theme.mainContentSection}`}>
         <div
           className="min-w-[360px] shrink-0 flex flex-col border border-gray-200 rounded overflow-hidden"
@@ -2876,7 +2876,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
           }}
         >
           <div className={`flex flex-nowrap items-center justify-between gap-2 px-2 py-1.5 min-w-0 ${theme.mainContentSection}`}>
-            <span className={`text-sm font-semibold shrink-0 whitespace-nowrap ${theme.title}`}>Operations</span>
+            <span className={`text-sm font-semibold shrink-0 whitespace-nowrap ${theme.title}`}>Tasks</span>
             <div className="flex flex-nowrap items-center gap-1 min-w-0">
               <div className="relative inline-block shrink-0" ref={addExistingDropdownRef}>
                 <button
@@ -2988,7 +2988,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                         <button
                           type="button"
                           className={`w-7 h-6 flex items-center justify-center rounded-[4px] ${theme.button_default}`}
-                          title="Edit Operation"
+                          title="Edit Task"
                           onClick={(e) => {
                             e.stopPropagation();
                             openCommandTreeNodeEditor(item, true);
@@ -3042,7 +3042,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                           />
                           Force Skip
                         </label>
-                        <label className="flex items-center gap-1" title="Continue To Run Next Operation With Error">
+                        <label className="flex items-center gap-1" title="Continue To Run Next Task With Error">
                           <input
                             type="checkbox"
                             checked={!!childDto.IsGoToNextCommandWithError}
@@ -3067,7 +3067,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
           className={`w-[6px] shrink-0 cursor-col-resize self-stretch min-h-0 mx-0.5 rounded hover:bg-gray-300 ${theme.inputBox}`}
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize Operations"
+          aria-label="Resize Tasks"
           title="Drag to resize"
           onMouseDown={(e) => {
             e.preventDefault();
@@ -3142,6 +3142,18 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                 workflowTransactionId={Number(currentTransaction.Id)}
                 workflowName={currentTransaction?.TransactionName}
                 saasApplicationId={currentTransaction?.SaasApplicationId != null ? Number(currentTransaction.SaasApplicationId) : null}
+                activeCommandOwnerTransactionId={
+                  selectedTreeRow?.ExternalTransactionId != null
+                    ? Number(selectedTreeRow.ExternalTransactionId)
+                    : Number(currentTransaction.Id)
+                }
+                activeCommandOwnerTransactionName={
+                  selectedTreeRow?.ExternalTransactionId != null
+                    ? (commandEditorHierarchy?.TransactionName
+                      ?? selectedTreeRow?.TransactionName
+                      ?? null)
+                    : (currentTransaction?.TransactionName ?? null)
+                }
                 scope={`editor:workflow:${Number(currentTransaction.Id)}`}
                 onHidePanel={() => setShowAgentPanel(false)}
                 isDirty={!!currentTransaction?.isModified}
@@ -3192,13 +3204,13 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-2">
-              <span className={`text-md font-semibold ${theme.title}`}>Available Child Operations</span>
+              <span className={`text-md font-semibold ${theme.title}`}>Available Child Tasks</span>
               <button type="button" onClick={() => setInternalSelectorOpen(false)} className="text-lg leading-none">&times;</button>
             </div>
-            <p className="text-xs text-gray-500 mb-2">Select an operation from the current workflow to add as a root operation.</p>
+            <p className="text-xs text-gray-500 mb-2">Select a task from the current workflow to add as a root task.</p>
             <div className="h-1 min-h-0 flex-auto overflow-auto border border-gray-200 rounded mb-3">
               {availableChildActionList.length === 0 ? (
-                <p className="p-3 text-sm text-gray-500">No other operations in this workflow. Create a new root operation or add from external data model.</p>
+                <p className="p-3 text-sm text-gray-500">No other tasks in this workflow. Create a new root task or add from external data model.</p>
               ) : (
                 <ul className="py-1">
                   {availableChildActionList.map((cmd: any) => (

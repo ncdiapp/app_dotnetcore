@@ -49,6 +49,13 @@ export type ConfiguratorAgentDockProps =
       workflowTransactionId: number;
       workflowName?: string | null;
       saasApplicationId?: number | null;
+      /**
+       * Transaction that owns the currently selected Operations-tree command.
+       * Same as workflowTransactionId for internal nodes; ExternalTransactionId for attach_external.
+       * Form Config tools (Data Transfer / command detail) use this when the agent passes transactionId.
+       */
+      activeCommandOwnerTransactionId?: number | null;
+      activeCommandOwnerTransactionName?: string | null;
       scope: string;
       onReload?: () => void | Promise<void>;
       onHidePanel?: () => void;
@@ -125,11 +132,37 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
       });
     }
     if (props.kind === 'workflow') {
+      const workflowId = props.workflowTransactionId;
+      const workflowName = props.workflowName || undefined;
+      const ownerId =
+        props.activeCommandOwnerTransactionId != null && Number(props.activeCommandOwnerTransactionId) > 0
+          ? Number(props.activeCommandOwnerTransactionId)
+          : workflowId;
+      const ownerName =
+        ownerId === workflowId
+          ? workflowName
+          : props.activeCommandOwnerTransactionName || undefined;
+      const forms: Array<{ transactionId: number; transactionName?: string; formRole: string }> = [
+        { transactionId: workflowId, transactionName: workflowName, formRole: 'workflow' },
+      ];
+      if (ownerId !== workflowId) {
+        forms.push({
+          transactionId: ownerId,
+          transactionName: ownerName,
+          formRole: 'external-command-owner',
+        });
+      }
       return JSON.stringify({
         surface: 'workflow-automation',
         mode: 'workflow-config',
-        workflowTransactionId: props.workflowTransactionId,
-        workflowName: props.workflowName || undefined,
+        // Form Config tools resolve HostContext.transactionId / forms[] (Workflow is an AppTransaction).
+        transactionId: workflowId,
+        transactionName: workflowName,
+        workflowTransactionId: workflowId,
+        workflowName,
+        activeCommandOwnerTransactionId: ownerId,
+        activeCommandOwnerTransactionName: ownerName,
+        forms,
         saasApplicationId: props.saasApplicationId ?? undefined,
       });
     }

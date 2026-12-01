@@ -14,7 +14,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 {
     /// <summary>
     /// Durable Form/Search configuration tools for app-configurator.
-    /// HostContextJson supplies transactionId; client-supplied ids are ignored or rejected on mismatch.
+    /// HostContextJson supplies transactionId (Form/Search) or workflowTransactionId (Workflow editor).
+    /// Workflow HostContext may also list activeCommandOwnerTransactionId / forms[] when an external tree node is selected.
+    /// Client-supplied ids are ignored or rejected on mismatch.
     /// </summary>
     public class FormConfigPlugin
     {
@@ -490,10 +492,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("get_data_transfers",
-            "List Internal Data Transfer settings on the open transaction.")]
+            "List Internal Data Transfer settings on a transaction. Default = open HostContext transaction. " +
+            "On Workflow surface you may pass another transactionId to inspect a destination Data Model; " +
+            "settings used by this Workflow's Call API / Data Transfer tasks are created on the Workflow " +
+            "(or external command-owner) via upsert_data_transfer — an empty list means create one, not fall back to SQL.")]
         public string GetDataTransfers(
             AgentToolContext context,
-            [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
+            [AgentParam("Transaction that owns the settings. Workflow surface: omit = open Workflow; or pass a destination / external owner id.")] int? transactionId = null)
         {
             if (!TryResolveTransactionId(context, transactionId, out var txnId, out var err))
                 return Fail(err);
@@ -1358,7 +1363,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             var hostJson = FormHostContextStore.Get(context?.ChatSessionKey);
             if (string.IsNullOrWhiteSpace(hostJson))
             {
-                error = "No HostContext. This tool runs inside Form/Search Configurator only.";
+                error = "No HostContext. This tool runs inside Form, Search, or Workflow Configurator.";
                 return false;
             }
             try
@@ -1400,9 +1405,39 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     }
                 }
 
+                // Workflow editor HostContext: workflowTransactionId is the open Workflow (an AppTransaction).
+                // Optional activeCommandOwnerTransactionId is the Transaction that owns the selected
+                // tree command (same as workflow for internal nodes; ExternalTransactionId for attach_external).
                 if (hosts.Count == 0)
                 {
-                    error = "HostContext is missing transactionId / forms[].transactionId.";
+                    var workflowId = (root["workflowTransactionId"] ?? root["WorkflowTransactionId"])?.Value<int?>();
+                    if (workflowId.HasValue && workflowId.Value > 0)
+                    {
+                        hosts.Add(new HostTxnInfo
+                        {
+                            TransactionId = workflowId.Value,
+                            TransactionName = (root["workflowName"] ?? root["WorkflowName"] ?? root["transactionName"])?.ToString(),
+                            FormRole = "workflow"
+                        });
+                    }
+                }
+
+                var activeOwnerId = (root["activeCommandOwnerTransactionId"] ?? root["ActiveCommandOwnerTransactionId"])?.Value<int?>();
+                if (activeOwnerId.HasValue && activeOwnerId.Value > 0
+                    && !hosts.Any(h => h.TransactionId == activeOwnerId.Value))
+                {
+                    hosts.Add(new HostTxnInfo
+                    {
+                        TransactionId = activeOwnerId.Value,
+                        TransactionName = (root["activeCommandOwnerTransactionName"]
+                            ?? root["ActiveCommandOwnerTransactionName"])?.ToString(),
+                        FormRole = "external-command-owner"
+                    });
+                }
+
+                if (hosts.Count == 0)
+                {
+                    error = "HostContext is missing transactionId / forms[].transactionId / workflowTransactionId.";
                     return false;
                 }
                 return true;
@@ -1418,6 +1453,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         /// Resolves one transaction for read/write tools.
         /// Multi-transaction HostContext: prefer client transactionId; else locate fieldId on open forms.
         /// Single: HostContext transactionId wins; client id must match if provided.
+        /// Workflow surface: an explicit client transactionId may target another Data Model
+        /// (Data Transfer destination / external command owner) when that Transaction exists.
         /// </summary>
         static bool TryResolveTransactionId(
             AgentToolContext context, int? clientTxnId, out int txnId, out string error,
@@ -1434,6 +1471,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 {
                     if (!hosts.Any(h => h.TransactionId == clientTxnId.Value))
                     {
+                        if (TryAllowWorkflowPeerTransaction(context, clientTxnId.Value, out txnId, out error))
+                            return true;
                         error = $"transactionId {clientTxnId.Value} is not in the open form group. Use HostContext.forms / find_fields.";
                         return false;
                     }
@@ -1472,11 +1511,63 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             var hostId = hosts[0].TransactionId;
             if (clientTxnId.HasValue && clientTxnId.Value > 0 && clientTxnId.Value != hostId)
             {
+                if (TryAllowWorkflowPeerTransaction(context, clientTxnId.Value, out txnId, out error))
+                    return true;
                 error = $"transactionId mismatch: host={hostId}, args={clientTxnId.Value}. Use the open form only.";
                 return false;
             }
             txnId = hostId;
             return true;
+        }
+
+        /// <summary>
+        /// Workflow Configurator may pass another Transaction id (destination DM or external command owner).
+        /// Form/Search surfaces stay locked to the open form group.
+        /// </summary>
+        static bool TryAllowWorkflowPeerTransaction(
+            AgentToolContext context, int clientTxnId, out int txnId, out string error)
+        {
+            txnId = 0;
+            error = null;
+            if (!IsWorkflowAutomationSurface(context))
+                return false;
+            try
+            {
+                var tx = AppCacheManagerBL.GetOnetHierarchyTranscationFromCache(clientTxnId)
+                    ?? AppTransactionBL.GetHierarchyTranscationFromDatabase(clientTxnId);
+                var id = tx?.Id != null ? Convert.ToInt32(tx.Id) : 0;
+                if (id <= 0)
+                {
+                    error = $"transactionId {clientTxnId} was not found.";
+                    return false;
+                }
+                txnId = clientTxnId;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = $"transactionId {clientTxnId} could not be loaded: {ex.Message}";
+                return false;
+            }
+        }
+
+        static bool IsWorkflowAutomationSurface(AgentToolContext context)
+        {
+            var hostJson = FormHostContextStore.Get(context?.ChatSessionKey);
+            if (string.IsNullOrWhiteSpace(hostJson)) return false;
+            try
+            {
+                var root = JToken.Parse(hostJson);
+                var surface = (root["surface"] ?? root["Surface"])?.ToString();
+                if (string.Equals(surface, "workflow-automation", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                var mode = (root["mode"] ?? root["Mode"])?.ToString();
+                return string.Equals(mode, "workflow-config", StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         static bool HostOwnsField(int transactionId, int fieldId)

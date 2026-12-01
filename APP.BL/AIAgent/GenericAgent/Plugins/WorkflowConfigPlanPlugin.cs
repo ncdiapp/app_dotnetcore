@@ -283,22 +283,53 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 foreach (var d in diff.Take(12)) sb.Append("- ").Append(d).Append('\n');
                 if (diff.Count > 12) sb.Append("... and ").Append(diff.Count - 12).Append(" more change(s).\n");
                 if (warnings.Count > 0) sb.Append("Warnings: ").Append(Trunc(string.Join(" | ", warnings.Take(4)), 500)).Append('\n');
+                sb.Append("If this change is wrong, choose Revise and describe the correction.");
                 var evt = new AgentAskUserEvent
                 {
                     Prompt = sb.ToString().TrimEnd(),
-                    Mode = "single_choice", Ui = "button_group", Layout = "horizontal",
-                    Options = new List<LookupItemDto>
+                    Mode = "text",
+                    Fields = new List<AgentAskUserField>
                     {
-                        new LookupItemDto { Id = "apply", Display = "Apply" },
-                        new LookupItemDto { Id = "cancel", Display = "Cancel" }
+                        new AgentAskUserField
+                        {
+                            Name = "decision",
+                            Label = "Decision",
+                            Required = true,
+                            Type = "radio",
+                            Options = new List<LookupItemDto>
+                            {
+                                new LookupItemDto { Id = "apply", Display = "Apply" },
+                                new LookupItemDto { Id = "revise", Display = "Revise — describe below" },
+                                new LookupItemDto { Id = "cancel", Display = "Cancel" }
+                            }
+                        },
+                        new AgentAskUserField
+                        {
+                            Name = "note",
+                            Label = "Correction / note (for Revise)",
+                            Required = false,
+                            Type = "text"
+                        }
                     }
                 };
                 AgentAskUserResponse resp;
                 try { resp = await onAsk(evt).ConfigureAwait(false); }
                 catch (Exception ex) { return ApiIntegrationConfigBL.Fail("Confirmation failed (" + ex.Message + "). Nothing was changed."); }
-                var sel = resp?.SelectedIds ?? new List<string>();
-                if (resp == null || resp.Cancelled || !(sel.Count == 1 && string.Equals(sel[0], "apply", StringComparison.OrdinalIgnoreCase)))
-                    return ApiIntegrationConfigBL.Ok(new { configured = false, message = "The user did not confirm. Nothing was changed." });
+                var decision = InterpretConfirmDecision(resp);
+                if (!decision.Approved)
+                {
+                    return ApiIntegrationConfigBL.Ok(new
+                    {
+                        configured = false,
+                        reviseRequested = decision.ReviseRequested,
+                        userFeedback = decision.UserFeedback,
+                        message = decision.ReviseRequested
+                            ? ("The user asked to revise"
+                               + (string.IsNullOrWhiteSpace(decision.UserFeedback) ? "." : ": " + Trunc(decision.UserFeedback, 500))
+                               + " Nothing was changed.")
+                            : "The user did not confirm. Nothing was changed."
+                    });
+                }
 
                 var saved = JObject.Parse(FormConfigCommandDataTransferService.UpsertCommand(tid, commandId, null, null, notificationMessage, optionsJson, true, false));
                 if (saved.Value<bool?>("ok") != true) return saved.ToString();
@@ -533,14 +564,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     if (decision.Error != null) return ApiIntegrationConfigBL.Fail(decision.Error);
                     if (!decision.Approved)
                     {
-                        if (decision.Declined) AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Declined, null, null);
+                        if (decision.Declined || decision.ReviseRequested)
+                            AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Declined, null, null);
+                        var reviseNote = string.IsNullOrWhiteSpace(decision.UserFeedback) ? null : decision.UserFeedback.Trim();
                         return ApiIntegrationConfigBL.Ok(new
                         {
                             applied = false,
-                            declined = decision.Declined,
-                            message = decision.Declined
-                                ? "The user declined the plan. Nothing was changed."
-                                : "No approval was given (cancelled or timed out). Nothing was changed; the plan stays available until it expires."
+                            declined = decision.Declined || decision.ReviseRequested,
+                            reviseRequested = decision.ReviseRequested,
+                            userFeedback = reviseNote,
+                            message = decision.ReviseRequested
+                                ? ("The user rejected this plan and asked to revise"
+                                   + (reviseNote == null ? "." : ": " + Trunc(reviseNote, 500))
+                                   + " Nothing was changed. Fix API / Data Model / tasks per their note, then ask_user again if needed and build a new plan.")
+                                : decision.Declined
+                                    ? "The user declined the plan. Nothing was changed."
+                                    : "No approval was given (cancelled or timed out). Nothing was changed; the plan stays available until it expires."
                         });
                     }
                     AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, row.Status, null, null, markConfirmed: true, confirmedByUserId: context.UserId);
@@ -713,7 +752,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         // ── helpers ────────────────────────────────────────────────────────────
 
-        private sealed class Decision { public bool Approved; public bool Declined; public string Error; }
+        private sealed class Decision
+        {
+            public bool Approved;
+            public bool Declined;
+            public bool ReviseRequested;
+            public string UserFeedback;
+            public string Error;
+        }
 
         /// <summary>BaseRevision of a plan that creates a Workflow (there is nothing to compare against).</summary>
         private const string NewWorkflowRevision = "new";
@@ -809,28 +855,97 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             else sb.Append("Create the new Workflow '").Append(workflowName).Append("' with this configuration?\n");
             foreach (var s in sim.Steps.Take(15)) sb.Append(s.Index).Append(". ").Append(Trunc(s.Summary, 320)).Append('\n');
             if (sim.Steps.Count > 15) sb.Append("... and ").Append(sim.Steps.Count - 15).Append(" more step(s).\n");
-            sb.Append("(plan ").Append(row.PlanRef).Append(", fingerprint ").Append(row.PlanHash.Substring(0, 8)).Append(")");
+            sb.Append("(plan ").Append(row.PlanRef).Append(", fingerprint ").Append(row.PlanHash.Substring(0, 8)).Append(")\n");
+            sb.Append("If the API, Data Model, or steps are wrong, choose Revise and describe the correction — do not Apply.");
 
             var evt = new AgentAskUserEvent
             {
                 Prompt = sb.ToString(),
-                Mode = "single_choice",
-                Ui = "button_group",
-                Layout = "horizontal",
-                Options = new List<LookupItemDto>
+                Mode = "text",
+                Fields = new List<AgentAskUserField>
                 {
-                    new LookupItemDto { Id = "apply", Display = "Apply" },
-                    new LookupItemDto { Id = "cancel", Display = "Cancel" }
+                    new AgentAskUserField
+                    {
+                        Name = "decision",
+                        Label = "Decision",
+                        Required = true,
+                        Type = "radio",
+                        Options = new List<LookupItemDto>
+                        {
+                            new LookupItemDto { Id = "apply", Display = "Apply" },
+                            new LookupItemDto { Id = "revise", Display = "Revise — plan/API/Data Model is wrong (describe below)" },
+                            new LookupItemDto { Id = "cancel", Display = "Cancel" }
+                        }
+                    },
+                    new AgentAskUserField
+                    {
+                        Name = "note",
+                        Label = "Correction / note (required for Revise)",
+                        Required = false,
+                        Type = "text"
+                    }
                 }
             };
             AgentAskUserResponse resp;
             try { resp = await onAsk(evt).ConfigureAwait(false); }
             catch (Exception ex) { return new Decision { Error = "Confirmation failed (" + ex.Message + "). Nothing was changed." }; }
 
+            return InterpretConfirmDecision(resp);
+        }
+
+        /// <summary>
+        /// Shared Apply / Revise / Cancel parsing for plan confirms (Fields.decision + optional note, or legacy SelectedIds).
+        /// </summary>
+        private static Decision InterpretConfirmDecision(AgentAskUserResponse resp)
+        {
             if (resp == null || resp.Cancelled) return new Decision();
-            var selected = resp.SelectedIds ?? new List<string>();
-            if (selected.Count == 1 && string.Equals(selected[0], "apply", StringComparison.OrdinalIgnoreCase)) return new Decision { Approved = true };
-            if (selected.Any(s => string.Equals(s, "cancel", StringComparison.OrdinalIgnoreCase))) return new Decision { Declined = true };
+
+            string decision = null;
+            if (resp.Answers != null)
+            {
+                foreach (var kv in resp.Answers)
+                {
+                    if (string.Equals(kv.Key, "decision", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(kv.Value))
+                    {
+                        decision = kv.Value.Trim();
+                        break;
+                    }
+                }
+            }
+            if (string.IsNullOrWhiteSpace(decision) && resp.SelectedIds != null && resp.SelectedIds.Count == 1)
+                decision = resp.SelectedIds[0]?.Trim();
+
+            string note = null;
+            if (resp.Answers != null)
+            {
+                foreach (var kv in resp.Answers)
+                {
+                    if (string.Equals(kv.Key, "note", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(kv.Value))
+                    {
+                        note = kv.Value.Trim();
+                        break;
+                    }
+                }
+            }
+            if (string.IsNullOrWhiteSpace(note) && !string.IsNullOrWhiteSpace(resp.FreeText))
+                note = resp.FreeText.Trim();
+
+            if (string.Equals(decision, "apply", StringComparison.OrdinalIgnoreCase))
+                return new Decision { Approved = true };
+            if (string.Equals(decision, "revise", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(decision, "wrong", StringComparison.OrdinalIgnoreCase))
+            {
+                return new Decision
+                {
+                    Declined = true,
+                    ReviseRequested = true,
+                    UserFeedback = string.IsNullOrWhiteSpace(note)
+                        ? "User chose Revise but left the note empty — ask what is wrong (API, Data Model, Iteration, etc.)."
+                        : note
+                };
+            }
+            if (string.Equals(decision, "cancel", StringComparison.OrdinalIgnoreCase))
+                return new Decision { Declined = true };
             return new Decision();
         }
 

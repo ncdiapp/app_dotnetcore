@@ -27,7 +27,10 @@ import { LinkTargetSettingSection } from './CommandEditorPart/LinkTargetSettingS
 import { CollapsibleSection } from './CommandEditorPart/CollapsibleSection';
 import { AiActionConfigSection } from './CommandEditorPart/AiActionConfigSection';
 import { buildChildGridFieldGroups } from './CommandEditorPart/sqlQueryBuilderTokens';
-import type { CommandEditorHostContext } from './commandEditorContext';
+import {
+  commandEditorItemNoun,
+  type CommandEditorHostContext,
+} from './commandEditorContext';
 import {
   resolveCommandTypeTaxonomyContext,
   type CommandTypeTaxonomyContext,
@@ -169,19 +172,20 @@ export function CommandEditor(props: {
       : 'w-1 min-w-[280px] flex-auto min-w-0 min-h-0 h-full';
 
   const localAskPrompt = buildCommandHelpAskPrompt(currentEditAction?.ActionType);
+  const itemNoun = commandEditorItemNoun(hostContext);
 
   return (
     <>
     <div className={`${shellWidthClass} flex flex-col border rounded overflow-hidden ${theme.mainContentSection} ${panelClassName}`}>
-      <div className={`text-xs font-semibold px-3 py-2 shrink-0 border-b ${theme.mainContentSection} ${theme.title}`}>Current Edit Operation</div>
+      <div className={`text-xs font-semibold px-3 py-2 shrink-0 border-b ${theme.mainContentSection} ${theme.title}`}>Current Edit {itemNoun}</div>
       <div className="min-h-0 flex-auto overflow-auto px-5 py-5">
-        {!currentEditAction && <p className={`text-sm ${theme.label}`}>Select an operation from the list.</p>}
+        {!currentEditAction && <p className={`text-sm ${theme.label}`}>Select a {itemNoun.toLowerCase()} from the list.</p>}
 
         {currentEditAction && (
           <div className="flex flex-col gap-3">
             <CollapsibleSection
               sectionId="basic"
-              title="Operation Basic Options"
+              title={`${itemNoun} Basic Options`}
               collapsed={!!collapsedBySectionId['basic']}
               onToggle={toggleSection}
             >
@@ -199,7 +203,7 @@ export function CommandEditor(props: {
 
             <CollapsibleSection
               sectionId="statusLog"
-              title="Operation Status Log"
+              title={`${itemNoun} Status Log`}
               collapsed={!!collapsedBySectionId['statusLog']}
               onToggle={toggleSection}
             >
@@ -208,7 +212,7 @@ export function CommandEditor(props: {
 
             <CollapsibleSection
               sectionId="executionResult"
-              title="Operation Execution Result Display"
+              title={`${itemNoun} Execution Result Display`}
               collapsed={!!collapsedBySectionId['executionResult']}
               onToggle={toggleSection}
             >
@@ -221,7 +225,7 @@ export function CommandEditor(props: {
 
             <CollapsibleSection
               sectionId="batch"
-              title="Batch Operation Setting"
+              title="Iteration Task Setting"
               collapsed={!!collapsedBySectionId['batch']}
               onToggle={toggleSection}
             >
@@ -430,7 +434,7 @@ export function CommandEditor(props: {
             {Number(currentEditAction.ActionType) === 200 ? (
               <CollapsibleSection
                 sectionId="composition"
-                title="Composition Operation"
+                title={`Composition ${itemNoun}`}
                 collapsed={!!collapsedBySectionId['composition']}
                 onToggle={toggleSection}
               >
@@ -446,6 +450,7 @@ export function CommandEditor(props: {
                   transactionFieldLookUpList={transactionFieldLookUpList}
                   rootLevelAllFieldLookUpList={rootLevelAllFieldLookUpList}
                   operationTypeOptions={operationTypeOptions}
+                  hostContext={hostContext}
                   onMarkChange={onMarkChange}
                   onCommandAdded={onCommandAdded}
                 />

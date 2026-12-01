@@ -271,7 +271,7 @@ export function MessageLinkCommandsSection(props: {
           <FlexGridColumn header="Data Model" width={160} isReadOnly>
             <FlexGridCellTemplate cellType="Cell" template={() => <span>{dataModelLabel}</span>} />
           </FlexGridColumn>
-          <FlexGridColumn binding="IsBatchCommand" header="Is Batch Operation" width={140} isReadOnly dataType="Boolean" />
+          <FlexGridColumn binding="IsBatchCommand" header="Is Iteration Task" width={140} isReadOnly dataType="Boolean" />
           <FlexGridColumn
             binding="ChangeTriggerRootLevelFieldId"
             header="Root Level Change Trigger Field"

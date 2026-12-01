@@ -1,7 +1,7 @@
 import React from 'react';
 import { useTheme } from '../../../../redux/hooks/useTheme';
 import type { CommandEditorHostContext } from '../commandEditorContext';
-import { isWorkflowAutomationEditorContext } from '../commandEditorContext';
+import { commandEditorItemNoun, isWorkflowAutomationEditorContext } from '../commandEditorContext';
 import type { CommandTypeTaxonomyContext } from '../../transactionCommandTypeTaxonomy';
 import { CommandOperationTypeTreePicker } from './CommandOperationTypeTreePicker';
 
@@ -28,12 +28,13 @@ export function CommandBasicOptions(props: {
     onOpenTypeHelp,
   } = props;
   const hideFlowOrder = isWorkflowAutomationEditorContext(hostContext);
+  const itemNoun = commandEditorItemNoun(hostContext);
   const actionTypeNum = action?.ActionType != null ? Number(action.ActionType) : null;
 
   return (
     <>
       <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
-        <label className={`text-xs ${theme.label}`}>Operation Name</label>
+        <label className={`text-xs ${theme.label}`}>{itemNoun} Name</label>
         <input
           type="text"
           autoComplete="off"
@@ -49,14 +50,14 @@ export function CommandBasicOptions(props: {
 
       <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-start gap-2 py-1">
         <div className="flex items-center gap-1.5 pt-1.5">
-          <label className={`text-xs ${theme.label}`}>Operation Type</label>
+          <label className={`text-xs ${theme.label}`}>{itemNoun} Type</label>
           {onOpenTypeHelp ? (
             <button
               type="button"
               onClick={onOpenTypeHelp}
               className={`w-5 h-5 inline-flex items-center justify-center rounded-full text-[10px] ${theme.button_default}`}
-              title="Help: Operation Types"
-              aria-label="Help: Operation Types"
+              title={`Help: ${itemNoun} Types`}
+              aria-label={`Help: ${itemNoun} Types`}
             >
               <i className="fa-solid fa-circle-question" aria-hidden />
             </button>
@@ -125,7 +126,7 @@ export function CommandBasicOptions(props: {
               onRefreshGridCell();
             }}
           />
-          <span className={theme.label}>Is Public Operation (Link To UI)</span>
+          <span className={theme.label}>Is Public {itemNoun} (Link To UI)</span>
         </label>
 
         {!!action.ActionAttribute?.LinkToUI && (

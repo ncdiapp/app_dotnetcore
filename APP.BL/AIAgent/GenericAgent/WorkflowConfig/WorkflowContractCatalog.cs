@@ -61,7 +61,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 "SQL text is read from the command's NotificationMessage column (NOT ActionAttribute.SqlStatement). Scalar result can be assigned via AssignSqlResultToFiledId.",
                 "NotificationMessage", "ActionAttribute.AssignSqlResultToFiledId"),
             T(43, "Execute Data Transfer", "data",
-                "Requires DataTransferSettingId. Model-to-model transfer; not the same as Call API.",
+                "Requires DataTransferSettingId. Runs a Data Transfer setting by itself (typical: Data Model ↔ Data Model). " +
+                "Not a second step after Call API: live API call + payload/response mapping is Call API Operation (59), whose setting already holds that mapping.",
                 "DataTransferSettingId"),
             T(60, "Send Message (user id field)", "messaging", "Message to the user referenced by a transaction field."),
             T(61, "Send Email", "messaging", "Email to the address held in a transaction field.",
@@ -71,7 +72,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             T(63, "Send SMS (phone field)", "messaging", "SMS to the phone number in a transaction field.",
                 "ActionAttribute.SmsMessageToPhoneNumberFiledId"),
             T(59, "Call API Operation", "api",
-                "Requires DataTransferSettingId (Data Transfer bound to an API Operation). Read back the binding after saving. HTTP 200 is not business success.",
+                "One Workflow task: calls a Provider API Operation and maps request/response through the Data Transfer setting bound on this command (DataTransferSettingId). " +
+                "Creating/editing that setting (upsert_data_transfer) is configuring THIS Call API task, not a separate Workflow step and not Type 43. " +
+                "Read back the binding after saving. HTTP 200 is not business success.",
                 "DataTransferSettingId", "ActionAttribute.IsLogApiResponse"),
             T(40, "Call Plugin Web API", "api", "Calls a registered plugin web API, not a generic Provider API.",
                 "ActionAttribute.WebApiMethodName", "ActionAttribute.PathParamMappingList", "ActionAttribute.QueryParamMappingList"),
@@ -152,7 +155,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             ("workflow_get_tasks_hierarchy", "implemented", "Full task tree, edges, parameters of one Workflow."),
             ("workflow_validate", "implemented", "Structural / binding validation of one saved Workflow."),
             ("workflow_get_where_used_by_other_workflows", "implemented", "Which OTHER Workflows run a command of this Workflow through an external Transaction edge (checked automatically before remove_task)."),
-            ("workflow_plan_configuration", "implemented", "Server-built, immutable plan (planRef + planHash + base revision) for ONE Workflow (existing, or a NEW one when the first op is create_workflow): create_workflow, add_task (types 200, 42, 49, 50, 205, 44, 45, 43, 59; 43/59 need an existing dataTransferSettingId), attach_task, attach_external / detach_external (run a command of ANOTHER Transaction), detach, remove_task, reorder, set_edge, set_sql, rename_task, set_binding (existing 43/59 command to an existing Data Transfer setting), add_param / set_param / remove_param (temp parameters; remove refused while this Workflow's commands use it). Writes nothing."),
+            ("workflow_plan_configuration", "implemented", "Server-built, immutable plan (planRef + planHash + base revision) for ONE Workflow (existing, or a NEW one when the first op is create_workflow): create_workflow, add_task (types 200, 42, 49, 50, 205, 44, 45, 43, 59; 43/59 need dataTransferSettingId — create it first with upsert_data_transfer on the command-owner Transaction), attach_task, attach_external / detach_external (run a command of ANOTHER Transaction), detach, remove_task, reorder, set_edge, set_sql, rename_task, set_binding (existing 43/59 command to an existing Data Transfer setting), add_param / set_param / remove_param (temp parameters; remove refused while this Workflow's commands use it). Writes nothing."),
             ("workflow_save_as", "implemented", "Save As: copies a SAVED Workflow into a NEW Workflow with a new name (platform confirmation). The source is not changed."),
             ("workflow_get_configuration_plan", "implemented", "Plan status, preview, created ids, stored result."),
             ("workflow_apply_configuration_plan", "implemented", "Apply a plan; the platform asks the user once (the model cannot approve); verifies hash and unchanged revision; resumable; reads back and validates."),
@@ -262,12 +265,12 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         }
 
         private const string UnsupportedNote =
-            "Any other value, including 83-86 (Shopify / Google Sheets / Netsuite / REST) from older prompts: no enum value and no server execution path. Never create them; call third-party APIs via Provider API + Data Transfer + type 59.";
+            "Any other value, including 83-86 (Shopify / Google Sheets / Netsuite / REST) from older prompts: no enum value and no server execution path. Never create them; call third-party APIs with Call API Operation (59) bound to a Data Transfer setting that references the Provider API Operation (mapping lives on that setting).";
 
         private static readonly string[] Traps =
         {
             "Execute SQL (42) reads NotificationMessage; the legacy builder wrote ActionAttribute.SqlStatement, so such tasks run with empty SQL.",
-            "Call API (59) and Execute Data Transfer (43) need DataTransferSettingId; read it back after any save.",
+            "Call API (59) needs DataTransferSettingId: that setting is the API payload/response mapping for the same task. Execute Data Transfer (43) is a different task type (run a setting alone, often DM↔DM). Do not add Type 43 after Type 59 for the same API import. Read bindings back after any save.",
             "Import Rest setting (71) runs on saved sample JSON, not live data.",
             "Composition order is ChildActionList.Sort, not ActionFlowOrder.",
             "Edges with empty CommandDisplay are skipped by the executor.",

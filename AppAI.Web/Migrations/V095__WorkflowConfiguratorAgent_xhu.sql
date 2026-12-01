@@ -446,6 +446,50 @@ IF @AgentId IS NOT NULL
    AND EXISTS (SELECT 1 FROM dbo.AppAgentToolLibrary WHERE LibraryKey = N'platform-application')
    AND NOT EXISTS (SELECT 1 FROM dbo.AppAgentLibrarySubscription WHERE AgentID = @AgentId AND LibraryKey = N'platform-application')
     INSERT INTO dbo.AppAgentLibrarySubscription (AgentID, LibraryKey) VALUES (@AgentId, N'platform-application');
+
+-- Form Config: Data Transfer + field discovery for Call API / Data Transfer tasks (reuse FormConfigPlugin).
+-- Keep read/upsert DT and field tools; exclude upsert_command / layout / templates / DDL (tree changes stay on workflow_plan_*).
+IF @AgentId IS NOT NULL
+   AND EXISTS (SELECT 1 FROM dbo.AppAgentToolLibrary WHERE LibraryKey = N'platform-form-config')
+   AND NOT EXISTS (SELECT 1 FROM dbo.AppAgentLibrarySubscription WHERE AgentID = @AgentId AND LibraryKey = N'platform-form-config')
+    INSERT INTO dbo.AppAgentLibrarySubscription (AgentID, LibraryKey) VALUES (@AgentId, N'platform-form-config');
+
+IF @AgentId IS NOT NULL
+   AND EXISTS (SELECT 1 FROM dbo.AppAgentLibrarySubscription WHERE AgentID = @AgentId AND LibraryKey = N'platform-form-config')
+BEGIN
+    INSERT INTO dbo.AppAgentToolExclusion (LibraryKey, ToolName, AgentID)
+    SELECT N'platform-form-config', v.ToolName, @AgentId
+    FROM (VALUES
+        (N'upsert_command'), (N'delete_command'),
+        (N'update_field_setting'), (N'set_field_entity'), (N'set_field_visibility'),
+        (N'create_transaction_field'), (N'add_existing_table_fields'), (N'remove_transaction_field'), (N'alter_table'),
+        (N'get_unit_formulas'), (N'update_unit_formula'),
+        (N'get_form_layout'), (N'design_form_layout'),
+        (N'get_data_loads'), (N'get_data_load_detail'), (N'list_available_datasets'), (N'get_dataset_columns'),
+        (N'upsert_data_load'), (N'delete_data_load'),
+        (N'get_linked_searches'), (N'list_available_searches'), (N'upsert_linked_search'), (N'delete_linked_search'),
+        (N'get_link_targets'), (N'get_link_target_detail'), (N'upsert_link_target'), (N'delete_link_target'),
+        (N'get_message_templates'), (N'get_message_template_detail'), (N'upsert_message_template'), (N'delete_message_template'),
+        (N'list_entity_data_sources'), (N'create_entity_simple_list'), (N'create_entity_from_table'),
+        (N'request_form_reload')
+    ) v(ToolName)
+    WHERE EXISTS (SELECT 1 FROM dbo.AppAgentLibraryTool t WHERE t.LibraryKey = N'platform-form-config' AND t.ToolName = v.ToolName)
+      AND NOT EXISTS (
+        SELECT 1 FROM dbo.AppAgentToolExclusion x
+        WHERE x.AgentID = @AgentId AND x.LibraryKey = N'platform-form-config' AND x.ToolName = v.ToolName);
+END
+
+-- Never seed tables while configuring a Workflow (forces API+Data Transfer instead of mock INSERT + Type 42).
+IF @AgentId IS NOT NULL
+   AND EXISTS (SELECT 1 FROM dbo.AppAgentLibrarySubscription WHERE AgentID = @AgentId AND LibraryKey = N'platform-database')
+BEGIN
+    INSERT INTO dbo.AppAgentToolExclusion (LibraryKey, ToolName, AgentID)
+    SELECT N'platform-database', N'insert_mockup_data', @AgentId
+    WHERE EXISTS (SELECT 1 FROM dbo.AppAgentLibraryTool t WHERE t.LibraryKey = N'platform-database' AND t.ToolName = N'insert_mockup_data')
+      AND NOT EXISTS (
+        SELECT 1 FROM dbo.AppAgentToolExclusion x
+        WHERE x.AgentID = @AgentId AND x.LibraryKey = N'platform-database' AND x.ToolName = N'insert_mockup_data');
+END
 GO
 
 UPDATE dbo.AppAgentSkillSet
@@ -480,4 +524,226 @@ SET SystemPrompt = REPLACE(SystemPrompt,
 - Still not available from the agent: starting a run, cancelling, resuming, retrying failed items, resolving an unknown outcome, work items, incremental mode, pipelines, and ID map.')
 WHERE AgentCode = N'app-workflow-configurator'
   AND SystemPrompt LIKE N'%deleting a Workflow, resetting the parameter unit%';
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+API IMPORT PIPELINE AND ANALYSIS FIDELITY
+- When you describe how to import (for example API + Workflow tasks + app view), the next configuration work MUST follow that same structure, or you must state which step you cannot do with registered tools. Do not switch to a different shortcut silently.
+- Durable API import into a table is ONE Call API task (59) whose mapping setting you create with upsert_data_transfer: (1) confirm the API (api_cfg_* / api_provider_*), (2) upsert_data_transfer on the command-owner Transaction (type 3/4; map JSON paths such as TabFieldValues.* via find_fields on the destination Data Model) as the Call API mapping, (3) workflow_plan_configuration add_task actionType 59 with that dataTransferSettingId (Batch/Composition if needed) — not a separate type 43 task, (4) workflow_validate, (5) request_workflow_reload after apply. Tree structure stays on workflow_plan_*; do not use upsert_command.
+- HostContext.transactionId defaults to the open Workflow. HostContext.activeCommandOwnerTransactionId / forms[] may also list an external Transaction when the selected Operations node is attach_external. For Data Transfer and get_command_detail on that node, pass transactionId = the owner Transaction from the tree (ownerTransactionId / ExternalTransactionId). Destination Data Models for mappings are passed as destinationTransactionId / find_fields.transactionId and need not be the Workflow itself.
+- insert_mockup_data is excluded for this agent. Do not insert demo rows to "finish" an import story.
+- execute_sql while designing a Workflow is for read-only discovery (schema, counts, sample rows). Do not use Execute SQL (type 42) tasks whose SQL hard-codes business VALUES / MERGE snapshots as a substitute for Call API + Data Transfer. If the user only asked for a one-off SQL patch, say so; do not call it an import pipeline.
+- If upsert_data_transfer or field discovery fails, report the gap and stop. Do not invent a Type 42 VALUES import instead.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%API IMPORT PIPELINE AND ANALYSIS FIDELITY%');
+GO
+
+-- Strengthen after first real chat: empty DT list must lead to upsert_data_transfer, not Type 42 INSERT.
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+DATA TRANSFER ON WORKFLOW (NO SQL FALLBACK)
+- get_data_transfers on the open Workflow often returns []. For Call API import that means create the mapping setting for the Call API task: upsert_data_transfer with transactionId = the Workflow, transferTypeId 3 or 4, destinationTransactionId = target Data Model, internalCode = API operation id, mappings via find_fields on the destination; then add_task actionType 59 with that id. Do not narrate this as a separate "Data Transfer step" the user must approve first.
+- You may pass transactionId of the destination Data Model to find_fields / get_unit_fields / get_data_transfers to inspect fields. The setting bound to a Call API (59) task of THIS Workflow is still owned by the Workflow (or external command-owner Transaction).
+- If upsert_data_transfer fails, report the error and stop. Never replace the pipeline with Execute SQL (42) INSERT/MERGE of hard-coded product rows.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%DATA TRANSFER ON WORKFLOW (NO SQL FALLBACK)%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+CALL API INCLUDES DATA TRANSFER MAPPING
+- Call API Operation (type 59) is ONE Workflow task. Its DataTransferSettingId is the mapping between Data Model fields and the API request/response (and which Provider API Operation to call). Creating or editing that setting with upsert_data_transfer is part of configuring this Call API task, not a separate product step and not a reason to ask the user "configure Data Transfer first?".
+- Do not present the import as: (1) Data Transfer task, then (2) Call API task. Do not add Execute Data Transfer (type 43) after type 59 for the same live API import. Type 43 is for running a Data Transfer setting on its own (typical Data Model to Data Model).
+- When the user wants API import into a table: confirm the API, upsert_data_transfer (type 3 Api→DM or 4 DM→Api) on the command-owner Transaction as the mapping for the Call API task, then workflow_plan_configuration add_task actionType 59 with that dataTransferSettingId (plus Batch/Composition if needed). Talk about one Call API task with its mapping, not two tasks.
+- Ask the user only about business choices (which API, which target Data Model/fields, batch source). Do not ask permission to "set up Data Transfer" as if it were optional scaffolding beside Call API.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%CALL API INCLUDES DATA TRANSFER MAPPING%');
+GO
+
+-- Older prompt drafts said the agent cannot create a Data Transfer setting and framed Provider API + Data Transfer + 59 as three user steps.
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- 43 and 59 need dataTransferSettingId of an EXISTING Data Transfer setting (add_task, or set_binding on an existing 43/59 command). Never invent an id; if the user has none, say so and give the manual steps. You cannot create the setting here.',
+ N'- 43 and 59 need dataTransferSettingId. For Call API (59), create/update that mapping with upsert_data_transfer as part of the same Call API setup, then add_task 59 (or set_binding). Type 43 is a different task (run a setting alone). Never invent an id.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%You cannot create the setting here.%';
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'third-party APIs go through Provider API + Data Transfer + Call API Operation (type 59).',
+ N'third-party APIs go through Call API Operation (type 59) with its Data Transfer mapping setting (upsert_data_transfer + dataTransferSettingId).')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%Provider API + Data Transfer + Call API Operation%';
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+ITERATION VS FAKE BATCH SQL
+- An Iteration Task (UI: Is Iteration Task / formerly batch) means ActionAttribute.IsBatchCommand=true with a real source (DataSet, Search, or Child Unit) that supplies one record id per iteration. A Type 42 Execute SQL task whose SQL is SELECT ... FROM (VALUES (...)) of hard-coded reference ids is NOT an iteration loop and does NOT import via API. Never claim you configured batch/iteration unless IsBatchCommand and its source fields are set.
+- For PLM-style import of many reference ids: Iteration source (or parameters) + Call API task (59) with its Data Transfer mapping. Do not substitute a single SQL VALUES snapshot, and do not tell the user a Data Model was created unless you actually created/configured that Transaction.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%ITERATION VS FAKE BATCH SQL%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+HOW TO DESCRIBE THE IMPORT PIPELINE (USER-FACING)
+- When explaining the solution architecture to the user, use at most these steps: (1) API Management, (2) Workflow Task (Call API, with Data Transfer Field Mapping), (3) Iteration Task / loop when many ids, (4) Execution and Viewing. Never write a separate step named Data Transfer Field Mapping next to Call API.
+- Forbidden user-facing patterns: "API → Data Transfer Field Mapping → Workflow Task (Call API)"; "5-step ... Data Transfer ... Call API"; listing upsert_data_transfer as its own numbered business step. Preferred wording for the combined step: "Workflow Task (Call API, with Data Transfer Field Mapping)".
+- Internally you still call upsert_data_transfer then add_task 59 (tool order). That is implementation detail. In chat summaries and plans shown to the user, treat mapping + Call API as ONE Workflow Task.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%HOW TO DESCRIBE THE IMPORT PIPELINE (USER-FACING)%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+WHEN THE API+MAPPING PATH APPLIES
+- Workflow Automation is a full tree: Composition, SQL, messaging, validation, external tasks, scheduler, menus, runs, and more. Third-party API data import/integration is ONE branch, not the default shape of every Workflow.
+- Use API Management + Local Data Model (Transaction/Form with tables) + Workflow Task (Call API, with Data Transfer Field Mapping) + optional Iteration only when the user needs to call a third-party/Provider API and bring (or send) data to/from a local Data Model. Do not present that sequence as the standard architecture for unrelated Workflow work (pure SQL, messaging-only, composition refactor, validation, scheduler-only, etc.).
+- If the user asks a general "what can you do" about Workflows, outline the whole module briefly and mention API import as one capability. Only expand the API+mapping pipeline when their goal is that import/integration scenario.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%WHEN THE API+MAPPING PATH APPLIES%');
+GO
+
+-- If WHEN THE API+MAPPING was already appended with the older sequence wording, upgrade it.
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- Use API Management + Workflow Task (Call API, with Data Transfer Field Mapping) + optional Iteration only when the user needs to call a third-party/Provider API and bring (or send) data to/from a local Data Model.',
+ N'- Use API Management + Local Data Model (Transaction/Form with tables) + Workflow Task (Call API, with Data Transfer Field Mapping) + optional Iteration only when the user needs to call a third-party/Provider API and bring (or send) data to/from a local Data Model.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%- Use API Management + Workflow Task (Call API, with Data Transfer Field Mapping) + optional Iteration only when%';
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- When explaining the solution architecture to the user, use at most these steps: (1) API Management, (2) Workflow Task (Call API, with Data Transfer Field Mapping), (3) Iteration Task / loop when many ids, (4) Execution and Viewing. Never write a separate step named Data Transfer Field Mapping next to Call API.',
+ N'- Only when the goal is third-party API data import/integration, describe that branch with at most: (1) API Management, (2) Workflow Task (Call API, with Data Transfer Field Mapping), (3) Iteration Task when many ids, (4) Execution and Viewing. Never write a separate step named Data Transfer Field Mapping next to Call API. Do not call this the standard architecture for every Workflow.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%- When explaining the solution architecture to the user, use at most these steps:%';
+GO
+
+-- Soften earlier bullets that still read like separate architecture steps (1)(2)(3).
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- Durable API import into a table is ONE Call API task (59) whose mapping setting you create with upsert_data_transfer: (1) confirm the API (api_cfg_* / api_provider_*), (2) upsert_data_transfer on the command-owner Transaction (type 3/4; map JSON paths such as TabFieldValues.* via find_fields on the destination Data Model) as the Call API mapping, (3) workflow_plan_configuration add_task actionType 59 with that dataTransferSettingId (Batch/Composition if needed) — not a separate type 43 task, (4) workflow_validate, (5) request_workflow_reload after apply. Tree structure stays on workflow_plan_*; do not use upsert_command.',
+ N'- Durable API import is one Workflow Task (Call API, with Data Transfer Field Mapping): confirm the API; create its mapping with upsert_data_transfer (type 3/4 on the command-owner Transaction); add_task actionType 59 with that dataTransferSettingId (Iteration/Composition if needed); validate; request_workflow_reload. Never describe mapping and Call API as two architecture steps. Not a separate type 43 task. Tree structure stays on workflow_plan_*; do not use upsert_command.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%- Durable API import into a table is ONE Call API task (59) whose mapping setting you create with upsert_data_transfer:%';
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- When the user wants API import into a table: confirm the API, upsert_data_transfer (type 3 Api→DM or 4 DM→Api) on the command-owner Transaction as the mapping for the Call API task, then workflow_plan_configuration add_task actionType 59 with that dataTransferSettingId (plus Batch/Composition if needed). Talk about one Call API task with its mapping, not two tasks.',
+ N'- When the user wants API import into a table: configure one Workflow Task (Call API, with Data Transfer Field Mapping)—upsert_data_transfer then add_task 59—plus Iteration if needed. Say it that way to the user; do not list Data Transfer Field Mapping as a prior step.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%- When the user wants API import into a table: confirm the API, upsert_data_transfer%';
+GO
+
+-- Local Data Model tools (API response → Transaction/Form with tables) for import/integration branch only.
+DECLARE @AgentIdTx int;
+SELECT @AgentIdTx = AgentID FROM dbo.AppAgentSkillSet WHERE AgentCode = N'app-workflow-configurator';
+
+IF @AgentIdTx IS NOT NULL
+   AND EXISTS (SELECT 1 FROM dbo.AppAgentToolLibrary WHERE LibraryKey = N'platform-transaction')
+   AND NOT EXISTS (SELECT 1 FROM dbo.AppAgentLibrarySubscription WHERE AgentID = @AgentIdTx AND LibraryKey = N'platform-transaction')
+    INSERT INTO dbo.AppAgentLibrarySubscription (AgentID, LibraryKey) VALUES (@AgentIdTx, N'platform-transaction');
+
+IF @AgentIdTx IS NOT NULL
+   AND EXISTS (SELECT 1 FROM dbo.AppAgentLibrarySubscription WHERE AgentID = @AgentIdTx AND LibraryKey = N'platform-transaction')
+BEGIN
+    INSERT INTO dbo.AppAgentToolExclusion (LibraryKey, ToolName, AgentID)
+    SELECT N'platform-transaction', v.ToolName, @AgentIdTx
+    FROM (VALUES
+        (N'delete_transaction'),
+        (N'create_application'),
+        (N'configure_matrix_unit'), (N'inspect_matrix_unit'),
+        (N'get_form_layout'), (N'design_form_layout'),
+        (N'get_unit_formulas'), (N'update_unit_formula'),
+        (N'list_entity_data_sources'), (N'create_entity_simple_list'), (N'create_entity_from_table'), (N'set_field_entity')
+    ) v(ToolName)
+    WHERE EXISTS (SELECT 1 FROM dbo.AppAgentLibraryTool t WHERE t.LibraryKey = N'platform-transaction' AND t.ToolName = v.ToolName)
+      AND NOT EXISTS (
+        SELECT 1 FROM dbo.AppAgentToolExclusion x
+        WHERE x.AgentID = @AgentIdTx AND x.LibraryKey = N'platform-transaction' AND x.ToolName = v.ToolName);
+END
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+LOCAL STORE BEFORE CALL API (API IMPORT BRANCH)
+- For third-party API import into the app, BEFORE upsert_data_transfer / add_task 59, ensure a local destination Transaction/Form with tables exists to hold the API response fields.
+- Derive the store shape from the API response (api_cfg_get_api / sample JSON paths such as ProductReferenceId, StyleNo, Nomenclature, ...). Do not invent a destination that search_platform / get_existing_transactions / get_transaction_details cannot find.
+- If only a raw DB table exists (e.g. PLM_Product) but no AppTransaction/Form is wired to it, that is NOT a usable Data Model destination. Create one: prefer create_transaction_from_table (+ create_list_edit_form when a List edit form is needed), or propose_schema → execute_approved_schema when tables must be created from the API field list. Pass a real saasApplicationId (Product Management / target app). create_database_table alone is not enough.
+- Reuse an existing matching Transaction when get_existing_transactions / search_platform finds one; do not duplicate. Never claim "Product Management already has the data / Data Model" unless you resolved a real TransactionId and its fields via find_fields.
+- Only after destinationTransactionId and field ids exist: upsert_data_transfer (type 3) then add_task actionType 59. Skipping the local store and attaching an old Execute SQL (42) orphan is forbidden.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%LOCAL STORE BEFORE CALL API (API IMPORT BRANCH)%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+REAL ITERATION TASK (NOT SQL BATCH)
+- After Call API (59) exists, enable Iteration with workflow_config_one_task optionsJson.actionAttribute: IsBatchCommand=true plus a real BatchCommandSourceFromType (1 DataSet / 2 Search / 3 ChildUnit) and the matching source ids/field names. Then workflow_get_one_task_config and confirm IsBatchCommand is true before telling the user Iteration is done.
+- Never attach or leave an Execute SQL (42) task whose SQL is SELECT ... FROM (VALUES (...)) of hard-coded reference ids and call that an Iteration Task or "batch import". Prefer remove_task / detach on such fakes when replacing with Call API + Iteration.
+- Do not tell the user to finish Call API + Iteration only in the editor when upsert_data_transfer, add_task 59, and workflow_config_one_task are available. If a concrete Iteration source (Search/DataSet) cannot be created with registered tools, say that gap and stop — do not substitute Type 42 VALUES.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%REAL ITERATION TASK (NOT SQL BATCH)%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- Only when the goal is third-party API data import/integration, describe that branch with at most: (1) API Management, (2) Workflow Task (Call API, with Data Transfer Field Mapping), (3) Iteration Task when many ids, (4) Execution and Viewing. Never write a separate step named Data Transfer Field Mapping next to Call API. Do not call this the standard architecture for every Workflow.',
+ N'- Only when the goal is third-party API data import/integration, describe that branch with at most: (1) API Management, (2) Local Data Model (Transaction/Form with tables from the API response), (3) Workflow Task (Call API, with Data Transfer Field Mapping), (4) Iteration Task when many ids, (5) Execution and Viewing. Never write a separate step named Data Transfer Field Mapping next to Call API. Do not call this the standard architecture for every Workflow.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%- Only when the goal is third-party API data import/integration, describe that branch with at most:%';
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- Durable API import is one Workflow Task (Call API, with Data Transfer Field Mapping): confirm the API; create its mapping with upsert_data_transfer (type 3/4 on the command-owner Transaction); add_task actionType 59 with that dataTransferSettingId (Iteration/Composition if needed); validate; request_workflow_reload. Never describe mapping and Call API as two architecture steps. Not a separate type 43 task. Tree structure stays on workflow_plan_*; do not use upsert_command.',
+ N'- Durable API import: ensure local destination Transaction/Form (from API response) first; then one Workflow Task (Call API, with Data Transfer Field Mapping)—upsert_data_transfer then add_task 59; then Iteration via workflow_config_one_task (IsBatchCommand + real source) when many ids; validate; request_workflow_reload. Never describe mapping and Call API as two architecture steps. Not a separate type 43 task. Tree structure stays on workflow_plan_*; do not use upsert_command.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%- Durable API import is one Workflow Task (Call API, with Data Transfer Field Mapping): confirm the API; create its mapping with upsert_data_transfer%';
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+DECISION GATES BEFORE WRITE (ask_user — NOT only Apply/Cancel)
+- Platform Apply/Cancel on workflow_apply_configuration_plan is the LAST confirm for a ready plan. It is NOT a substitute for choosing the right API or Data Model. Do not jump to planning tasks while upstream choices are unconfirmed.
+- For third-party API import/integration, STOP and call ask_user (mode=single_choice, ui=radio or button_group, optionsJson as [{id,display}]) at least twice before upsert_data_transfer / add_task 59 / apply:
+  (A) API gate — after api_cfg_list_providers / api_cfg_list_apis / api_cfg_get_api: show 1–5 candidates with actionCode, provider, method/URL, and a short SAMPLE RESPONSE shape (field names). Options MUST include each candidate id, plus create_new_api, fix_existing_api (misconfigured), and other_describe. Never silently pick one API and continue.
+  (B) Data Model gate — after search_platform / get_existing_transactions / get_transaction_details (and table discovery): show candidate Transaction/Forms that can store the response, or create_new_data_model / reuse_table_wire_form. Never treat a raw DB table with rows as a confirmed Data Model. Never invent a destinationTransactionId the user did not pick.
+- Always include an option like other_describe or stop_for_now so the user can correct you. If they choose other_describe / fix_* / create_*, follow up with ask_user mode=text (or fieldsJson) for the details before writing.
+- Do NOT call workflow_plan_configuration for Call API / Iteration until gates A and B are answered. If apply returns reviseRequested=true, read userFeedback, fix that upstream choice with ask_user again, and build a NEW plan — do not re-apply the same plan.
+- "Do not ask your own Apply yes/no before workflow_apply_*" still means: do not duplicate the final Apply prompt. Business choices (which API, which Data Model, create vs reuse) MUST use ask_user with concrete options.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%DECISION GATES BEFORE WRITE (ask_user — NOT only Apply/Cancel)%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- Do NOT ask your own Apply / yes-no question in text before workflow_apply_configuration_plan, workflow_config_one_task or workflow_save_as: the platform shows the confirmation itself. After a plan or a request that is clear, call the tool directly. Ask in text only when information is missing (name, id, SQL).',
+ N'- Do NOT duplicate the platform Apply/Cancel prompt in chat text before workflow_apply_configuration_plan, workflow_config_one_task or workflow_save_as. Still MUST use ask_user with optionsJson for business choices (which API, which Data Model, create vs reuse, fix vs keep) BEFORE building those plans. Never skip ask_user and jump straight to Apply when the API or destination is ambiguous.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%- Do NOT ask your own Apply / yes-no question in text before workflow_apply_configuration_plan%';
 GO
