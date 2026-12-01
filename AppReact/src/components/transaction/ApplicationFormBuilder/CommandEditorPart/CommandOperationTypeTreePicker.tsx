@@ -498,7 +498,7 @@ export function CommandOperationTypeTreePicker(props: {
       : null;
 
   return (
-    <div ref={rootRef} className="relative w-72">
+    <div ref={rootRef} className="relative w-full max-w-72 min-w-0">
       <button
         ref={triggerRef}
         type="button"

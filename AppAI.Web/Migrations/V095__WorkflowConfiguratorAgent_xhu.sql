@@ -123,30 +123,44 @@ INSERT INTO @Tools VALUES
  N'Open a Workflow window in the editor host. view: editor (the chat is already beside it) | monitor | logs (both open the execution monitor, the existing run screen). A separate run form is not available. This only opens a window; it does not start or change a run. Outside the Workflow editor it returns an error you can ignore.',
  N'{"type":"object","properties":{"view":{"type":"string","description":"editor | monitor | logs."},"workflowTransactionId":{"type":"integer"},"recordId":{"type":"string","description":"Optional record id for the execution monitor."}}}');
 
--- Earlier drafts of this script registered the previous tool names. Rename those rows before insert.
-UPDATE dbo.AppAgentLibraryTool
-SET ToolName = CASE ToolName
-        WHEN N'wf_get_contract' THEN N'workflow_get_module_and_task_config_guide'
-        WHEN N'workflow_get_module_and_operation_guide' THEN N'workflow_get_module_and_task_config_guide'
-        WHEN N'wf_list' THEN N'workflow_list_workflows'
-        WHEN N'workflow_list' THEN N'workflow_list_workflows'
-        WHEN N'wf_get_definition' THEN N'workflow_get_tasks_hierarchy'
-        WHEN N'workflow_get_definition' THEN N'workflow_get_tasks_hierarchy'
-        WHEN N'wf_where_used' THEN N'workflow_get_where_used_by_other_workflows'
-        WHEN N'workflow_where_used' THEN N'workflow_get_where_used_by_other_workflows'
-        WHEN N'wf_get_step_detail' THEN N'workflow_get_one_task_config'
-        WHEN N'workflow_get_step_detail' THEN N'workflow_get_one_task_config'
-        WHEN N'wf_configure_step' THEN N'workflow_config_one_task'
-        WHEN N'workflow_configure_step' THEN N'workflow_config_one_task'
-    END
-WHERE LibraryKey = @Lib
-  AND ToolName IN (
-        N'wf_get_contract', N'workflow_get_module_and_operation_guide',
-        N'wf_list', N'workflow_list',
-        N'wf_get_definition', N'workflow_get_definition',
-        N'wf_where_used', N'workflow_where_used',
-        N'wf_get_step_detail', N'workflow_get_step_detail',
-        N'wf_configure_step', N'workflow_configure_step');
+-- Earlier drafts registered short wf_* / interim workflow_* names. Prefer rename when the
+-- new name is absent; when both names already exist (common after a partial re-run), drop the old row.
+DECLARE @Rename TABLE (OldName nvarchar(100) NOT NULL, NewName nvarchar(100) NOT NULL);
+INSERT INTO @Rename VALUES
+    (N'wf_get_contract', N'workflow_get_module_and_task_config_guide'),
+    (N'workflow_get_module_and_operation_guide', N'workflow_get_module_and_task_config_guide'),
+    (N'wf_list', N'workflow_list_workflows'),
+    (N'workflow_list', N'workflow_list_workflows'),
+    (N'wf_get_definition', N'workflow_get_tasks_hierarchy'),
+    (N'workflow_get_definition', N'workflow_get_tasks_hierarchy'),
+    (N'wf_where_used', N'workflow_get_where_used_by_other_workflows'),
+    (N'workflow_where_used', N'workflow_get_where_used_by_other_workflows'),
+    (N'wf_get_step_detail', N'workflow_get_one_task_config'),
+    (N'workflow_get_step_detail', N'workflow_get_one_task_config'),
+    (N'wf_configure_step', N'workflow_config_one_task'),
+    (N'workflow_configure_step', N'workflow_config_one_task'),
+    (N'wf_validate', N'workflow_validate'),
+    (N'wf_plan_configuration', N'workflow_plan_configuration'),
+    (N'wf_get_configuration_plan', N'workflow_get_configuration_plan'),
+    (N'wf_apply_configuration_plan', N'workflow_apply_configuration_plan'),
+    (N'wf_save_as', N'workflow_save_as');
+
+DELETE old
+FROM dbo.AppAgentLibraryTool old
+JOIN @Rename r ON r.OldName = old.ToolName
+WHERE old.LibraryKey = @Lib
+  AND EXISTS (
+        SELECT 1 FROM dbo.AppAgentLibraryTool neu
+        WHERE neu.LibraryKey = @Lib AND neu.ToolName = r.NewName);
+
+UPDATE old
+SET old.ToolName = r.NewName
+FROM dbo.AppAgentLibraryTool old
+JOIN @Rename r ON r.OldName = old.ToolName
+WHERE old.LibraryKey = @Lib
+  AND NOT EXISTS (
+        SELECT 1 FROM dbo.AppAgentLibraryTool neu
+        WHERE neu.LibraryKey = @Lib AND neu.ToolName = r.NewName);
 
 INSERT INTO dbo.AppAgentLibraryTool (LibraryKey, ToolName, ToolDescription, ParameterSchemaJson, ToolType, ToolConfig, IsActive, SortOrder)
 SELECT @Lib, t.ToolName, t.ToolDescription, t.ParameterSchemaJson, N'BuiltIn',
@@ -163,6 +177,17 @@ SET x.ToolType = N'BuiltIn',
 FROM dbo.AppAgentLibraryTool x
 JOIN @Tools t ON t.ToolName = x.ToolName
 WHERE x.LibraryKey = @Lib;
+
+-- This library is system-owned: drop any leftover tool names (including old wf_*) that are not in @Tools.
+DELETE x
+FROM dbo.AppAgentLibraryTool x
+WHERE x.LibraryKey = @Lib
+  AND NOT EXISTS (SELECT 1 FROM @Tools t WHERE t.ToolName = x.ToolName);
+
+DELETE e
+FROM dbo.AppAgentToolExclusion e
+WHERE e.LibraryKey = @Lib
+  AND NOT EXISTS (SELECT 1 FROM @Tools t WHERE t.ToolName = e.ToolName);
 GO
 
 -- ── Agent (insert only; never overwrite administrator edits) ──

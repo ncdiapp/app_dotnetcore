@@ -27,6 +27,7 @@ import { adminSvc } from '../../webapi/adminsvc';
 import { schemaMetadataService } from '../../webapi/schemaMetaDataSvc';
 import { searchSvc } from '../../webapi/searchSvc';
 import ConfiguratorAgentDock from '../aiskill/ConfiguratorAgentDock';
+import { isAdminUserFromContext, isEnableConfigurationModeForUser } from '../../helper/adminPermissionHelper';
 import WorkflowWindowsSchedulerTaskPopup, {
   type WorkflowSchedulerTaskDto,
 } from './WorkflowWindowsSchedulerTaskPopup';
@@ -701,7 +702,17 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
   const [externalCommandId, setExternalCommandId] = useState<string | number | null>(null);
   const [externalCommandList, setExternalCommandList] = useState<any[]>([]);
   /** Right-side Configurator dock (managed agent app-workflow-configurator), same pattern as the Form/Search editors. */
-  const [showAgentPanel, setShowAgentPanel] = useState(false);
+  const userContext = useSelector((state: RootState) => state.userSession.userContext);
+  /** Same gate as the Search editor: configuration mode on and an admin user. */
+  const canUseConfigurator = isEnableConfigurationModeForUser(userContext) && isAdminUserFromContext(userContext);
+  const [showAgentPanel, setShowAgentPanel] = useState(canUseConfigurator && !isEmbedded);
+  const OPS_PANEL_DEFAULT_PERCENT = 45;
+  const OPS_PANEL_MIN = 360;
+  const OPS_EDITOR_MIN = 380;
+  /** null = proportional default width; a number once the user drags the splitter. */
+  const [opsPanelWidthPx, setOpsPanelWidthPx] = useState<number | null>(null);
+  const opsSplitRef = useRef<HTMLDivElement | null>(null);
+  const opsResizeDragRef = useRef(false);
   const AGENT_DOCK_DEFAULT = 380;
   const AGENT_DOCK_MIN = 300;
   const AGENT_DOCK_MAX = 760;
@@ -722,6 +733,16 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
   const dictActionIdAndDtoRef = useRef<Record<number, any>>({});
   const activeCommandTreeNodeLogicIdRef = useRef<string | null>(null);
   const selectCommandForEditRef = useRef<(treeRow: any, action: any) => void>(() => {});
+  /** A brand-new (unsaved) Workflow opens Workflow Settings once, so Name is easy to fill in. */
+  const openedSettingsForNewRef = useRef(false);
+  useEffect(() => {
+    if (!currentTransaction || openedSettingsForNewRef.current) return;
+    if (!(Number(currentTransaction.Id) > 0)) {
+      openedSettingsForNewRef.current = true;
+      setIsCollapseSessionVariables(false);
+    }
+  }, [currentTransaction]);
+
   const openCommandTreeNodeEditorRef = useRef<(treeRow: any, forceReopen?: boolean, reloadAfterPersist?: boolean) => void>(
     () => {},
   );
@@ -1806,6 +1827,28 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     };
   }, []);
 
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!opsResizeDragRef.current || !opsSplitRef.current) return;
+      const rect = opsSplitRef.current.getBoundingClientRect();
+      const next = e.clientX - rect.left - 12;
+      const maxWidth = Math.max(OPS_PANEL_MIN, rect.width - 24 - OPS_EDITOR_MIN);
+      setOpsPanelWidthPx(Math.min(Math.max(next, OPS_PANEL_MIN), maxWidth));
+    };
+    const onUp = () => {
+      if (!opsResizeDragRef.current) return;
+      opsResizeDragRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    return () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
   const resolveWorkflowId = useCallback((): number | null => {
     const routeId = routeWorkflowTransactionId(parsed);
     if (routeId != null && routeId > 0) return routeId;
@@ -1988,6 +2031,14 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
       if (e.panel?.cellType !== CellType.Cell) return;
       const row = e.panel?.rows?.[e.row];
       const dataItem = row?.dataItem;
+      if (e.col === 0) {
+        // Name column: reserve a fixed gutter on the left for the expand arrow, so sibling
+        // operations start their text at the same x whether or not they have child operations.
+        const indent = Number(s?.treeIndent ?? 14);
+        const level = Math.max(0, Number(row?.level ?? 0));
+        e.cell.style.paddingLeft = `${indent * level + 22}px`;
+        e.cell.style.setProperty('--ops-tree-arrow-left', `${indent * level + 4}px`);
+      }
       if (dataItem?.TreeNodeLogicId && dataItem.TreeNodeLogicId === activeCommandTreeNodeLogicId) {
         e.cell.style.backgroundColor = '#e5e5e5';
       } else {
@@ -2022,15 +2073,18 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     return () => document.removeEventListener('click', onDocClick);
   }, [commandTreeContextMenu.visible, closeCommandTreeContextMenu]);
 
-  const collapseAll = useCallback(() => {
+  /** One toggle for the Operations tree: expands everything, or collapses everything when all is already expanded. */
+  const isOpsTreeFullyExpanded = useCallback((): boolean => {
     const grid = commandGridRef.current?.control ?? commandGridRef.current;
-    if (grid?.collapseGroupsToLevel) grid.collapseGroupsToLevel(0);
+    const rows: any[] = grid?.rows ?? [];
+    return !rows.some((r: any) => r?.isCollapsed === true);
   }, []);
-
-  const expandAll = useCallback(() => {
+  const toggleExpandCollapseAll = useCallback(() => {
     const grid = commandGridRef.current?.control ?? commandGridRef.current;
-    if (grid?.collapseGroupsToLevel) grid.collapseGroupsToLevel(100);
-  }, []);
+    if (!grid?.collapseGroupsToLevel) return;
+    grid.collapseGroupsToLevel(isOpsTreeFullyExpanded() ? 0 : 100);
+    grid.invalidate?.();
+  }, [isOpsTreeFullyExpanded]);
 
   const addChildAction = useCallback(
     (parentAction: any, commandDto?: any, externalTransactionId?: number | string) => {
@@ -2556,37 +2610,19 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
   const title = parsed.modelName && String(parsed.modelName).trim() ? String(parsed.modelName) : 'Workflow Automation Editor';
 
   return (
-    <div ref={mainSplitRef} className="w-full h-full flex flex-row rounded-t-md rounded-b-md overflow-hidden">
+    <div ref={mainSplitRef} className={`w-full h-full flex flex-row gap-1 rounded-t-md rounded-b-md overflow-hidden ${theme.default}`}>
       {/* Left column: header + parameters + operations / editor. The Configurator dock (right) spans the full height. */}
-      <div className="w-1 min-w-0 flex-auto h-full flex flex-col overflow-hidden">
+      <div className={`w-1 min-w-0 flex-auto h-full flex flex-col overflow-hidden ${theme.mainContentSection}`}>
       {/* Header */}
-      <div ref={editorHeaderRef} className={`flex items-center justify-between gap-3 px-3 py-2 mb-1 min-w-0 overflow-hidden ${theme.mainContentSection}`}>
-        <div className="flex items-center gap-5 min-w-0 flex-auto overflow-hidden flex-nowrap">
-          {/* <div className={`text-md font-semibold shrink-0 ${theme.title}`}>{title}</div> */}
-          <div className="flex items-center gap-4 min-w-0 flex-auto overflow-hidden flex-nowrap">
-            <div className="flex items-center gap-2 w-[400px] max-w-[500px] min-w-[12rem] shrink">
-              <label className={`text-xs ${theme.label} shrink-0 whitespace-nowrap`}>Workflow Setting Name</label>
-              <input
-                type="text"
-                autoComplete="off"
-                value={currentTransaction?.TransactionName ?? ''}
-                onChange={(e) => setCurrentTransaction((p: any) => (p ? { ...p, TransactionName: e.target.value, isModified: true } : p))}
-                className={`w-1 min-w-0 flex-auto h-7 px-2 text-xs border box-border ${theme.inputBox} focus:outline-none`}
-              />
-            </div>
-            <div className="flex items-center gap-2 w-[400px] max-w-[500px] min-w-[10rem] shrink">
-              <label className={`text-xs ${theme.label} shrink-0 whitespace-nowrap`}>Description</label>
-              <input
-                type="text"
-                autoComplete="off"
-                value={currentTransaction?.Description ?? ''}
-                onChange={(e) => setCurrentTransaction((p: any) => (p ? { ...p, Description: e.target.value, isModified: true } : p))}
-                className={`w-1 min-w-0 flex-auto h-7 px-2 text-xs border box-border ${theme.inputBox} focus:outline-none`}
-              />
-            </div>
-          </div>
+      <div ref={editorHeaderRef} className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 mb-1 min-w-0 overflow-hidden ${theme.mainContentSection}`}>
+        {/* Top-left: the Workflow name, always visible. The name itself is edited in the Workflow Settings section below. */}
+        <div
+          className={`text-md font-semibold truncate min-w-0 max-w-full pl-3 ${theme.title}`}
+          title={String(currentTransaction?.TransactionName ?? '')}
+        >
+          {String(currentTransaction?.TransactionName ?? '').trim() || title}
         </div>
-        <div className="flex items-center gap-2 shrink-0 flex-nowrap justify-end">
+        <div className="flex items-center gap-2 flex-wrap max-w-full justify-end ml-auto">
           <button type="button" onClick={refresh} className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}>
             <i className="fa-solid fa-rotate mr-1" aria-hidden /> Refresh
           </button>
@@ -2668,14 +2704,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                 )}
             </>
           ) : null}
-          
-          <button
-            type="button"
-            onClick={() => setShowAgentPanel((v) => !v)}
-            className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}
-          >
-            <i className="fa-solid fa-robot mr-1" aria-hidden /> AI
-          </button>
+
           {/* <button type="button" onClick={handleClose} className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}>
             <i className="fa-solid fa-xmark mr-1" aria-hidden /> Close
           </button> */}
@@ -2702,61 +2731,86 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
             ) : (
               <i className="fa-solid fa-chevron-circle-up" aria-hidden />
             )}
-            Workflow Parameters
+            Workflow Settings
           </div>
           <div className="flex items-center gap-1 shrink-0 flex-nowrap">
             {isCollapseSessionVariables ? (
-              /* Angular: collapsed — single "Config Parameters" label + chevron (header click toggles) */
               <span className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}>
-                <span className="pr-1">Config Parameters</span>
+                <span className="pr-1">Name, Description &amp; Parameters</span>
                 <i className="fa-solid fa-chevron-circle-down" aria-hidden />
               </span>
             ) : (
-              <>
-                <div className="flex items-center gap-1 flex-nowrap" onClick={(e) => e.stopPropagation()}>
-                  {showAddBuiltInField ? (
-                    <button
-                      type="button"
-                      onClick={handleAddExistingTransactionField}
-                      className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}
-                    >
-                      <i className="fa-solid fa-plus mr-1" aria-hidden /> Add Built-in Field
-                    </button>
-                  ) : null}
-                  {showAddTempAndRemoveField ? (
-                    <button
-                      type="button"
-                      onClick={handleAddTempTransactionField}
-                      className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}
-                    >
-                      <i className="fa-solid fa-plus mr-1" aria-hidden /> Add Temp Field
-                    </button>
-                  ) : null}
-                  {showAddTempAndRemoveField ? (
-                    <button
-                      type="button"
-                      onClick={handleRemoveTransactionField}
-                      className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}
-                    >
-                      <i className="fa-solid fa-trash mr-1" aria-hidden /> Remove Field
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => void handleResetDefaultUnit()}
-                    className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}
-                  >
-                    <i className="fa-solid fa-recycle mr-1" aria-hidden /> Test Reset Default Unit
-                  </button>
-                </div>
-                {/* Angular: expanded — chevron-only control at end (no stopPropagation; header toggles) */}
-                <span className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}>
-                  <i className="fa-solid fa-chevron-circle-up" aria-hidden />
-                </span>
-              </>
+              <span className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}>
+                <i className="fa-solid fa-chevron-circle-up" aria-hidden />
+              </span>
             )}
           </div>
         </div>
+        {!isCollapseSessionVariables && (
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 px-3 py-2 border border-t-0 border-gray-200">
+            <div className="flex items-center gap-2 w-[400px] max-w-full min-w-[12rem] shrink">
+              <label className={`text-xs ${theme.label} shrink-0 whitespace-nowrap`}>Name</label>
+              <input
+                type="text"
+                autoComplete="off"
+                value={currentTransaction?.TransactionName ?? ''}
+                onChange={(e) => setCurrentTransaction((p: any) => (p ? { ...p, TransactionName: e.target.value, isModified: true } : p))}
+                className={`w-1 min-w-0 flex-auto h-7 px-2 text-xs border box-border ${theme.inputBox} focus:outline-none`}
+              />
+            </div>
+            <div className="flex items-center gap-2 w-[400px] max-w-full min-w-[12rem] shrink">
+              <label className={`text-xs ${theme.label} shrink-0 whitespace-nowrap`}>Description</label>
+              <input
+                type="text"
+                autoComplete="off"
+                value={currentTransaction?.Description ?? ''}
+                onChange={(e) => setCurrentTransaction((p: any) => (p ? { ...p, Description: e.target.value, isModified: true } : p))}
+                className={`w-1 min-w-0 flex-auto h-7 px-2 text-xs border box-border ${theme.inputBox} focus:outline-none`}
+              />
+            </div>
+          </div>
+        )}
+        {!isCollapseSessionVariables && transactionFieldCV && (
+          <div className={`flex flex-nowrap items-center justify-between gap-2 px-2 py-1.5 border border-t-0 border-gray-200 ${theme.mainContentSection}`}>
+            <span className={`text-sm font-semibold shrink-0 whitespace-nowrap ${theme.title}`}>Parameters</span>
+            <div className="flex flex-nowrap items-center gap-1 min-w-0">
+              {showAddBuiltInField ? (
+                <button
+                  type="button"
+                  onClick={handleAddExistingTransactionField}
+                  className={`px-2 py-1 text-xs rounded-[4px] whitespace-nowrap shrink-0 ${theme.button_default}`}
+                >
+                  <i className="fa-solid fa-plus mr-1" aria-hidden /> Add Built-in Field
+                </button>
+              ) : null}
+              {showAddTempAndRemoveField ? (
+                <button
+                  type="button"
+                  onClick={handleAddTempTransactionField}
+                  className={`px-2 py-1 text-xs rounded-[4px] whitespace-nowrap shrink-0 ${theme.button_default}`}
+                >
+                  <i className="fa-solid fa-plus mr-1" aria-hidden /> Add Temp Field
+                </button>
+              ) : null}
+              {showAddTempAndRemoveField ? (
+                <button
+                  type="button"
+                  onClick={handleRemoveTransactionField}
+                  className={`px-2 py-1 text-xs rounded-[4px] whitespace-nowrap shrink-0 ${theme.button_default}`}
+                >
+                  <i className="fa-solid fa-trash mr-1" aria-hidden /> Remove Field
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => void handleResetDefaultUnit()}
+                className={`px-2 py-1 text-xs rounded-[4px] whitespace-nowrap shrink-0 ${theme.button_default}`}
+              >
+                <i className="fa-solid fa-recycle mr-1" aria-hidden /> Test Reset Default Unit
+              </button>
+            </div>
+          </div>
+        )}
         {!isCollapseSessionVariables && transactionFieldCV && (
           <div className="border border-t-0 border-gray-200 rounded-b overflow-hidden" style={{ height: 300 }}>
             <FlexGrid
@@ -2813,24 +2867,25 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
       ) : null}
 
       {/* Main: Operations (left) + Current Edit (center) + AI Panel (right, optional) */}
-      <div className={`w-full h-1 flex-auto flex gap-1 px-3 py-3 overflow-hidden min-w-0 ${theme.mainContentSection}`}>
-        <div className="w-[800px] min-w-[280px] shrink-0 flex flex-col border border-gray-200 rounded overflow-hidden">
-          <div className={`flex items-center justify-between px-2 py-1.5 ${theme.mainContentSection}`}>
-            <span className={`text-sm font-semibold ${theme.title}`}>Operations</span>
-            <div className="flex items-center gap-1">
-              <button type="button" onClick={collapseAll} className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}>
-                <i className="fa-solid fa-caret-right mr-1" aria-hidden /> Collapse All
-              </button>
-              <button type="button" onClick={expandAll} className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}>
-                <i className="fa-solid fa-caret-down mr-1" aria-hidden /> Expand All
-              </button>
-              <div className="relative inline-block" ref={addExistingDropdownRef}>
+      <div ref={opsSplitRef} className={`w-full h-1 flex-auto flex px-3 py-3 overflow-x-auto overflow-y-hidden min-w-0 ${theme.mainContentSection}`}>
+        <div
+          className="min-w-[360px] shrink-0 flex flex-col border border-gray-200 rounded overflow-hidden"
+          style={{
+            width: opsPanelWidthPx ?? `${OPS_PANEL_DEFAULT_PERCENT}%`,
+            maxWidth: `calc(100% - ${OPS_EDITOR_MIN}px)`,
+          }}
+        >
+          <div className={`flex flex-nowrap items-center justify-between gap-2 px-2 py-1.5 min-w-0 ${theme.mainContentSection}`}>
+            <span className={`text-sm font-semibold shrink-0 whitespace-nowrap ${theme.title}`}>Operations</span>
+            <div className="flex flex-nowrap items-center gap-1 min-w-0">
+              <div className="relative inline-block shrink-0" ref={addExistingDropdownRef}>
                 <button
                   type="button"
                   onClick={() => setAddExistingDropdownOpen((v) => !v)}
-                  className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}
+                  title="Add Existing Root Task"
+                  className={`px-2 py-1 text-xs rounded-[4px] whitespace-nowrap ${theme.button_default}`}
                 >
-                  <i className="fa-solid fa-plus mr-1" aria-hidden /> Add Existing Root Task <span className="caret" />
+                  <i className="fa-solid fa-plus mr-1" aria-hidden /> Add Existing <span className="caret" />
                 </button>
                 {addExistingDropdownOpen && (
                   <ul className={`absolute left-0 top-full mt-1 py-1 min-w-[200px] rounded shadow z-50 ${theme.mainContentSection} border border-gray-200`}>
@@ -2855,12 +2910,17 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                   </ul>
                 )}
               </div>
-              <button type="button" onClick={createNewRootTask} className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}>
-                <i className="fa-solid fa-plus mr-1" aria-hidden /> Create New Root Task
+              <button
+                type="button"
+                onClick={createNewRootTask}
+                title="Create New Root Task"
+                className={`px-2 py-1 text-xs rounded-[4px] whitespace-nowrap shrink-0 ${theme.button_default}`}
+              >
+                <i className="fa-solid fa-plus mr-1" aria-hidden /> Create New
               </button>
             </div>
           </div>
-          <div className="h-1 min-h-0 flex-auto pl-5 overflow-hidden">
+          <div className="h-1 min-h-0 flex-auto pl-2 overflow-hidden [&_.wj-elem-collapse]:!absolute [&_.wj-elem-collapse]:!left-[var(--ops-tree-arrow-left,4px)] [&_.wj-elem-collapse]:!top-1/2 [&_.wj-elem-collapse]:!-translate-y-1/2 [&_.wj-elem-collapse-space]:!hidden">
             <FlexGrid
               key={`workflow-command-tree-${commandTreeRevision}`}
               ref={commandGridRef}
@@ -2885,7 +2945,36 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                   );
                 }}
               />
-              <FlexGridColumn binding="DisplayName" header="Name" width={200} isReadOnly={true} allowSorting={false} />
+              <FlexGridColumn binding="DisplayName" header="Name" width={200} isReadOnly={true} allowSorting={false}>
+                <FlexGridCellTemplate
+                  cellType="ColumnHeader"
+                  template={() => {
+                    const fullyExpanded = isOpsTreeFullyExpanded();
+                    const label = fullyExpanded ? 'Collapse All' : 'Expand All';
+                    return (
+                      <div className="w-full h-full flex items-center gap-1">
+                        <button
+                          type="button"
+                          className={`w-6 h-6 flex items-center justify-center rounded-[4px] shrink-0 ${theme.button_default}`}
+                          title={label}
+                          aria-label={label}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleExpandCollapseAll();
+                          }}
+                        >
+                          <i
+                            className={`fa-solid ${fullyExpanded ? 'fa-down-left-and-up-right-to-center' : 'fa-up-right-and-down-left-from-center'} text-xs`}
+                            aria-hidden
+                          />
+                        </button>
+                        <span className="ml-1 whitespace-nowrap">Name</span>
+                      </div>
+                    );
+                  }}
+                />
+              </FlexGridColumn>
               <FlexGridColumn header="" binding="" width={66} isReadOnly={true} allowSorting={false}>
                 <FlexGridCellTemplate
                   cellType="Cell"
@@ -2933,7 +3022,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                 />
               </FlexGridColumn>
               <FlexGridColumn binding="TransactionName" header="Data Model" width={150} isReadOnly={true} allowSorting={false} />
-              <FlexGridColumn header="" width={290} isReadOnly={false} allowSorting={false}>
+              <FlexGridColumn header="" width={220} isReadOnly={false} allowSorting={false}>
                 <FlexGridCellTemplate
                   cellType="Cell"
                   template={(cell: any) => {
@@ -2941,7 +3030,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                     const childDto = item?.TreeNodeLogicId ? dictRootChildNodeLogicIdAndChildActionDto[item.TreeNodeLogicId] : null;
                     if (!childDto) return null;
                     return (
-                      <div className="flex items-center gap-4 px-2 text-xs">
+                      <div className="flex items-center gap-3 px-2 text-xs whitespace-nowrap">
                         <label className="flex items-center gap-1">
                           <input
                             type="checkbox"
@@ -2962,7 +3051,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                               markChange();
                             }}
                           />
-                          Continue To Next With Error
+                          Continue On Error
                         </label>
                       </div>
                     );
@@ -2974,7 +3063,22 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
           </div>
         </div>
 
-        <div className="w-1 min-w-0 flex-auto min-h-0 h-full flex flex-col overflow-hidden">
+        <div
+          className={`w-[6px] shrink-0 cursor-col-resize self-stretch min-h-0 mx-0.5 rounded hover:bg-gray-300 ${theme.inputBox}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize Operations"
+          title="Drag to resize"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            opsResizeDragRef.current = true;
+            document.body.style.cursor = 'col-resize';
+            document.body.style.userSelect = 'none';
+          }}
+          onDoubleClick={() => setOpsPanelWidthPx(null)}
+        />
+
+        <div className="w-1 min-w-[380px] flex-auto min-h-0 h-full flex flex-col overflow-hidden">
           {commandEditorLoading ? (
             <div className={`h-1 flex-auto flex items-center justify-center text-sm ${theme.label}`}>Loading command editor…</div>
           ) : (
@@ -3013,7 +3117,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
       </div>
 
       {/* Configurator dock (right): the managed Workflow agent, bound to this saved Workflow */}
-      {showAgentPanel && (
+      {canUseConfigurator && showAgentPanel && (
         <>
           <div
             className={`w-[6px] shrink-0 cursor-col-resize border-l border-r self-stretch min-h-0 ${theme.inputBox} ${theme.mainContentSection}`}
@@ -3067,6 +3171,17 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
             )}
           </div>
         </>
+      )}
+      {canUseConfigurator && !showAgentPanel && !isEmbedded && (
+        <button
+          type="button"
+          className={`flex-none w-9 h-full text-xs border-0 outline-none ${theme.mainContentSection} hover:opacity-80`}
+          title="Show Configurator"
+          aria-label="Show Configurator"
+          onClick={() => setShowAgentPanel(true)}
+        >
+          <i className="fa-solid fa-robot" aria-hidden />
+        </button>
       )}
 
       {/* Internal: From Current Data Model – select existing command to add as root task */}

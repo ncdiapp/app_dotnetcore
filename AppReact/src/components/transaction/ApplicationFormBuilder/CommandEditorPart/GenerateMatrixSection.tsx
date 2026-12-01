@@ -23,10 +23,10 @@ export function GenerateMatrixSection(props: { action: any; hierarchy: any; onMa
   if (Number(action.ActionType) !== EmAppTransactionCommandTypeGenerateMatrix) return null;
 
   return (
-    <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+    <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
       <label className={`text-xs ${theme.label}`}>Maxtri Unit</label>
       <select
-        className={`w-72 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+        className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
         value={action?.ActionAttribute?.ParamId1 == null ? '' : String(action.ActionAttribute.ParamId1)}
         onChange={(e) => {
           action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };

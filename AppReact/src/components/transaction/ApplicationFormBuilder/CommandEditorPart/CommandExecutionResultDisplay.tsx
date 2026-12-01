@@ -11,10 +11,10 @@ export function CommandExecutionResultDisplay(props: {
 
   return (
     <>
-      <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+      <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
         <label className={`text-xs ${theme.label}`}>Execute Result Console Display Type</label>
         <select
-          className={`w-72 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+          className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
           value={String(Number(action.ActionAttribute?.EmAppValidationResultPreference ?? 1))}
           onChange={(e) => {
             action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
@@ -29,7 +29,7 @@ export function CommandExecutionResultDisplay(props: {
         </select>
       </div>
 
-      <div className="grid grid-cols-[14rem_1fr] items-start gap-2 py-3">
+      <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-start gap-2 py-3">
         <label className={`text-xs ${theme.label} pt-1`}>Customized Execution Result Message</label>
         <div className="flex flex-col gap-2 min-w-0">
           <label className="flex items-center gap-2 text-xs">

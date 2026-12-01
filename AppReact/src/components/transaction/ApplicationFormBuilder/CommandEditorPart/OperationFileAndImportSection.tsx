@@ -111,9 +111,9 @@ function SimplePicker(props: {
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   return (
-    <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+    <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
       <label className={`text-xs ${theme.label}`}>{label}</label>
-      <div className={`w-72 h-7 flex border rounded-[4px] overflow-hidden ${theme.inputBox}`}>
+      <div className={`w-full max-w-72 min-w-0 h-7 flex border rounded-[4px] overflow-hidden ${theme.inputBox}`}>
         <button
           type="button"
           className="w-1 flex-auto min-w-0 h-full px-2 text-xs flex items-center truncate text-left"
@@ -537,12 +537,12 @@ export function OperationFileAndImportSection(props: {
             onMarkChange={onMarkChange}
             helpLines={DOWNLOAD_FILE_SOURCE_EXAMPLES}
           />
-          <div className="grid grid-cols-[14rem_1fr] items-start gap-2 py-1">
+          <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-start gap-2 py-1">
             <label className={`text-xs ${theme.label}`}>Download To Web Server Folder or File Path</label>
             <div className="flex flex-col gap-1">
               <input
                 type="text"
-                className={`w-72 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+                className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
                 value={action?.ActionAttribute?.DistinationFilePath ?? ''}
                 onChange={(e) => {
                   action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
@@ -569,12 +569,12 @@ export function OperationFileAndImportSection(props: {
             onMarkChange={onMarkChange}
             helpLines={CONVERT_XML_TO_JSON_SOURCE_EXAMPLES}
           />
-          <div className="grid grid-cols-[14rem_1fr] items-start gap-2 py-1">
+          <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-start gap-2 py-1">
             <label className={`text-xs ${theme.label}`}>Convert To JSON File Path</label>
             <div className="flex flex-col gap-1">
               <input
                 type="text"
-                className={`w-72 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+                className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
                 value={action?.ActionAttribute?.DistinationFilePath ?? ''}
                 onChange={(e) => {
                   action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
@@ -599,12 +599,12 @@ export function OperationFileAndImportSection(props: {
             onMarkChange={onMarkChange}
             helpLines={CONVERT_JSON_TO_XML_SOURCE_EXAMPLES}
           />
-          <div className="grid grid-cols-[14rem_1fr] items-start gap-2 py-1">
+          <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-start gap-2 py-1">
             <label className={`text-xs ${theme.label}`}>Convert To XML File Path</label>
             <div className="flex flex-col gap-1">
               <input
                 type="text"
-                className={`w-72 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+                className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
                 value={action?.ActionAttribute?.DistinationFilePath ?? ''}
                 onChange={(e) => {
                   action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
@@ -621,7 +621,7 @@ export function OperationFileAndImportSection(props: {
       ) : null}
 
       {showExeArguments ? (
-        <div className="grid grid-cols-[14rem_1fr] items-start gap-2 py-1">
+        <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-start gap-2 py-1">
           <label className={`text-xs ${theme.label}`}>Arguments</label>
           <div className="w-full h-[300px]">
             <div className={`w-full h-full border rounded overflow-hidden ${theme.inputBox}`}>

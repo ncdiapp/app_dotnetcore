@@ -116,7 +116,7 @@ export function CallApiOperationSection(props: {
 
   return (
     <>
-      <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+      <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
         <label className={`text-xs ${theme.label}`}>API Call Log Setting</label>
         <div className="flex flex-wrap gap-5 text-xs">
           <label className="flex items-center gap-2">
@@ -156,7 +156,7 @@ export function CallApiOperationSection(props: {
       </div>
 
       {!dataTransferSettingId ? (
-        <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+        <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
           <label className={`text-xs ${theme.label}`}>API Operation</label>
           <div className="text-xs">
             <a

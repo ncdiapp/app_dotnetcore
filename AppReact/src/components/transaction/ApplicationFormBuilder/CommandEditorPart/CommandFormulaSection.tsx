@@ -149,7 +149,7 @@ export function CommandFormulaSection(props: {
   if (!show) return null;
 
   return (
-    <div className="grid grid-cols-[14rem_1fr] items-start gap-2 py-1">
+    <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-start gap-2 py-1">
       <div>
         <label className={`text-xs ${theme.label}`}>Execute Formula</label>
         <div className={`text-[11px] ${theme.label} opacity-80`}>(Please seperate multiple formulas with &quot;;&quot;)</div>

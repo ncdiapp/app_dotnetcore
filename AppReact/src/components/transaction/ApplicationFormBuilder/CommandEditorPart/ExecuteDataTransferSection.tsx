@@ -107,10 +107,10 @@ export function ExecuteDataTransferSection(props: {
 
   return (
     <>
-      <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+      <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
         <label className={`text-xs ${theme.label}`}>Data Transfer Setting</label>
         <select
-          className={`w-72 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+          className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
           value={dataTransferSettingId == null ? '' : String(dataTransferSettingId)}
           onChange={(e) => {
             const v = e.target.value ? Number(e.target.value) : null;
@@ -132,10 +132,10 @@ export function ExecuteDataTransferSection(props: {
         </select>
       </div>
 
-      <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+      <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
         <label className={`text-xs ${theme.label}`}>Execute Task On Target Data Model</label>
         <select
-          className={`w-72 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+          className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
           value={String(action?.ActionAttribute?.TargetTransactionCommandId ?? '')}
           onChange={(e) => {
             action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
@@ -152,7 +152,7 @@ export function ExecuteDataTransferSection(props: {
         </select>
       </div>
 
-      <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+      <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
         <label className={`text-xs ${theme.label}`}>Need To Open Form</label>
         <label className="flex items-center gap-2 text-xs">
           <input

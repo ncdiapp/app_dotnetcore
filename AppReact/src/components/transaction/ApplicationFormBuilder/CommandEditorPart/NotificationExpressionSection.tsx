@@ -249,7 +249,7 @@ export function NotificationExpressionSection(props: {
       />
 
       {isEmailStyleNotification ? (
-        <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+        <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
           <label className={`text-xs ${theme.label}`}>Use Rich Text Message Template</label>
           <div>
             <input
@@ -266,11 +266,11 @@ export function NotificationExpressionSection(props: {
       ) : null}
 
       {isEmailStyleNotification && !useRichText ? (
-        <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+        <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
           <label className={`text-xs ${theme.label}`}>Notification Subject</label>
           <input
             type="text"
-            className={`w-72 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+            className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
             value={action.NotificationSubject ?? ''}
             onChange={(e) => {
               action.NotificationSubject = e.target.value;
@@ -281,7 +281,7 @@ export function NotificationExpressionSection(props: {
       ) : null}
 
       {(isSms || (isEmailStyleNotification && !useRichText)) ? (
-        <div className="grid grid-cols-[14rem_1fr] items-start gap-2 py-1">
+        <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-start gap-2 py-1">
           <label className={`text-xs ${theme.label} pt-1`}>Notification Message</label>
           <div className="w-full min-w-0">
             <textarea
@@ -302,7 +302,7 @@ export function NotificationExpressionSection(props: {
       ) : null}
 
       {isEmailStyleNotification && useRichText ? (
-        <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+        <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
           <label className={`text-xs ${theme.label}`}>Message Template</label>
           <div className="flex items-center gap-2 flex-wrap">
             {messageTemplateId != null ? (
@@ -338,7 +338,7 @@ export function NotificationExpressionSection(props: {
       ) : null}
 
       {isEmailStyleNotification ? (
-        <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+        <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
           <label className={`text-xs ${theme.label}`}>Attach Form Files</label>
           <div>
             <input

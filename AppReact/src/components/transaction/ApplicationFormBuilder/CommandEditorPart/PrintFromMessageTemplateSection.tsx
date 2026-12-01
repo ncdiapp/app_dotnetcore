@@ -67,10 +67,10 @@ export function PrintFromMessageTemplateSection(props: {
 
   return (
     <>
-      <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+      <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
           <label className={`text-xs ${theme.label}`}>Message Template</label>
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-72">
+            <div className="w-full max-w-72 min-w-0">
               <div className="flex items-stretch w-full">
                 <div
                   className={`w-1 flex-auto min-w-0 h-7 px-2 text-[11px] border border-r-0 rounded-l-[4px] ${theme.inputBox} flex items-center overflow-hidden`}

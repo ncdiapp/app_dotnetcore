@@ -82,12 +82,12 @@ export function AiActionConfigSection(props: {
     <div className="flex flex-col gap-4 pb-2">
 
       {/* Skill picker */}
-      <div className="grid grid-cols-[14rem_1fr] items-center gap-2">
+      <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2">
         <label className={`text-xs ${theme.label}`}>AI Skill</label>
         <select
           value={cfg.skillName}
           onChange={e => patch({ skillName: e.target.value })}
-          className={`w-72 ${selectCls}`}
+          className={`w-full max-w-72 min-w-0 ${selectCls}`}
         >
           <option value="">— Select Skill —</option>
           {skills.map(s => <option key={s.SkillId} value={s.Name}>{s.Name}</option>)}

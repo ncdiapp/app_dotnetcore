@@ -32,7 +32,7 @@ export function CommandBasicOptions(props: {
 
   return (
     <>
-      <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+      <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
         <label className={`text-xs ${theme.label}`}>Operation Name</label>
         <input
           type="text"
@@ -43,11 +43,11 @@ export function CommandBasicOptions(props: {
             onMarkChange();
             onRefreshGridCell();
           }}
-          className={`w-72 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+          className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
         />
       </div>
 
-      <div className="grid grid-cols-[14rem_1fr] items-start gap-2 py-1">
+      <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-start gap-2 py-1">
         <div className="flex items-center gap-1.5 pt-1.5">
           <label className={`text-xs ${theme.label}`}>Operation Type</label>
           {onOpenTypeHelp ? (
@@ -75,9 +75,9 @@ export function CommandBasicOptions(props: {
       </div>
 
       {!hideFlowOrder ? (
-        <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+        <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
           <label className={`text-xs ${theme.label}`}>Flow Order</label>
-          <div className="w-72">
+          <div className="w-full max-w-72 min-w-0">
             <input
               type="number"
               value={action.ActionFlowOrder ?? ''}
@@ -92,7 +92,7 @@ export function CommandBasicOptions(props: {
         </div>
       ) : null}
 
-      <div className="grid grid-cols-[14rem_1fr] items-center gap-2 py-1">
+      <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
         <label className={`text-xs ${theme.label}`}>Execute Condition Field</label>
         <select
           value={action.CommandConditionTransactionFieldId ?? ''}
@@ -100,7 +100,7 @@ export function CommandBasicOptions(props: {
             action.CommandConditionTransactionFieldId = e.target.value ? Number(e.target.value) : null;
             onMarkChange();
           }}
-          className={`w-72 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+          className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
         >
           <option value="">No Condition (The task will execute)</option>
           {rootLevelConditionTransFieldLookUpList.map((f: any) => (
