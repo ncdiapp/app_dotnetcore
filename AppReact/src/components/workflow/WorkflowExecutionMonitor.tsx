@@ -19,7 +19,14 @@ import { appTransactionService } from '../../webapi/apptransactionsvc';
 export type WorkflowExecutionMonitorEmbeddedProps = {
   workflowTransactionId: number;
   rootPrimaryKeyValue: string | number;
+  /** Start Run opens the monitor before the batch row exists. Keep reading until the run finishes. */
+  watchUntilComplete?: boolean;
 };
+
+function isWorkflowRunFinished(runtime: any): boolean {
+  const status = String(runtime?.WorkflowProgressStatus || '');
+  return status === 'Completed' || status === 'StoppedWithError' || status === 'ForceAbortedByUser';
+}
 
 export type WorkflowExecutionMonitorProps = {
   embedded?: WorkflowExecutionMonitorEmbeddedProps;
@@ -171,8 +178,12 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
         applyParameterGrid(fields, runtime);
         setTimeout(() => selectExecutingTreeNode(runtime.ExecutingNodeLogicId ?? null), 0);
         if (runtime.BatchNumber) {
-          const logs = await appTransactionService.getWorkflowCommandLogs(String(runtime.BatchNumber), 100);
-          setCommandLogs(logs);
+          try {
+            const logs = await appTransactionService.getWorkflowCommandLogs(String(runtime.BatchNumber), 100);
+            setCommandLogs(logs);
+          } catch {
+            setCommandLogs([]);
+          }
         } else {
           setCommandLogs([]);
         }
@@ -222,12 +233,17 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
         applyParameterGrid(transactionFields, runtime);
         setTimeout(() => selectExecutingTreeNode(runtime.ExecutingNodeLogicId ?? null), 0);
         if (runtime.BatchNumber) {
-          const logs = await appTransactionService.getWorkflowCommandLogs(String(runtime.BatchNumber), 100);
-          setCommandLogs(logs);
+          try {
+            const logs = await appTransactionService.getWorkflowCommandLogs(String(runtime.BatchNumber), 100);
+            setCommandLogs(logs);
+          } catch {
+            setCommandLogs([]);
+          }
         } else {
           setCommandLogs([]);
         }
       }
+      return runtime;
     } catch (e: any) {
       if (!quiet) showError(e?.message || 'Failed to refresh workflow execution');
     } finally {
@@ -243,11 +259,15 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
     workflowTransactionId,
   ]);
 
+  const runFinished = isWorkflowRunFinished(workflowRuntimeData);
+  const watchUntilComplete = embedded?.watchUntilComplete === true;
+  const autoUpdate = !runFinished && (watchUntilComplete || !!workflowRuntimeData?.BatchNumber);
+
   useEffect(() => {
-    if (workflowRuntimeData?.WorkflowProgressStatus !== 'Started' || workflowRuntimeData?.EndTime) return;
-    const timer = window.setInterval(() => { void refresh(true); }, 3000);
+    if (!autoUpdate) return;
+    const timer = window.setInterval(() => { void refresh(true); }, 2000);
     return () => window.clearInterval(timer);
-  }, [workflowRuntimeData?.WorkflowProgressStatus, workflowRuntimeData?.EndTime, refresh]);
+  }, [autoUpdate, refresh]);
 
   const forceStopWorkflow = useCallback(async () => {
     const batchNumber = workflowRuntimeData?.BatchNumber;
@@ -339,6 +359,9 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
               <i className="fa-solid fa-circle-stop mr-1" aria-hidden />
               Force Abort
             </button>
+          ) : null}
+          {autoUpdate ? (
+            <span className={`text-xs ${theme.label}`}>Updating…</span>
           ) : null}
           <button
             type="button"

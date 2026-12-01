@@ -3,9 +3,14 @@
  * Reads AppBatchLog and AppLogTrack by batch number. Does not use a configured Search.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTheme } from '../../../redux/hooks/useTheme';
 import { appTransactionService } from '../../../webapi/apptransactionsvc';
+
+function isWorkflowRunFinished(runtime: any): boolean {
+  const status = String(runtime?.WorkflowProgressStatus || '');
+  return status === 'Completed' || status === 'StoppedWithError' || status === 'ForceAbortedByUser';
+}
 
 export type WorkflowBatchLogSearchProps = {
   controllerModel: any;
@@ -18,6 +23,7 @@ const WorkflowBatchLogSearch: React.FC<WorkflowBatchLogSearchProps> = ({ control
   const [runtime, setRuntime] = useState<any>(null);
   const [logs, setLogs] = useState<any[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const sawBatchRef = useRef(false);
 
   useEffect(() => {
     const rid = rootPrimaryKeyValue != null ? String(rootPrimaryKeyValue).trim() : '';
@@ -48,6 +54,37 @@ const WorkflowBatchLogSearch: React.FC<WorkflowBatchLogSearchProps> = ({ control
       cancelled = true;
     };
   }, [transactionId, rootPrimaryKeyValue]);
+
+  const runFinished = isWorkflowRunFinished(runtime);
+  useEffect(() => {
+    const rid = rootPrimaryKeyValue != null ? String(rootPrimaryKeyValue).trim() : '';
+    if (transactionId == null || !rid || runFinished) return;
+    let emptyReads = 0;
+    const timer = window.setInterval(() => {
+      appTransactionService
+        .getWorkflowAutomationRuntimeProgressData(transactionId, rid)
+        .then(async (data) => {
+          if (data?.BatchNumber) {
+            sawBatchRef.current = true;
+            emptyReads = 0;
+            setRuntime(data);
+            setError(null);
+            try {
+              const rows = await appTransactionService.getWorkflowCommandLogs(String(data.BatchNumber), 100);
+              setLogs(rows);
+            } catch {
+              setLogs([]);
+            }
+            if (isWorkflowRunFinished(data)) window.clearInterval(timer);
+          } else if (!sawBatchRef.current) {
+            emptyReads += 1;
+            if (emptyReads >= 15) window.clearInterval(timer);
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [transactionId, rootPrimaryKeyValue, runFinished]);
 
   const rid = rootPrimaryKeyValue != null ? String(rootPrimaryKeyValue).trim() : '';
 

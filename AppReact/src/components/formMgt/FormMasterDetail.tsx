@@ -310,6 +310,8 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
     const transactionExDtoRef = useRef<any>(null);
 
     const lastLoadedKeyRef = useRef<string | null>(null);
+    /** First save must not restore the new-form tab cache, or the id and Start Run stay hidden. */
+    const skipFormCacheOnceRef = useRef(false);
     /** Bumps on each load so a stale in-flight load cannot leave isLoading stuck true. */
     const loadGenerationRef = useRef(0);
     /** Always invoke the latest loaders (Refresh/Reload must not use a stale closure). */
@@ -321,6 +323,7 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
         popupZIndex: number;
         workflowTransactionId: number;
         rootPrimaryKeyValue: string | number;
+        watchUntilComplete?: boolean;
     } | null>(null);
 
     const [templateHeaderContainerEl, setTemplateHeaderContainerEl] = useState<HTMLElement | null>(null);
@@ -830,9 +833,10 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
             }
             transactionExDtoRef.current = null;
             formStructureDataRef.current = null;
-            // pkChanged -> let the data-loading effect perform the single reload with the new PK.
-            // pkChanged === false -> the effect won't re-run, so we reload explicitly below.
-            lastLoadedKeyRef.current = pkChanged ? null : `${transactionId}-${rootPk}`;
+            // Drop the new-form cache and load the saved record. The loading effect
+            // sees the new id; an edit save (same id) reloads just below.
+            lastLoadedKeyRef.current = null;
+            skipFormCacheOnceRef.current = true;
 
             setControllerModel((prev: any) => ({
                 ...prev,
@@ -841,6 +845,11 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
             }));
             setDataModel((prev: any) => ({
                 ...prev,
+                currentFormData: {
+                    ...savedFormData,
+                    IsNew: false,
+                    IsDirty: false,
+                },
                 rootIdInCache: rootPk,
             }));
 
@@ -908,7 +917,7 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
         [transactionId],
     );
 
-    const openWorkflowExecutionMonitor = useCallback(() => {
+    const openWorkflowExecutionMonitor = useCallback((watchUntilComplete?: boolean) => {
         const tid = controllerModel?.transactionId ?? transactionId;
         const pk = controllerModel?.rootPrimaryKeyValue ?? rootPrimaryKeyValue;
         if (tid == null || pk == null || String(pk).trim() === '') return;
@@ -916,6 +925,7 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
             popupZIndex: appHelper.getNextPopupZIndex(),
             workflowTransactionId: Number(tid),
             rootPrimaryKeyValue: pk,
+            watchUntilComplete: watchUntilComplete === true,
         });
     }, [controllerModel?.rootPrimaryKeyValue, controllerModel?.transactionId, rootPrimaryKeyValue, transactionId]);
 
@@ -969,7 +979,10 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
                 : tabKey)
             : null;
 
-        if (dataModelKey && !param2Obj?.skipFormTabCache) {
+        const skipCache = skipFormCacheOnceRef.current;
+        if (skipCache) skipFormCacheOnceRef.current = false;
+
+        if (!skipCache && dataModelKey && !param2Obj?.skipFormTabCache) {
             const cachedDataModel = getDataModelFromCache(dataModelKey);
             if (cachedDataModel) {
                 // Only use cache if it's for the same transactionId and rootPrimaryKeyValue
@@ -1225,6 +1238,7 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
                         embedded={{
                             workflowTransactionId: workflowMonitorPopup.workflowTransactionId,
                             rootPrimaryKeyValue: workflowMonitorPopup.rootPrimaryKeyValue,
+                            watchUntilComplete: workflowMonitorPopup.watchUntilComplete,
                         }}
                     />
                 </EmbeddedLinkedPopupFrame>

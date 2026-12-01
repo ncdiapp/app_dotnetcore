@@ -111,7 +111,7 @@ interface FormMainMenusProps {
   /** Apply server FormData after command (Angular initLoadData) — in place, no GetFormData reload. */
   onApplyWorkflowCommandFormData?: (serverFormData: any) => void;
   /** Open workflow execution monitor popup (hosted on FormMasterDetail). */
-  onOpenWorkflowExecutionMonitor?: () => void;
+  onOpenWorkflowExecutionMonitor?: (watchUntilComplete?: boolean) => void;
   onDelete?: () => void;
   onRefresh?: () => void;
   /** Reload current form like reopening it: re-fetch layout + data (Angular: refresh/reopen). */
@@ -671,8 +671,32 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
   
   const workflowStartTime = dataModel.currentFormData?.DictOneToOneFields?.StartTime;
   const workflowHasStarted = workflowStartTime != null && workflowStartTime !== '';
+  const workflowProgressStatus = String(dataModel.currentFormData?.DictOneToOneFields?.WorkflowProgressStatus ?? '');
+  /** Cancel is only meaningful while the batch is still running. */
+  const workflowIsRunning = workflowProgressStatus === 'Started';
+  const workflowIsFinished = workflowHasStarted && !workflowIsRunning;
   const workflowHasRootPk =
     controllerModel?.rootPrimaryKeyValue != null && String(controllerModel.rootPrimaryKeyValue).trim() !== '';
+
+  const autoSavedNewWorkflowRef = useRef(false);
+  useEffect(() => {
+    if (autoSavedNewWorkflowRef.current) return;
+    if (!isWorkflowAutomation || !isNewForm || workflowHasRootPk) return;
+    if (controllerModel?.isPreview || controllerModel?.isConfigTestRun || controllerModel?.isTemplateHeader) return;
+    if (dataModel.isLoading || dataModel.doing_async || !dataModel.currentFormData) return;
+    autoSavedNewWorkflowRef.current = true;
+    void saveRef.current();
+  }, [
+    isWorkflowAutomation,
+    isNewForm,
+    workflowHasRootPk,
+    controllerModel?.isPreview,
+    controllerModel?.isConfigTestRun,
+    controllerModel?.isTemplateHeader,
+    dataModel.isLoading,
+    dataModel.doing_async,
+    dataModel.currentFormData,
+  ]);
 
   const cancelWorkflowRun = useCallback(async () => {
     if (!controllerModel?.transactionId || !workflowHasRootPk) return;
@@ -898,7 +922,7 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
 
       // Angular: open monitor popup immediately when starting workflow (not after API returns).
       if (isWorkflowAutomation) {
-        onOpenWorkflowExecutionMonitor?.();
+        onOpenWorkflowExecutionMonitor?.(true);
       }
 
       try {
@@ -919,7 +943,9 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
 
         const obj = result?.Object ?? null;
         const serverFormData = obj?.FormData ?? null;
-        if (serverFormData) {
+        if (isWorkflowAutomation) {
+          (onRefresh ?? onReloadCurrentForm)?.();
+        } else if (serverFormData) {
           // Angular executeServerCommandCallBack: initLoadData(FormData) — apply in place.
           // Do NOT call onSave/handleAfterSave here: that clears caches and re-fetches via
           // GetFormData ("Loading form data..."), wiping command result fields from memory.
@@ -2116,9 +2142,11 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
     if (!isWorkflowAutomation) return null;
     const text = !workflowHasRootPk
       ? 'Workflow run record. Save it first; Start Run appears after the record has an id. One record runs once.'
-      : workflowHasStarted
-        ? 'This record has already started. Monitor shows progress. Cancel stops it while it is still running. Create another record to run again.'
-        : 'Record saved. Use Start Run to execute this workflow.';
+      : workflowIsRunning
+        ? 'This run is in progress. Monitor shows live progress. Cancel stops it; work already written stays written.'
+        : workflowIsFinished
+          ? `This run has finished (${workflowProgressStatus || 'done'}). Monitor shows the details. Create another record to run again.`
+          : 'Record saved. Use Start Run to execute this workflow.';
     return (
       <span className={`text-xs ${theme.label} px-1 max-w-[28rem]`} title={text}>
         {text}
@@ -2146,7 +2174,7 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
   };
 
   const renderWorkflowCancelButton = () => {
-    if (!isWorkflowAutomation || !workflowHasRootPk || !workflowHasStarted) return null;
+    if (!isWorkflowAutomation || !workflowHasRootPk || !workflowIsRunning) return null;
     return (
       <button
         type="button"

@@ -36,7 +36,7 @@ interface MasterDetailEditLayoutFormProps {
   onRefresh?: () => void;
   onSave?: (savedFormData: any) => void;
   onApplyWorkflowCommandFormData?: (serverFormData: any) => void;
-  onOpenWorkflowExecutionMonitor?: () => void;
+  onOpenWorkflowExecutionMonitor?: (watchUntilComplete?: boolean) => void;
   onReloadCurrentForm?: () => void;
   /** Same as Configuration → Reload Current Form. */
   onConfigReload?: () => void;
