@@ -9,7 +9,7 @@ import { useParams } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { FlexGrid, FlexGridColumn, FlexGridCellTemplate } from '@mescius/wijmo.react.grid';
 import { FlexGridFilter } from '@mescius/wijmo.react.grid.filter';
-import { CollectionView } from '@mescius/wijmo';
+import { CollectionView, SortDescription } from '@mescius/wijmo';
 import { CellRange } from '@mescius/wijmo.grid';
 import '@mescius/wijmo.styles/wijmo.css';
 import { useTheme } from '../../redux/hooks/useTheme';
@@ -124,10 +124,14 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
   const mainBodyRef = useRef<HTMLDivElement | null>(null);
   const logResizeDragRef = useRef(false);
 
-  const commandLogGridCV = useMemo(
-    () => new CollectionView<any>(Array.isArray(commandLogs) ? commandLogs : []),
-    [commandLogs],
-  );
+  const commandLogGridCV = useMemo(() => {
+    const cv = new CollectionView<any>(Array.isArray(commandLogs) ? commandLogs : []);
+    // Stable order for same-second rows (API Request → Payload → Response).
+    cv.sortDescriptions.clear();
+    cv.sortDescriptions.push(new SortDescription('LogDate', true));
+    cv.sortDescriptions.push(new SortDescription('TrackId', true));
+    return cv;
+  }, [commandLogs]);
 
   const getCommandDataModelDisplay = useCallback(
     (externalTransactionId: number | null | undefined) => {

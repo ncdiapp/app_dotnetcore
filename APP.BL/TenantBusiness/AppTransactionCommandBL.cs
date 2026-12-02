@@ -5261,11 +5261,14 @@ namespace App.BL
 
         /// <summary>
         /// RID for an External composition child.
-        /// Prefer shell-iteration loop KEY; otherwise empty (legacy External edge behaviour).
+        /// Shell Iteration: KEY→RID only when configured as record id (BatchCommandPassIterationKeyAsExternalRId).
+        /// Parameter-only mode keeps empty RID so External opens new form; use [IterationKey] in formula.
         /// </summary>
         private static string ResolveExternalChildRecordKey(AppMasterDetailDto formData, ChildTransactionCommandDto childEdge)
         {
-            if (formData != null && !string.IsNullOrWhiteSpace(formData.BatchCommandIterationRecordKey))
+            if (formData != null
+                && formData.BatchCommandPassIterationKeyAsExternalRId
+                && !string.IsNullOrWhiteSpace(formData.BatchCommandIterationRecordKey))
             {
                 return formData.BatchCommandIterationRecordKey.Trim();
             }
@@ -5277,6 +5280,13 @@ namespace App.BL
             }
 
             return string.Empty;
+        }
+
+        /// <summary>Null / omitted means true (compat: KEY was always treated as RID before this flag).</summary>
+        private static bool ResolveIsBatchLoopKeyAsRecordId(AppProjectWorkFlowActionExDto commandDto)
+        {
+            bool? flag = commandDto?.ActionAttribute?.IsBatchLoopKeyAsRecordId;
+            return !flag.HasValue || flag.Value;
         }
 
         private static bool IsWorkflowAutomationTransaction(AppTransactionExDto transactionExDto)
@@ -5348,7 +5358,8 @@ namespace App.BL
         /// <summary>
         /// One Iteration tick on a Workflow shell Composition: preserve Workflow record form data,
         /// set BatchCommandIterationRecordKey = loop KEY, re-run composition with isForceNotRunAsBatch.
-        /// External Style/Product children receive that KEY as RID.
+        /// When IsBatchLoopKeyAsRecordId: External children get KEY as RID (load existing).
+        /// When false: KEY is [IterationKey] only; External RID stays empty (new-record / import).
         /// </summary>
         private static OperationCallResult<TransactionCommandActionResultDto> ExecuteShellBatchCommandOneInstance(
             int workflowTransactionId,
@@ -5385,10 +5396,13 @@ namespace App.BL
             }
 
             string previousBatchKey = aformData.BatchCommandIterationRecordKey;
+            bool previousPassAsRid = aformData.BatchCommandPassIterationKeyAsExternalRId;
             int? previousCommandId = aformData.TransactionCommandId;
+            bool passKeyAsRid = ResolveIsBatchLoopKeyAsRecordId(commandDto);
             try
             {
                 aformData.BatchCommandIterationRecordKey = loopRecordKey;
+                aformData.BatchCommandPassIterationKeyAsExternalRId = passKeyAsRid;
                 aformData.TransactionCommandId = (int)commandDto.Id;
 
                 return ExcuteOneChildCommonad(
@@ -5397,6 +5411,7 @@ namespace App.BL
             finally
             {
                 aformData.BatchCommandIterationRecordKey = previousBatchKey;
+                aformData.BatchCommandPassIterationKeyAsExternalRId = previousPassAsRid;
                 aformData.TransactionCommandId = previousCommandId;
             }
         }
@@ -6050,6 +6065,9 @@ END";
                         }
 
 
+                        // Keep write order when several items share the same second (e.g. API Request / Payload / Response).
+                        int logSequence = 0;
+                        DateTime logDateBase = DateTime.UtcNow;
                         foreach (var validationItem in aValidationResult.Items.Where(o => !o.IsChildCommandValidationItem))
                         {
                             int commandId = mainCommandId;
@@ -6069,7 +6087,7 @@ END";
 
 
                             string statusCode = validationItem.ItemType.ToString();
-                            DateTime logDate = validationItem.DateCreated;
+                            DateTime logDate = logDateBase.AddMilliseconds(logSequence++);
                             string message = validationItem.LocalizedMessage;
                             InsertOneAppLogTrackToDb(description, commandId, transactionId, transactionRId, statusCode, logDate, message, rootCommandDto.BatchNumber, commandDto.TreeNodeLogicId);
                         }
@@ -6595,10 +6613,11 @@ END";
             }
 
             DatabaseFixture databaseFixtureInstance = GetAppLogTrackDbFixtureFromCache();
-            string queryToExecute = $@"SELECT TOP {take} [LogDate],[StatusCode],[Description],[CommandId],[Message]
+            // TrackID secondary sort keeps API Request → Payload → Response when LogDate ties.
+            string queryToExecute = $@"SELECT TOP {take} [TrackID],[LogDate],[StatusCode],[Description],[CommandId],[Message]
                   FROM [AppLogTrack]
                   WHERE BatchNumber = '{batchNumber}'
-                  ORDER BY LogDate";
+                  ORDER BY LogDate ASC, TrackID ASC";
             DataTable table = databaseFixtureInstance.RetriveDataTable(queryToExecute, new List<DbParameter>());
             var rows = new List<WorkflowCommandLogRow>();
             if (table == null) return rows;
@@ -6608,6 +6627,7 @@ END";
                 if (message != null && message.Length > 500) message = message.Substring(0, 500);
                 rows.Add(new WorkflowCommandLogRow
                 {
+                    TrackId = row["TrackID"] == DBNull.Value ? (int?)null : Convert.ToInt32(row["TrackID"]),
                     LogDate = row["LogDate"] == DBNull.Value ? null : Convert.ToString(row["LogDate"]),
                     StatusCode = row["StatusCode"] == DBNull.Value ? null : Convert.ToString(row["StatusCode"]),
                     Description = row["Description"] == DBNull.Value ? null : Convert.ToString(row["Description"]),
@@ -6709,6 +6729,7 @@ END";
 
     public sealed class WorkflowCommandLogRow
     {
+        public int? TrackId { get; set; }
         public string LogDate { get; set; }
         public string StatusCode { get; set; }
         public string Description { get; set; }

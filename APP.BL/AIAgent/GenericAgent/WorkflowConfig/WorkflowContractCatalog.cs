@@ -275,9 +275,11 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     head["preferredShellPath"] = new JObject
                     {
                         ["where"] = "IsBatchCommand on a Workflow Composition (the outer shell).",
-                        ["loopKey"] = "DataSet/Search column values are KEYs (e.g. StyleNumber A1/A2/A3) — the KEY list is owned by Workflow, not by a Style command.",
-                        ["perIteration"] = "ExecuteShellBatchCommandOneInstance keeps Workflow form context, sets BatchCommandIterationRecordKey=KEY, re-runs Composition with isForceNotRunAsBatch. External children receive KEY as TransactionRId.",
-                        ["children"] = "attach_external Style/Product Assign→Call API→Save (or other peer-DM commands). Those commands process ONE record per KEY; they must not query the whole KEY list."
+                        ["loopKey"] = "DataSet/Search column values are KEYs — owned by Workflow. Configure IsBatchLoopKeyAsRecordId at design time.",
+                        ["keyAsRecordId"] = "IsBatchLoopKeyAsRecordId true/null: KEY is child Transaction root PK → External RID → GetMasterDetailFormData (existing record).",
+                        ["keyAsParameterOnly"] = "IsBatchLoopKeyAsRecordId false: KEY is [IterationKey] only; External RID empty (new record / import). Use e.g. [ProductReferenceId]=[IterationKey]. Do NOT GetMasterDetailFormData by KEY.",
+                        ["perIteration"] = "ExecuteShellBatchCommandOneInstance keeps Workflow form, sets BatchCommandIterationRecordKey=KEY, re-runs Composition with isForceNotRunAsBatch.",
+                        ["children"] = "attach_external Style/Product Assign→Call API→Save (or other peer-DM commands). Those commands process ONE KEY per tick; they must not query the whole KEY list."
                     };
                     head["legacyPeerDmPath"] = new JObject
                     {

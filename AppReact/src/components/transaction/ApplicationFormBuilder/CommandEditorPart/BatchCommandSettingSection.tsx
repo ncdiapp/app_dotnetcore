@@ -435,6 +435,8 @@ export function BatchCommandSettingSection(props: {
                 </select>
               </div>
 
+             
+
               {Number(action.ActionAttribute?.BatchCommandSourceFromType ?? 1) === Number(batchSourceFromEnum?.DataSet ?? 1) ? (
                 <>
                   <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
@@ -489,7 +491,7 @@ export function BatchCommandSettingSection(props: {
 
                   {!!action.ActionAttribute?.BatchCommandDataSetId ? (
                     <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
-                      <label className={`text-xs ${theme.label}`}>Iteration Task TransactionRId DataSet Field</label>
+                      <label className={`text-xs ${theme.label}`}>Iteration Loop Key DataSet Field</label>
                       <select
                         className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
                         value={action.ActionAttribute?.BatchCommandSourceDataSetFieldName ?? ''}
@@ -581,7 +583,7 @@ export function BatchCommandSettingSection(props: {
 
                   {!!action.ActionAttribute?.BatchCommandSearchId ? (
                     <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
-                      <label className={`text-xs ${theme.label}`}>Iteration Task TransactionRId View Field</label>
+                      <label className={`text-xs ${theme.label}`}>Iteration Loop Key View Field</label>
                       <select
                         className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
                         value={action.ActionAttribute?.BatchCommandSourceViewFieldId ?? ''}
@@ -630,6 +632,40 @@ export function BatchCommandSettingSection(props: {
                   </select>
                 </div>
               ) : null}
+
+              <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-start gap-2 py-1">
+                <label className={`text-xs ${theme.label} pt-1.5`}>Loop Key Meaning</label>
+                <div className="flex flex-col gap-1 min-w-0">
+                  <select
+                    className={`w-full max-w-xl min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+                    value={
+                      action.ActionAttribute?.IsBatchLoopKeyAsRecordId === false
+                        ? 'parameter'
+                        : 'transactionRId'
+                    }
+                    onChange={(e) => {
+                      action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
+                      // null/true = KEY is Transaction RID (load existing); false = KEY is [IterationKey] only
+                      action.ActionAttribute.IsBatchLoopKeyAsRecordId =
+                        e.target.value === 'parameter' ? false : true;
+                      onMarkChange();
+                    }}
+                    title="Whether the loop key is the child data modelroot primary key"
+                  >
+                    <option value="transactionRId">
+                      Data model root primary key — load existing child form by KEY
+                    </option>
+                    <option value="parameter">
+                      Parameter only — [IterationKey] for formula/SQL; External child opens as new record
+                    </option>
+                  </select>
+                  <span className={`text-[11px] ${theme.label}`}>
+                    {action.ActionAttribute?.IsBatchLoopKeyAsRecordId === false
+                      ? 'Use for assigning KEY in formula or query token, e.g. [ProductReferenceId]=[IterationKey]. Do not treat KEY as root primary key.'
+                      : 'Use when KEY is the child Data Model root primary key and the record already exists.'}
+                  </span>
+                </div>
+              </div>
             </div>
           ) : null}
       </div>
