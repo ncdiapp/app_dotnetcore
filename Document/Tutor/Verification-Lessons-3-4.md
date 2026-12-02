@@ -23,7 +23,16 @@ Walked in a running app (dev server, tenant acmeadmin3), on the test application
 4. **Placeholders look like fields (docs).** Lesson 3 explains them.
 5. **Form Preview with unsaved changes asks to save first (docs).** Lesson 3 says to choose Preview Without Saving unless the change is wanted.
 
+## Follow-up: Calculate button test
+- Ticked **Is Show Calculate Button** (Data Model Design screen, Main Properties) and saved ("Saved Successfully").
+- **Run Test / Form Preview still shows no buttons** (Save is also hidden there although it is ticked), so the preview cannot test calculation.
+- The real entry form (left menu, My Leave Tracker, Leave Request Management, + Create) now shows a purple **Calculation** button.
+- Entered 12/01/2026 and 12/05/2026, clicked **Calculation** twice: **Days stayed 0**. No network request was sent, no message appeared, and the server log had no new error.
+- **Conclusion:** the Calculate button was not the cause. Days did not calculate with `[EndDate] - [StartDate] + 1`. The Lesson 4 blocker stands.
+- Also seen: the six sample rows the agent added have Days values that are not date differences (for example 2026-12-24 to 2026-12-31 shows 6), confirming they are mock data.
+
 ## What was changed in the tenant (test data)
+- **Is Show Calculate Button** is now ticked on "Leave Request Management" (application 11578). Untick it and Save on the Data Model Design screen to undo.
 - A formula `[EndDate_32529] - [StartDate_32528] + 1` was saved on the **Days** field of "Leave Request Management" (application 11578). The form layout was saved too, unchanged apart from the formula. Remove it from the Formula Builder if it should not stay.
 - An unsaved row on Calculation Validation Flow was discarded with Refresh.
 

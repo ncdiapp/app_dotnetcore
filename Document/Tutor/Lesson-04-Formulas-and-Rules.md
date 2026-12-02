@@ -45,11 +45,18 @@ Make **Days** fill in by itself from the start and end dates, and block an end d
 - **Adding a row on Calculation Validation Flow and leaving.** Use **Refresh** to throw an unsaved row away.
 - **Assuming the formula ran.** In the test it saved but Days stayed 0.
 
+## Calculate button test (2026-12-02, follow-up)
+- **Is Show Calculate Button** is in Main Properties on the **Data Model Design** screen of the builder. Tick it and click **Save** (the toolbar Save on that screen).
+- **Form Preview (Run Test) never shows the buttons**, not even Save, so it cannot be used to test this.
+- The **real entry form** does show the button, labelled **Calculation** (purple, next to Save and Refresh). Reach it from the left menu: **My Leave Tracker**, then **Leave Request Management**, then **+ Create**.
+- With start 12/01/2026 and end 12/05/2026, clicking **Calculation** (twice) left **Days at 0**. The click sent no request to the server. Nothing was reported on screen or in the server log.
+- So the button is not what was missing. The date arithmetic itself is the main suspect.
+
 ## Open questions for the reviewer (these block the lesson)
-1. **Why did Days stay 0?** Candidates:
-   - The form has an option **Is Show Calculate Button** (in Main Properties of the Data Model Design screen) that is unchecked. Formulas may only run when a Calculate button is clicked.
+1. **Why does Days stay 0 even with the Calculation button?** Remaining candidates:
    - Date minus date does not give a number in this expression language, and the list has no day-difference function.
-   - Form Preview does not run formulas; only the real entry form does.
+   - The formula is attached to the field but the form does not run it for a Numeric field with this expression. A plain numeric test (for example `1 + 1`) was not tried.
+   - Formulas may be meant to be created on the Calculation Validation Flow screen instead.
 2. What is the supported way to get a number of days (a function, a conversion, or a different Operation Type)?
 3. How do you show the message "End date must be on or after the start date"? Which Operation Type?
 4. Does Status default to Draft, and where is the default set?
