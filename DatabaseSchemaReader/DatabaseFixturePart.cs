@@ -470,9 +470,92 @@ namespace DatabaseSchemaMrg
             return queryString;
         }
 
+        /// <summary>
+        /// SQL Server rejects ORDER BY inside a derived table / subquery unless TOP, OFFSET, or FOR XML is also present.
+        /// Schema probing wraps the user query as a subquery, so strip the outermost ORDER BY (and OFFSET/FETCH).
+        /// Nested ORDER BY inside parentheses is left untouched.
+        /// </summary>
+        internal static string StripOuterOrderByForSchemaProbe(string sql)
+        {
+            if (string.IsNullOrWhiteSpace(sql)) return sql;
+
+            int depth = 0;
+            bool inSingle = false;
+            bool inDouble = false;
+            bool inLineComment = false;
+            bool inBlockComment = false;
+            int lastOrderByAtDepth0 = -1;
+
+            for (int i = 0; i < sql.Length; i++)
+            {
+                char c = sql[i];
+                char next = i + 1 < sql.Length ? sql[i + 1] : '\0';
+
+                if (inLineComment)
+                {
+                    if (c == '\n') inLineComment = false;
+                    continue;
+                }
+                if (inBlockComment)
+                {
+                    if (c == '*' && next == '/')
+                    {
+                        inBlockComment = false;
+                        i++;
+                    }
+                    continue;
+                }
+
+                if (inSingle)
+                {
+                    if (c == '\'' && next == '\'') { i++; continue; }
+                    if (c == '\'') inSingle = false;
+                    continue;
+                }
+                if (inDouble)
+                {
+                    if (c == '"' && next == '"') { i++; continue; }
+                    if (c == '"') inDouble = false;
+                    continue;
+                }
+
+                if (c == '-' && next == '-') { inLineComment = true; i++; continue; }
+                if (c == '/' && next == '*') { inBlockComment = true; i++; continue; }
+                if (c == '\'') { inSingle = true; continue; }
+                if (c == '"') { inDouble = true; continue; }
+
+                if (c == '(') { depth++; continue; }
+                if (c == ')') { if (depth > 0) depth--; continue; }
+
+                if (depth != 0) continue;
+
+                // Match ORDER BY as a whole word at outermost level.
+                if ((c == 'O' || c == 'o')
+                    && i + 8 <= sql.Length
+                    && string.Compare(sql, i, "ORDER", 0, 5, StringComparison.OrdinalIgnoreCase) == 0
+                    && !char.IsLetterOrDigit(i > 0 ? sql[i - 1] : ' ')
+                    && char.IsWhiteSpace(sql[i + 5]))
+                {
+                    int j = i + 5;
+                    while (j < sql.Length && char.IsWhiteSpace(sql[j])) j++;
+                    if (j + 2 <= sql.Length
+                        && string.Compare(sql, j, "BY", 0, 2, StringComparison.OrdinalIgnoreCase) == 0
+                        && (j + 2 >= sql.Length || !char.IsLetterOrDigit(sql[j + 2])))
+                    {
+                        lastOrderByAtDepth0 = i;
+                    }
+                }
+            }
+
+            if (lastOrderByAtDepth0 < 0) return sql;
+            return sql.Substring(0, lastOrderByAtDepth0).TrimEnd();
+        }
+
         public Dictionary<string, string> GetQuerySchemeColumnNameDataType(string query)
         {
             query = ReformatQuery(query);
+            // Schema wrap uses a derived table; outer ORDER BY must be removed for SQL Server.
+            query = StripOuterOrderByForSchemaProbe(query);
 
             string whereClauseAlwasyFalse = " where 1= -1";
 
@@ -495,6 +578,11 @@ namespace DatabaseSchemaMrg
                 using (var cmd = con.CreateCommand())
                 {
                     cmd.CommandText = queryMetaSchme;
+                    var dummyParams = CreateDummyParametersForQuery(query);
+                    if (dummyParams.Count > 0)
+                    {
+                        foreach (var p in dummyParams) cmd.Parameters.Add(p);
+                    }
                     using (var rd = cmd.ExecuteReader())
                     {
                         schemaTable = rd.GetSchemaTable();

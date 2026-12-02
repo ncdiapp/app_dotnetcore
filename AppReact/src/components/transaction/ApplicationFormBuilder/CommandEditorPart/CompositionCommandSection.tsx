@@ -158,13 +158,21 @@ export function CompositionCommandSection(props: {
     }
   }, [action?.ActionAttribute?.ChildCommandsSwitchConditionFieldId, rootLevelSwitchConditionTransFieldLookUpList, show, showError]);
 
+  const prevSwitchConditionFieldIdRef = useRef<any>(undefined);
   useEffect(() => {
     if (!show) return;
     void loadChildConditionDataMap();
-    (action?.ActionAttribute?.ChildActionList || []).forEach((c: any) => {
-      c.PredictValue = null;
-    });
-  }, [action?.ActionAttribute?.ChildCommandsSwitchConditionFieldId, loadChildConditionDataMap, show]);
+    const switchId = action?.ActionAttribute?.ChildCommandsSwitchConditionFieldId;
+    // Only clear PredictValue when the switch-condition field actually changes — not on every remount.
+    if (prevSwitchConditionFieldIdRef.current !== switchId) {
+      if (prevSwitchConditionFieldIdRef.current !== undefined) {
+        (action?.ActionAttribute?.ChildActionList || []).forEach((c: any) => {
+          c.PredictValue = null;
+        });
+      }
+      prevSwitchConditionFieldIdRef.current = switchId;
+    }
+  }, [action?.ActionAttribute?.ChildCommandsSwitchConditionFieldId, action, loadChildConditionDataMap, show]);
 
   const addChildAction = useCallback(
     (commandDto?: any, externalTxId?: string | number) => {
@@ -175,15 +183,24 @@ export function CompositionCommandSection(props: {
       const child: any = { Sort: maxSort + 1, CommandId: null };
       if (commandDto) {
         child.CommandId = commandDto.Id ?? null;
-        child.CommandDisplay = commandDto.Display ?? commandDto.displayName ?? commandDto.Name ?? '';
+        child.CommandDisplay =
+          commandDto.Display ||
+          commandDto.displayName ||
+          buildCommandDisplayName(commandDto) ||
+          commandDto.Name ||
+          String(commandDto.Id ?? 'Child');
         child.IsBatchCommand = resolveIsBatchCommand(commandDto, hierarchy, externalTxId);
       }
       if (externalTxId != null) {
         child.ExternalTransactionId = externalTxId;
         if (commandDto) {
-          child.CommandDisplay = 'External: ' + (commandDto.Name || '');
+          child.CommandDisplay = 'External: ' + (commandDto.Name || commandDto.Id || 'Command');
           child.IsBatchCommand = resolveIsBatchCommand(commandDto, hierarchy, externalTxId);
         }
+      }
+      // Runtime skips ChildActionList edges with empty CommandDisplay — never leave blank.
+      if (!child.CommandDisplay) {
+        child.CommandDisplay = String(child.CommandId ?? `Child_${child.Sort}`);
       }
       action.ActionAttribute.ChildActionList.push(child);
       childActionCV.refresh();

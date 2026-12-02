@@ -843,9 +843,56 @@ SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
 
 KEEP DRIVING THE IMPORT PIPELINE (ask_user to continue)
 - After you finish a major import milestone (API confirmed, or local Data Model created/chosen), do NOT stop with a long "do the rest in the Workflow Editor" guide. Immediately ask_user: configure the next Workflow step now? Options must include at least: configure_call_api_now (Call API task with Data Transfer mapping + Iteration if needed), pause_here, other_describe.
-- When the user already said "config the workflow", "help me do the workflow", "do the next steps", or similar: treat that as consent to continue — call tools (file_read KB → upsert_data_transfer → plan add_task 59 → Iteration) without waiting for another nudge. Only stop for decision gates, platform Apply/Revise, or a real tool gap.
+- When the user already said "config the workflow", "help me do the workflow", "do the next steps", or similar: treat that as consent to continue — call tools (file_read KB → upsert_data_transfer → destination Call API via upsert_command → Workflow Iteration Composition + attach_external) without waiting for another nudge. Only stop for decision gates, platform Apply/Revise, or a real tool gap.
 - Forbidden after a tool failure you can fix: dumping manual UI click-paths and ending the turn. Fix (e.g. COMMANDS_KB_REQUIRED → file_read → retry) or ask_user with concrete options; do not abandon the agent path.
 '
 WHERE AgentCode = N'app-workflow-configurator'
   AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%KEEP DRIVING THE IMPORT PIPELINE (ask_user to continue)%');
 GO
+
+-- Allow upsert_command so Call API / Save / Assign can be created ON the destination Data Model, then attach_external.
+-- Tree structure for the open Workflow still uses workflow_plan_*; do not rebuild Workflow edges with upsert_command.
+DECLARE @AgentIdCmd int;
+SELECT @AgentIdCmd = AgentID FROM dbo.AppAgentSkillSet WHERE AgentCode = N'app-workflow-configurator';
+IF @AgentIdCmd IS NOT NULL
+BEGIN
+    DELETE FROM dbo.AppAgentToolExclusion
+    WHERE AgentID = @AgentIdCmd
+      AND LibraryKey = N'platform-form-config'
+      AND ToolName = N'upsert_command';
+END
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+IMPORT INTO ANOTHER DATA MODEL — OWNERSHIP + ITERATION (FIGURE TARGET)
+- When the API response must land in a peer Data Model (e.g. PLM Product Management), the Call API Operation (59) MUST be owned by THAT transaction — Workflow Tasks grid Data Model column = PLM Product Management, not the Workflow name.
+- Required sequence (do not skip):
+  (1) upsert_data_transfer transferTypeId=4 on transactionId=<destination DM>; After Publish: map EVERY response leaf that has a matching destination field (normalize underscores / case: Material_Status↔MaterialStatus). Report unmapped paths explicitly (missing column vs no name match). Before Publish: map API query/path params (e.g. referenceId) from destination fields when needed.
+  (2) upsert_command transactionId=<destination DM> actionType=59 with optionsJson.dataTransferSettingId=<that setting>. Optionally upsert_command Save (49) and Assign/Formula (57) on the same destination.
+  (3) Workflow plan: add_task Composition (200) as Iteration parent; workflow_config_one_task optionsJson.actionAttribute IsBatchCommand=true + real BatchCommandSourceFromType (DataSet/Search/ChildUnit) and source ids. NEVER claim Iteration without IsBatchCommand confirmed via workflow_get_one_task_config.
+  (4) Under that Composition: attach_external {transaction:<destination>, task:<Assign cmd>} then attach_external Call API then attach_external Save — Sort order Assign → Call API → Save. Do NOT add_task actionType 59 on the Workflow itself for this import (that binds Workflow fields and empties / wrong-maps After Publish).
+- Forbidden: add_task 59 on the Workflow while the Data Transfer lives on PLM; upsert_data_transfer on Workflow for PLM fields; stopping after a single Call API with no Iteration when the user asked to loop ReferenceIds.
+- upsert_command is ONLY for commands on the destination (or other peer) Data Model. Workflow tree edges stay on workflow_plan_* (add_task / attach_task / attach_external).
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%IMPORT INTO ANOTHER DATA MODEL — OWNERSHIP + ITERATION (FIGURE TARGET)%');
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- Workflow importing into another Data Model (e.g. PLM Product Management): create the Call API Data Transfer + command ON that Data Model (transactionId=destination), map After Publish to ITS fields, then Workflow attach_external that command — or ask_user which form owns the Call API. Never upsert_data_transfer(transferTypeId=3) on the Workflow and bind it to actionType 59.',
+ N'- Workflow importing into another Data Model (e.g. PLM Product Management): upsert_data_transfer type 4 + upsert_command 59/49/57 ON that Data Model, then Workflow Iteration Composition + attach_external those commands (Assign→Call API→Save). Never add_task 59 on the Workflow for this path. Never upsert_data_transfer(transferTypeId=3) for Call API.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%- Workflow importing into another Data Model (e.g. PLM Product Management): create the Call API Data Transfer + command ON that Data Model%';
+GO
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+ N'- get_data_transfers on the open Workflow often returns []. For Call API import: upsert_data_transfer transferTypeId=4 on the receiving Data Model (transactionId=that DM), After Publish isResponseMapping rows from find_fields on that DM, internalCode=API settingParameterId; then Workflow add_task 59 with set_binding or attach_external. Never transferTypeId 3 for Call API. Do not narrate mapping as a separate business step.',
+ N'- get_data_transfers on the open Workflow often returns []. For Call API import into a peer DM: upsert_data_transfer type 4 + upsert_command 59 on that DM; Workflow attach_external (inside Iteration Composition when looping ids). Never add_task 59 on the Workflow for peer-DM import. Never transferTypeId 3 for Call API.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%- get_data_transfers on the open Workflow often returns []. For Call API import: upsert_data_transfer transferTypeId=4 on the receiving Data Model%';
+GO
+

@@ -106,6 +106,22 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
   const executingNodeLogicIdRef = useRef<string | null>(null);
   const runtimeFieldsRef = useRef<Record<string, unknown>>({});
 
+  /** Left (Workflow Tasks) width; null = proportional ~60% until the user drags. */
+  const TASKS_PANEL_DEFAULT_PERCENT = 60;
+  const TASKS_PANEL_MIN = 280;
+  const PARAMS_PANEL_MIN = 260;
+  const [tasksPanelWidthPx, setTasksPanelWidthPx] = useState<number | null>(null);
+  const tasksSplitRef = useRef<HTMLDivElement | null>(null);
+  const tasksResizeDragRef = useRef(false);
+
+  /** Command log height; drag the horizontal border above the log. */
+  const LOG_PANEL_DEFAULT = 144;
+  const LOG_PANEL_MIN = 80;
+  const LOG_PANEL_MAX = 480;
+  const [logPanelHeightPx, setLogPanelHeightPx] = useState(LOG_PANEL_DEFAULT);
+  const mainBodyRef = useRef<HTMLDivElement | null>(null);
+  const logResizeDragRef = useRef(false);
+
   const getCommandDataModelDisplay = useCallback(
     (externalTransactionId: number | null | undefined) => {
       if (externalTransactionId != null) {
@@ -301,6 +317,67 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
     workflowRuntimeData?.EndTime,
   ]);
 
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!tasksResizeDragRef.current || !tasksSplitRef.current) return;
+      const rect = tasksSplitRef.current.getBoundingClientRect();
+      const next = e.clientX - rect.left;
+      const maxWidth = Math.max(TASKS_PANEL_MIN, rect.width - 8 - PARAMS_PANEL_MIN);
+      setTasksPanelWidthPx(Math.min(Math.max(next, TASKS_PANEL_MIN), maxWidth));
+    };
+    const onUp = () => {
+      if (!tasksResizeDragRef.current) return;
+      tasksResizeDragRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      // Wijmo grids need a refresh after container size changes.
+      setTimeout(() => {
+        const cmd = commandGridRef.current?.control ?? commandGridRef.current;
+        const param = parameterGridRef.current?.control ?? parameterGridRef.current;
+        cmd?.invalidate?.();
+        cmd?.refresh?.();
+        param?.invalidate?.();
+        param?.refresh?.();
+      }, 0);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    return () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!logResizeDragRef.current || !mainBodyRef.current) return;
+      const rect = mainBodyRef.current.getBoundingClientRect();
+      const next = rect.bottom - e.clientY;
+      const maxH = Math.max(LOG_PANEL_MIN, Math.min(LOG_PANEL_MAX, rect.height - 160));
+      setLogPanelHeightPx(Math.min(Math.max(next, LOG_PANEL_MIN), maxH));
+    };
+    const onUp = () => {
+      if (!logResizeDragRef.current) return;
+      logResizeDragRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      setTimeout(() => {
+        const cmd = commandGridRef.current?.control ?? commandGridRef.current;
+        const param = parameterGridRef.current?.control ?? parameterGridRef.current;
+        cmd?.invalidate?.();
+        cmd?.refresh?.();
+        param?.invalidate?.();
+        param?.refresh?.();
+      }, 0);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    return () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
   runtimeFieldsRef.current = (workflowRuntimeData?.DictOneToOneFields || {}) as Record<string, unknown>;
   const executingNodeLogicId = workflowRuntimeData?.ExecutingNodeLogicId ?? null;
   const showForceAbort =
@@ -374,96 +451,147 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
         </div>
       </div>
 
-      <div className="w-full h-1 flex-auto flex gap-2 p-2 overflow-hidden min-h-0 min-w-0">
-        <div className={`w-[60%] min-w-[300px] h-full min-h-0 flex flex-col border rounded overflow-hidden ${theme.mainContentSection}`}>
-          <div className={`px-2 py-1.5 text-sm font-semibold border-b shrink-0 ${theme.title}`}>Workflow Tasks</div>
-          <div className="h-1 w-full flex-auto min-h-0 pl-5 overflow-hidden">
-            <FlexGrid
-              ref={commandGridRef}
-              itemsSource={commandNodeTreeCV}
-              childItemsPath="WorkflowChildTreeNodes"
-              headersVisibility="Column"
-              selectionMode="Row"
-              allowSorting={false}
-              className="h-full w-full"
-              style={{ height: '100%', width: '100%' }}
-            >
-              <FlexGridFilter />
-              <FlexGridCellTemplate
-                cellType="RowHeader"
-                template={(cell: any) => {
-                  const item = cell.item;
-                  if (item?.TreeNodeLogicId !== executingNodeLogicId) return null;
-                  return (
-                    <div className="w-full h-full flex items-center justify-center px-1">
-                      <i className="fa-solid fa-arrow-right text-[#555]" aria-hidden />
-                    </div>
-                  );
-                }}
-              />
-              <FlexGridColumn binding="DisplayName" header="Name" width={300} isReadOnly={true} />
-              <FlexGridColumn header="Data Model" width={150} isReadOnly={true}>
+      <div ref={mainBodyRef} className="w-full h-1 flex-auto flex flex-col overflow-hidden min-h-0 min-w-0">
+        <div
+          ref={tasksSplitRef}
+          className="w-full h-1 flex-auto flex gap-0 px-2 pt-2 overflow-hidden min-h-0 min-w-0"
+        >
+          <div
+            className={`min-h-0 h-full flex flex-col border rounded overflow-hidden ${theme.mainContentSection}`}
+            style={
+              tasksPanelWidthPx != null
+                ? { width: tasksPanelWidthPx, minWidth: TASKS_PANEL_MIN, flex: '0 0 auto' }
+                : { width: `${TASKS_PANEL_DEFAULT_PERCENT}%`, minWidth: TASKS_PANEL_MIN, flex: '0 0 auto' }
+            }
+          >
+            <div className={`px-2 py-1.5 text-sm font-semibold border-b shrink-0 ${theme.title}`}>Workflow Tasks</div>
+            <div className="h-1 w-full flex-auto min-h-0 pl-5 overflow-hidden">
+              <FlexGrid
+                ref={commandGridRef}
+                itemsSource={commandNodeTreeCV}
+                childItemsPath="WorkflowChildTreeNodes"
+                headersVisibility="Column"
+                selectionMode="Row"
+                allowSorting={false}
+                className="h-full w-full"
+                style={{ height: '100%', width: '100%' }}
+              >
+                <FlexGridFilter />
                 <FlexGridCellTemplate
-                  cellType="Cell"
-                  template={(cell: any) => (
-                    <span>{getCommandDataModelDisplay(cell.item?.ExternalTransactionId)}</span>
-                  )}
+                  cellType="RowHeader"
+                  template={(cell: any) => {
+                    const item = cell.item;
+                    if (item?.TreeNodeLogicId !== executingNodeLogicId) return null;
+                    return (
+                      <div className="w-full h-full flex items-center justify-center px-1">
+                        <i className="fa-solid fa-arrow-right text-[#555]" aria-hidden />
+                      </div>
+                    );
+                  }}
                 />
-              </FlexGridColumn>
-              <FlexGridColumn binding="ProgressStatus" header="Progress Status" width={150} isReadOnly={true} />
-              <FlexGridColumn binding="ErrorMessage" header="Status Details" width="*" isReadOnly={true} />
-              <FlexGridColumn header="" binding="" width={25} isReadOnly={true} />
-            </FlexGrid>
+                <FlexGridColumn binding="DisplayName" header="Name" width={300} isReadOnly={true} />
+                <FlexGridColumn header="Data Model" width={150} isReadOnly={true}>
+                  <FlexGridCellTemplate
+                    cellType="Cell"
+                    template={(cell: any) => (
+                      <span>{getCommandDataModelDisplay(cell.item?.ExternalTransactionId)}</span>
+                    )}
+                  />
+                </FlexGridColumn>
+                <FlexGridColumn binding="ProgressStatus" header="Progress Status" width={150} isReadOnly={true} />
+                <FlexGridColumn binding="ErrorMessage" header="Status Details" width="*" isReadOnly={true} />
+                <FlexGridColumn header="" binding="" width={25} isReadOnly={true} />
+              </FlexGrid>
+            </div>
+          </div>
+
+          <div
+            className={`w-[6px] shrink-0 cursor-col-resize self-stretch min-h-0 mx-0.5 rounded hover:bg-gray-300 ${theme.inputBox}`}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Workflow Tasks"
+            title="Drag to resize"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              tasksResizeDragRef.current = true;
+              document.body.style.cursor = 'col-resize';
+              document.body.style.userSelect = 'none';
+            }}
+            onDoubleClick={() => setTasksPanelWidthPx(null)}
+          />
+
+          <div
+            className={`w-1 min-w-0 h-full min-h-0 flex-auto flex flex-col border rounded overflow-hidden ${theme.mainContentSection}`}
+            style={{ minWidth: PARAMS_PANEL_MIN }}
+          >
+            <div className={`px-2 py-1.5 text-sm font-semibold border-b shrink-0 ${theme.title}`}>
+              Parameter Runtime Values
+            </div>
+            <div className="h-1 w-full flex-auto min-h-0 overflow-hidden">
+              <FlexGrid
+                ref={parameterGridRef}
+                itemsSource={parameterCV}
+                headersVisibility="Column"
+                allowSorting={false}
+                className="h-full w-full"
+                style={{ height: '100%', width: '100%' }}
+              >
+                <FlexGridFilter />
+                <FlexGridColumn binding="DisplayName" header="Name" width={200} isReadOnly={true} />
+                <FlexGridColumn header="Current Value" binding="RuntimeValue" width="*" isReadOnly={true}>
+                  <FlexGridCellTemplate
+                    cellType="Cell"
+                    template={(cell: any) => {
+                      const field = cell.item;
+                      const dbName = field?.DataBaseFieldName ?? field?.DisplayName ?? '';
+                      const val = dbName ? runtimeFieldsRef.current[dbName] : field?.RuntimeValue;
+                      return <span className="px-1">{formatRuntimeFieldValue(val)}</span>;
+                    }}
+                  />
+                </FlexGridColumn>
+                <FlexGridColumn header="" binding="" width={25} isReadOnly={true} />
+              </FlexGrid>
+            </div>
           </div>
         </div>
 
-        <div className={`w-[40%] min-w-[300px] h-full min-h-0 flex flex-col border rounded overflow-hidden ${theme.mainContentSection}`}>
-          <div className={`px-2 py-1.5 text-sm font-semibold border-b shrink-0 ${theme.title}`}>
-            Parameter Runtime Values
+        <div
+          className={`h-[6px] shrink-0 cursor-row-resize mx-2 rounded hover:bg-gray-300 ${theme.inputBox}`}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize Command log"
+          title="Drag to resize"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            logResizeDragRef.current = true;
+            document.body.style.cursor = 'row-resize';
+            document.body.style.userSelect = 'none';
+          }}
+          onDoubleClick={() => setLogPanelHeightPx(LOG_PANEL_DEFAULT)}
+        />
+
+        <div
+          className={`shrink-0 mx-2 mb-2 border rounded overflow-auto min-h-0 ${theme.mainContentSection}`}
+          style={{ height: logPanelHeightPx, minHeight: LOG_PANEL_MIN }}
+        >
+          <div className={`px-2 py-1.5 text-sm font-semibold border-b sticky top-0 ${theme.title} ${theme.mainContentSection}`}>
+            Command log
           </div>
-          <div className="h-1 w-full flex-auto min-h-0 overflow-hidden">
-            <FlexGrid
-              ref={parameterGridRef}
-              itemsSource={parameterCV}
-              headersVisibility="Column"
-              allowSorting={false}
-              className="h-full w-full"
-              style={{ height: '100%', width: '100%' }}
-            >
-              <FlexGridFilter />
-              <FlexGridColumn binding="DisplayName" header="Name" width={200} isReadOnly={true} />
-              <FlexGridColumn header="Current Value" binding="RuntimeValue" width="*" isReadOnly={true}>
-                <FlexGridCellTemplate
-                  cellType="Cell"
-                  template={(cell: any) => {
-                    const field = cell.item;
-                    const dbName = field?.DataBaseFieldName ?? field?.DisplayName ?? '';
-                    const val = dbName ? runtimeFieldsRef.current[dbName] : field?.RuntimeValue;
-                    return <span className="px-1">{formatRuntimeFieldValue(val)}</span>;
-                  }}
-                />
-              </FlexGridColumn>
-              <FlexGridColumn header="" binding="" width={25} isReadOnly={true} />
-            </FlexGrid>
-          </div>
+          {commandLogs.length === 0 ? (
+            <div className={`px-2 py-2 text-xs ${theme.label}`}>No command log for this batch.</div>
+          ) : (
+            <ul className="px-2 py-1">
+              {commandLogs.map((row, index) => (
+                <li key={`${row.LogDate || ''}-${index}`} className={`text-xs py-0.5 ${theme.label}`}>
+                  <span>{row.LogDate || ''}</span>
+                  <span className="mx-2">{row.StatusCode || ''}</span>
+                  <span>{row.Description || ''}</span>
+                  {row.Message ? <span className="ml-2">{row.Message}</span> : null}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
-      </div>
-      <div className={`h-36 shrink-0 mx-2 mb-2 border rounded overflow-auto ${theme.mainContentSection}`}>
-        <div className={`px-2 py-1.5 text-sm font-semibold border-b ${theme.title}`}>Command log</div>
-        {commandLogs.length === 0 ? (
-          <div className={`px-2 py-2 text-xs ${theme.label}`}>No command log for this batch.</div>
-        ) : (
-          <ul className="px-2 py-1">
-            {commandLogs.map((row, index) => (
-              <li key={`${row.LogDate || ''}-${index}`} className={`text-xs py-0.5 ${theme.label}`}>
-                <span>{row.LogDate || ''}</span>
-                <span className="mx-2">{row.StatusCode || ''}</span>
-                <span>{row.Description || ''}</span>
-                {row.Message ? <span className="ml-2">{row.Message}</span> : null}
-              </li>
-            ))}
-          </ul>
-        )}
       </div>
     </div>
   );

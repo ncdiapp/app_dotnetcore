@@ -1090,9 +1090,27 @@ namespace App.BL
 
                     deletActionIds = actionIdDB.Except(actionIdUI).ToList();
 
-
-
-
+                    // Safety: never delete a command that is still referenced by any posted ChildActionList
+                    // (stale client lists can omit newly created child rows while still linking them).
+                    if (deletActionIds.Count > 0)
+                    {
+                        var referencedLocalChildIds = new HashSet<int>();
+                        foreach (var cmd in needToSaveCommandList)
+                        {
+                            var children = cmd?.ActionAttribute?.ChildActionList;
+                            if (children == null) continue;
+                            foreach (var child in children)
+                            {
+                                if (child?.CommandId == null) continue;
+                                if (child.ExternalTransactionId.HasValue) continue;
+                                referencedLocalChildIds.Add(child.CommandId.Value);
+                            }
+                        }
+                        if (referencedLocalChildIds.Count > 0)
+                        {
+                            deletActionIds = deletActionIds.Where(id => !referencedLocalChildIds.Contains(id)).ToList();
+                        }
+                    }
 
                     List<AppTransactionFieldExDto> transactionFieldList = orgTransactionExDto.DictAllTransactionField.Values.ToList();
                     AppTransactionFormulaSetupBL.InitialTransactionFieldFormularDisplayName(orgTransactionExDto, transactionFieldList);

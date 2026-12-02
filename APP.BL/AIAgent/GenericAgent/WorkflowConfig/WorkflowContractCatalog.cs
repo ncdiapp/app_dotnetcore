@@ -20,7 +20,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public const int SchemaVersion = 1;
 
         /// <summary>Bump when the catalog changes so the Agent / UI / tests see a new revision.</summary>
-        public const string ContractRevision = "wf-contract-1";
+        public const string ContractRevision = "wf-contract-2";
 
         public const int CompositionActionType = 200;
         public const int ExecuteSqlActionType = 42;
@@ -46,8 +46,13 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public static readonly IReadOnlyList<OperationTypeInfo> WorkflowEmbeddedTypes = new List<OperationTypeInfo>
         {
             T(200, "Composition", "composition",
-                "Runs child references in ChildActionList by Sort. Edge conditions (switch value / root-field-changed / child-grid-changed) combine with OR; no conditions = allowed. Edge CommandDisplay must be non-empty or the child is filtered out and never runs.",
-                "ActionAttribute.ChildActionList", "ActionAttribute.ChildCommandsSwitchConditionFieldId"),
+                "Runs child references in ChildActionList by Sort. Edge conditions (switch value / root-field-changed / child-grid-changed) combine with OR; no conditions = allowed. Edge CommandDisplay must be non-empty or the child is filtered out and never runs. " +
+                "Iteration (IsBatchCommand): each source row supplies a TransactionRId (root PK of THIS command's Transaction), reloads that record, then runs children once in that form context — see section=iteration.",
+                "ActionAttribute.ChildActionList", "ActionAttribute.ChildCommandsSwitchConditionFieldId",
+                "ActionAttribute.IsBatchCommand", "ActionAttribute.BatchCommandSourceFromType",
+                "ActionAttribute.BatchCommandDataSetId", "ActionAttribute.BatchCommandSourceDataSetFieldName",
+                "ActionAttribute.BatchCommandSearchId", "ActionAttribute.BatchCommandSourceViewFieldId",
+                "ActionAttribute.ForeachLoopSourceUnitId"),
             T(49, "Save", "data", "Saves the current form data; Refresh may overwrite unsaved values."),
             T(50, "Refresh", "data", "Reloads the record; can discard unsaved in-memory values."),
             T(205, "Validate Required Fields", "data", "Validates required fields on the current form data."),
@@ -174,7 +179,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             ("model_plan_from_api / model_plan_from_query", "planned", "Schema-to-model planning."),
         };
 
-        public static readonly string[] Sections = { "overview", "types", "type", "edges", "traps", "tools" };
+        public static readonly string[] Sections = { "overview", "types", "type", "edges", "traps", "tools", "iteration" };
         public static readonly string[] Categories = { "composition", "data", "messaging", "api", "importFile" };
 
         /// <summary>
@@ -202,7 +207,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     head["notOfferedInWorkflow"] = new JArray(NotOfferedInWorkflow.OrderBy(k => k.Key).Select(k => k.Key));
                     head["unsupported"] = UnsupportedNote;
                     head["implementedTools"] = new JArray(ToolInventory.Where(t => t.Status == "implemented").Select(t => t.Tool));
-                    head["hint"] = "Call section=traps and section=tools before advising; section=type&actionType=N for one operation; section=types&category=... for a group.";
+                    head["hint"] = "Call section=traps, section=tools, and section=iteration before advising on loops; section=type&actionType=N for one operation; section=types&category=... for a group.";
                     return head;
 
                 case "types":
@@ -257,6 +262,38 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     }));
                     return head;
 
+                case "iteration":
+                    head["title"] = "Iteration Task (IsBatchCommand) — configure and runtime";
+                    head["ui"] = new JObject
+                    {
+                        ["enable"] = "Iteration Task Setting → Is Iteration Task = Enable",
+                        ["sourceType"] = "BatchCommandSourceFromType: 1=DataSet, 2=Search, 3=ChildUnit",
+                        ["dataSet"] = "BatchCommandDataSetId + BatchCommandSourceDataSetFieldName (UI: Iteration Task TransactionRId DataSet Field)",
+                        ["search"] = "BatchCommandSearchId + BatchCommandSourceViewFieldId (+ optional DictBatchSearchCrietraIdAndTransFieldId)",
+                        ["childUnit"] = "ForeachLoopSourceUnitId"
+                    };
+                    head["runtimeContract"] = new JObject
+                    {
+                        ["loopKey"] = "The configured DataSet column / Search view field / ChildUnit row key is TransactionRId (root primary key), NOT a free-named loop variable passed to children.",
+                        ["perIteration"] = "ExecuteBatchCommand_LoopOnDataSetOrSearch reads each source row → targetPkValue → ExecuteBatchCommandOneInstance(transactionId=aformData.TransactionId, targetPkValue) → GetMasterDetailFormData(transactionId, targetPkValue) → re-execute the same command with isForceNotRunAsBatch=true.",
+                        ["childrenUse"] = "Children run against that loaded record: RootPrimaryKeyValue and DictOneToOneFields. SQL/formula/API mapping tokens must reference fields of that Data Model.",
+                        ["emptyKeySkipped"] = "Blank targetPkValue rows are skipped (no child run)."
+                    };
+                    head["howToConfigure"] = new JArray(
+                        "1) Decide which Data Model owns the records you loop (e.g. Style/Product). Iteration IsBatchCommand must live on a Composition/command OF THAT Transaction (Workflow uses attach_external to those children).",
+                        "2) DataSet SQL returns one row per item; include the ROOT PK column of that Transaction.",
+                        "3) Set BatchCommandSourceDataSetFieldName to that PK column name (StyleNumber only if StyleNumber IS the root PK; otherwise Id).",
+                        "4) Put Assign / Call API / Save / SQL children under that Iteration Composition so each iteration runs them once in the reloaded form context.",
+                        "5) workflow_config_one_task optionsJson.actionAttribute: { IsBatchCommand:true, BatchCommandSourceFromType:1, BatchCommandDataSetId:N, BatchCommandSourceDataSetFieldName:\"ColName\" }. Confirm with workflow_get_one_task_config + workflow_validate."
+                    );
+                    head["antiPatterns"] = new JArray(
+                        "Do not put IsBatchCommand on the Workflow root/Composition while feeding peer-DM business keys — TransactionId stays the Workflow and GetMasterDetailFormData will not load Style A1.",
+                        "Do not pretend Type 42 SELECT FROM (VALUES (...)) is Iteration.",
+                        "Do not tell the user children receive a 'current StyleNumber' parameter; they receive the full loaded record.",
+                        "Do not claim ExternalTransactionRId alone loads a record; only Iteration/Batch supplies real keys for peer-DM commands."
+                    );
+                    return head;
+
                 default:
                     head["error"] = $"Unknown section '{section}'.";
                     head["sections"] = new JArray(Sections);
@@ -279,6 +316,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             "A plan can create tasks of types 200, 42, 49, 50, 205, 44, 45, 43 and 59, but only Composition (200) and Execute SQL (42) are configured by the plan (SQL); types 43 (Execute Data Transfer) and 59 (Call API Operation) additionally need an EXISTING dataTransferSettingId (add_task or set_binding); every other type is created with defaults, and its detailed settings are then set with workflow_config_one_task (one confirmed change per command, option rules as in the Operation editor); anything workflow_config_one_task cannot express must be completed by the user in the Workflow editor. Parameters: add_param (new temp text parameter), set_param (display name, default value, batch log description) and remove_param (temp or UserDefined* parameters only; refused while this Workflow's own commands still use it; other Workflows, Data Transfer mappings and Scheduler are not checked) are supported on an existing Workflow; changing types and adding built-in columns are not. workflow_save_as copies a saved Workflow to a new name. A NEW Workflow is created by a plan whose FIRST op is create_workflow {name, applicationId?} (workflowTransactionId omitted); the same plan can then add tasks under its root. Creating needs the same single platform confirmation and is refused when a Workflow with that name already exists or the chat is bound to an open Workflow.",
             "attach_external {transaction, task} runs a command of ANOTHER Transaction (the command must exist there); it runs in a new-record context with an empty record key. detach_external only removes the edge. reorder is not supported on a parent that has external edges.",
             "remove_task permanently deletes the command. Plans refuse it while another Workflow runs the command through an external Transaction edge (workflow_get_where_used_by_other_workflows shows them) or when that check cannot run; Scheduler tasks and menus are not checked. Prefer detach unless the user asked to delete.",
+            "Iteration (IsBatchCommand) does NOT inject a free loop variable into children. Each DataSet/Search row's configured id column becomes TransactionRId; the executor reloads GetMasterDetailFormData(commandOwnerTransactionId, thatId) and re-runs the composition once. Children see that record's DictOneToOneFields / RootPrimaryKeyValue. The id column must be the ROOT PRIMARY KEY of the Transaction that owns the Iteration command (StyleNumber only if StyleNumber IS that root PK; otherwise use Id).",
+            "Putting Iteration on the Workflow Composition while looping peer-DM keys (e.g. Style A1/A2/A3) is wrong: TransactionId stays the Workflow. Put Iteration on the peer Data Model Composition (or enable IsBatchCommand there) and attach_external Assign→Call API→Save under that Iteration parent.",
             "Run state, retries, durable queues and triggers beyond Windows Scheduler Create Task do not exist yet; do not promise them."
         };
 
@@ -296,7 +335,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             ["definitionVsEdge"] = "A Command definition (CommandActionList) is distinct from an edge in a Composition's ChildActionList. The same CommandId can appear on several edges; identify a tree node by parentCommandId + Sort + commandId, never CommandId alone.",
             ["edgeFields"] = new JArray("Sort", "ExternalTransactionId", "CommandId", "CommandDisplay", "IsSkip", "IsGoToNextCommandWithError", "PredictValue", "ChangeTriggerRootLevelFieldId", "ChangeTriggerChildGridUnitId"),
             ["conditionSemantics"] = "Parent Composition owns ChildCommandsSwitchConditionFieldId; edge PredictValue is compared per child. switch hit / root field changed / child grid changed are combined with OR. Command-level CommandConditionTransactionFieldId is a separate layer.",
-            ["externalTask"] = "External-Transaction edges are references (not copies). The composition runner passes an empty record key for them; ExternalTransactionRId is NOT consumed. Do not claim an external task runs against an existing record unless a Batch path supplies real record keys.",
+            ["externalTask"] = "External-Transaction edges are references (not copies). The composition runner passes an empty record key for them; ExternalTransactionRId is NOT consumed. Do not claim an external task runs against an existing record unless a Batch/Iteration path supplies real record keys on the OWNER Transaction of that command.",
+            ["iteration"] = "IsBatchCommand on a Composition/command: for each source row, BatchCommandSourceDataSetFieldName (or Search view field / ChildUnit row PK) is TransactionRId. Runtime: ExecuteBatchCommand_LoopOnDataSetOrSearch → ExecuteBatchCommandOneInstance(transactionId=aformData.TransactionId, targetPkValue) → GetMasterDetailFormData + re-run with isForceNotRunAsBatch. Children do not receive a separate 'loop item' parameter.",
             ["removeSemantics"] = "Remove deletes the edge only; the Command definition and external Transaction are untouched."
         };
 

@@ -236,6 +236,7 @@ public class WorkflowContractCatalogTests
             WorkflowContractCatalog.BuildContract("traps"),
             WorkflowContractCatalog.BuildContract("tools"),
             WorkflowContractCatalog.BuildContract("edges"),
+            WorkflowContractCatalog.BuildContract("iteration"),
         };
         foreach (var cat in WorkflowContractCatalog.Categories)
             calls.Add(WorkflowContractCatalog.BuildContract("types", null, cat));
@@ -262,8 +263,20 @@ public class WorkflowContractCatalogTests
     {
         var traps = WorkflowContractCatalog.BuildContract("traps")["knownContractTraps"]!.ToString();
         Assert.Contains("orphan", traps);
+        Assert.Contains("Iteration", traps);
         Assert.Equal(27, ((Newtonsoft.Json.Linq.JArray)WorkflowContractCatalog.BuildContract()["supportedActionTypes"]!).Count);
-    }}
+    }
+
+    [Fact]
+    public void Iteration_section_documents_TransactionRId_runtime_contract()
+    {
+        var iter = WorkflowContractCatalog.BuildContract("iteration");
+        Assert.Equal("iteration", (string)iter["section"]!);
+        Assert.Contains("TransactionRId", iter.ToString());
+        Assert.Contains("GetMasterDetailFormData", iter.ToString());
+        Assert.Contains("BatchCommandSourceDataSetFieldName", iter.ToString());
+    }
+}
 
 public class WorkflowTreeBuilderTests
 {

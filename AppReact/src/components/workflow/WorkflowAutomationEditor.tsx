@@ -35,10 +35,12 @@ import { CommandEditor } from '../transaction/ApplicationFormBuilder/CommandEdit
 import {
   clearCommandEditCache,
   copyCommandInPlace,
+  removeCommandFromCache,
   stashCommand,
   type CommandEditCache,
 } from '../transaction/ApplicationFormBuilder/commandEditCache';
 import { buildCommandFieldLookups, type CommandFieldLookupResult } from '../transaction/ApplicationFormBuilder/commandFieldLookup';
+import { buildCommandDisplayName } from '../transaction/ApplicationFormBuilder/CommandEditorPart/childCommandGridHelpers';
 import { getWorkflowEmbeddedCommandActionTypeOptions } from '../transaction/transactionCommandActionTypes';
 import { filterCommandActionTypeOptionsForPicker } from '../transaction/transactionCommandTypeTaxonomy';
 import TableColumnSelectorDialog from '../transaction/ApplicationFormBuilder/TableColumnSelectorDialog';
@@ -307,6 +309,26 @@ function pickNonEmptyCommandText(primary: unknown, fallback: unknown): unknown {
   return primary ?? fallback;
 }
 
+/** Union ChildActionList by CommandId+ExternalTransactionId so a stale draft cannot wipe newer child links. */
+function mergeChildActionListsPreferUnion(
+  draftList: any[] | undefined,
+  canonicalList: any[] | undefined,
+): any[] {
+  const keyOf = (c: any) => `${c?.ExternalTransactionId ?? ''}|${c?.CommandId ?? ''}`;
+  const byKey = new Map<string, any>();
+  // Canonical first (may hold newly linked children), then draft fills gaps / keeps draft-only edits.
+  for (const c of [...(canonicalList || []), ...(draftList || [])]) {
+    if (!c) continue;
+    const k = keyOf(c);
+    if (c.CommandId == null && c.ExternalTransactionId == null) {
+      if (!byKey.has(k + `|sort:${c.Sort ?? ''}`)) byKey.set(k + `|sort:${c.Sort ?? ''}`, c);
+      continue;
+    }
+    if (!byKey.has(k)) byKey.set(k, c);
+  }
+  return Array.from(byKey.values()).sort((a, b) => (Number(a?.Sort) || 0) - (Number(b?.Sort) || 0));
+}
+
 /** Copy in-flight editor edits onto CommandActionList before Save (Monaco debounce may not have flushed). */
 function flushCommandDraftToTransactionList(transaction: any, draft: any, commandId: number): void {
   if (!transaction || !draft || !commandId) return;
@@ -314,7 +336,14 @@ function flushCommandDraftToTransactionList(transaction: any, draft: any, comman
     (c: any) => Number(c?.Id) === Number(commandId),
   );
   if (canonical && canonical !== draft) {
+    const mergedChildren = mergeChildActionListsPreferUnion(
+      draft?.ActionAttribute?.ChildActionList,
+      canonical?.ActionAttribute?.ChildActionList,
+    );
     copyCommandInPlace(canonical, draft);
+    if (canonical.ActionAttribute) {
+      canonical.ActionAttribute.ChildActionList = mergedChildren;
+    }
   }
 }
 
@@ -343,7 +372,14 @@ function flushAllWorkflowCommandEditsToTransactionList(
     } else {
       const cached = cache.get(id);
       if (cached) {
+        const mergedChildren = mergeChildActionListsPreferUnion(
+          cached?.ActionAttribute?.ChildActionList,
+          canonical?.ActionAttribute?.ChildActionList,
+        );
         copyCommandInPlace(canonical, cached);
+        if (canonical.ActionAttribute) {
+          canonical.ActionAttribute.ChildActionList = mergedChildren;
+        }
       }
     }
     ensureWorkflowCommandSqlNotificationMessage(canonical, executeSqlActionType);
@@ -456,10 +492,27 @@ function buildWorkflowCommandNodeTreeClientSide(
     .sort((a: any, b: any) => (a.Sort || 0) - (b.Sort || 0));
   let childCount = 0;
   for (const childRef of children) {
-    if (childRef.ExternalTransactionId != null) continue;
+    childCount++;
+    // External children live on another Transaction — still show them in the tree (server PrepareOneWorkflowCommandTreeNode does).
+    if (childRef.ExternalTransactionId != null) {
+      const treeNodeLogicId = `${parentLogicIdPrefix}|${childCount}_${childRef.CommandId}`;
+      treeNodes.push({
+        Id: childRef.CommandId,
+        CommandId: childRef.CommandId,
+        Name: childRef.CommandDisplay || `External:${childRef.CommandId}`,
+        DisplayName: childRef.CommandDisplay || `External:${childRef.CommandId}`,
+        ActionFlowOrder: childRef.Sort,
+        ParentTreeNodeCommandId: Number(parentCommand.Id) || null,
+        TreeNodeLogicId: treeNodeLogicId,
+        ExternalTransactionId: childRef.ExternalTransactionId,
+        ProgressStatus: '',
+        ErrorMessage: '',
+        WorkflowChildTreeNodes: [],
+      });
+      continue;
+    }
     const childCmd = commandList.find((o) => Number(o.Id) === Number(childRef.CommandId));
     if (!childCmd) continue;
-    childCount++;
     const treeNodeLogicId = `${parentLogicIdPrefix}|${childCount}_${childCmd.Id}`;
     const node: any = {
       ...childCmd,
@@ -511,48 +564,77 @@ function findWorkflowTreeNodeByCommandId(nodes: any[] | undefined, commandId: nu
   return null;
 }
 
-/** Angular createNewChildAction: push command, link under root ChildActionList, then save(). */
+/**
+ * Push a new command onto CommandActionList and link it under parentCommand.ChildActionList.
+ * Mutates the parent object in place (same reference as the editor draft when possible) so a later
+ * flush cannot overwrite the new child link with a stale spread-copy. Never mark a nested
+ * Composition as IsWorkflowRootCommand.
+ */
 function applyNewCommandToWorkflowTransaction(
   transaction: any,
-  parentRoot: any,
+  parentCommand: any,
   commandExDto: any,
-): { transaction: any; root: any; dictChild: Record<string, any> } {
+  compositionActionType: number,
+): { transaction: any; root: any; parent: any; dictChild: Record<string, any> } {
   const commandList = [...(transaction.CommandActionList || [])];
   if (!commandList.some((c) => Number(c?.Id) === Number(commandExDto?.Id))) {
     commandList.push(commandExDto);
   }
-  const rootIndex = commandList.findIndex(
+  const parentIndex = commandList.findIndex(
     (c) =>
-      c === parentRoot ||
-      (parentRoot?.Id != null && parentRoot.Id !== 0 && Number(c?.Id) === Number(parentRoot.Id)),
+      c === parentCommand ||
+      (parentCommand?.Id != null && parentCommand.Id !== 0 && Number(c?.Id) === Number(parentCommand.Id)),
   );
-  let root = rootIndex >= 0 ? { ...commandList[rootIndex] } : { ...parentRoot };
-  root = ensureWorkflowRootCommandShape(root);
-  const childList = [...(root.ActionAttribute?.ChildActionList || [])];
+  // Prefer the live list object; fall back to the caller's parent reference (often currentEditAction).
+  const parent = parentIndex >= 0 ? commandList[parentIndex] : parentCommand;
+  if (!parent) {
+    return {
+      transaction: {
+        ...transaction,
+        CommandActionList: commandList,
+        isModified: true,
+        IsModified: true,
+      },
+      root: findWorkflowRootCommand(commandList, compositionActionType),
+      parent: parentCommand,
+      dictChild: {},
+    };
+  }
+  const wasRoot = !!parent?.ActionAttribute?.IsWorkflowRootCommand;
+  if (wasRoot) {
+    ensureWorkflowRootCommandShape(parent);
+  } else {
+    parent.ActionAttribute = parent.ActionAttribute || {};
+    if (parent.ActionAttribute.ChildActionList == null) {
+      parent.ActionAttribute.ChildActionList = [];
+    }
+    parent.ActionAttribute.IsWorkflowRootCommand = false;
+  }
+  const childList = parent.ActionAttribute.ChildActionList;
   const maxSort = Math.max(0, ...childList.map((c: any) => c.Sort || 0));
+  const display =
+    commandExDto?.Display ??
+    commandExDto?.displayName ??
+    (commandExDto ? buildCommandDisplayName(commandExDto) : '') ??
+    commandExDto?.Name ??
+    '';
   const childDto = {
     Sort: maxSort + 1,
     CommandId: commandExDto?.Id ?? null,
-    CommandDisplay: commandExDto?.Display ?? commandExDto?.Name ?? '',
+    // Runtime filters out edges with empty CommandDisplay — always set a non-empty label.
+    CommandDisplay: display || String(commandExDto?.Name || commandExDto?.Id || 'Child'),
   };
   childList.push(childDto);
-  root = {
-    ...root,
-    ActionAttribute: {
-      ...root.ActionAttribute,
-      ChildActionList: childList,
-      IsWorkflowRootCommand: true,
-    },
-  };
-  if (rootIndex >= 0) {
-    commandList[rootIndex] = root;
-  } else {
-    commandList.push(root);
+  if (parentIndex < 0) {
+    commandList.push(parent);
   }
   const dictChild: Record<string, any> = {};
   childList.forEach((child: any, idx: number) => {
     dictChild['|' + (idx + 1) + '_' + child.CommandId] = child;
   });
+  const root =
+    findWorkflowRootCommand(commandList, compositionActionType) ??
+    (wasRoot ? parent : null);
   return {
     transaction: {
       ...transaction,
@@ -560,7 +642,8 @@ function applyNewCommandToWorkflowTransaction(
       isModified: true,
       IsModified: true,
     },
-    root,
+    root: root ?? parent,
+    parent,
     dictChild,
   };
 }
@@ -1381,14 +1464,16 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
       }
       setSelectedTreeRow(treeRow);
       if (externalTxId == null) {
-        if (currentTransaction) {
+        // Prefer ref: after save()+reselect, closure `currentTransaction` can still be the pre-save object.
+        const live = currentTransactionRef.current ?? currentTransaction;
+        if (live) {
           const lookups = buildCommandFieldLookups(
-            currentTransaction,
+            live,
             { checkbox: CONTROL_TYPE_CHECKBOX, ddl: CONTROL_TYPE_DDL },
-            currentTransaction,
+            live,
           );
           setFieldLookups(lookups);
-          setCommandEditorHierarchy(currentTransaction);
+          setCommandEditorHierarchy(live);
         }
         return;
       }
@@ -2094,11 +2179,21 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
       const childDto: any = { Sort: maxSort + 1, CommandId: null as number | null };
       if (commandDto) {
         childDto.CommandId = commandDto.Id ?? null;
-        childDto.CommandDisplay = commandDto.Display ?? commandDto.Name ?? '';
+        childDto.CommandDisplay =
+          commandDto.Display ||
+          commandDto.displayName ||
+          buildCommandDisplayName(commandDto) ||
+          commandDto.Name ||
+          String(commandDto.Id ?? 'Child');
       }
       if (externalTransactionId != null) {
         childDto.ExternalTransactionId = externalTransactionId;
-        if (commandDto) childDto.CommandDisplay = 'External: ' + (commandDto.Name || '');
+        if (commandDto) {
+          childDto.CommandDisplay = 'External: ' + (commandDto.Name || commandDto.Id || 'Command');
+        }
+      }
+      if (!childDto.CommandDisplay) {
+        childDto.CommandDisplay = String(childDto.CommandId ?? `Child_${childDto.Sort}`);
       }
       childList.push(childDto);
       parentAction.ActionAttribute.ChildActionList = childList;
@@ -2177,11 +2272,14 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
         return;
       }
       const commandExDto = result.Object;
-      const { transaction: updatedTrans, root: updatedRoot, dictChild } = applyNewCommandToWorkflowTransaction(
-        trans,
-        parentRoot,
-        commandExDto,
-      );
+      commandExDto.Display = buildCommandDisplayName(commandExDto);
+      const { transaction: updatedTrans, root: updatedRoot, dictChild } =
+        applyNewCommandToWorkflowTransaction(
+          trans,
+          parentRoot,
+          commandExDto,
+          compositionCommandActionType,
+        );
       setRootCommand(updatedRoot);
       setDictRootChildNodeLogicIdAndChildActionDto(dictChild);
       setDictActionIdAndDto((prev) => ({ ...prev, [commandExDto.Id]: commandExDto }));
@@ -2358,39 +2456,57 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
           showValidationMessages(result?.ValidationResult);
           return;
         }
-        const commandExDto = result.Object;
-        const { transaction: updatedTrans, root: updatedRoot, dictChild } = applyNewCommandToWorkflowTransaction(
-          trans,
-          parent,
-          commandExDto,
-        );
-        if (parent === rootCommand || Number(parent?.Id) === Number(updatedRoot?.Id)) {
-          setRootCommand(updatedRoot);
-          setDictRootChildNodeLogicIdAndChildActionDto(dictChild);
-        }
-        setDictActionIdAndDto((prev) => ({ ...prev, [commandExDto.Id]: commandExDto }));
-        setCurrentTransaction(updatedTrans);
-        currentTransactionRef.current = updatedTrans;
-        await save(updatedTrans, { reselectCommandId: commandExDto.Id });
-      } catch (e: any) {
-        showError(e?.message || 'Failed to create child task');
-      } finally {
-        dispatch(setIsNotBusy());
+      const commandExDto = result.Object;
+      commandExDto.Display = buildCommandDisplayName(commandExDto);
+      const { transaction: updatedTrans, root: updatedRoot, parent: updatedParent, dictChild } =
+        applyNewCommandToWorkflowTransaction(trans, parent, commandExDto, compositionCommandActionType);
+      if (updatedRoot) {
+        setRootCommand(updatedRoot);
       }
-    },
-    [
-      currentTransaction,
-      rootCommand,
-      ensureWorkflowHasId,
-      save,
-      dispatch,
-      showError,
-      executeSqlCommandActionType,
-      showValidationMessages,
-      closeCommandTreeContextMenu,
-      compositionCommandActionType,
-    ],
-  );
+      if (Number(parent?.Id) === Number(updatedRoot?.Id)) {
+        setDictRootChildNodeLogicIdAndChildActionDto(dictChild);
+      }
+      if (updatedParent?.Id != null) {
+        setDictActionIdAndDto((prev) => ({
+          ...prev,
+          [updatedParent.Id]: updatedParent,
+          [commandExDto.Id]: commandExDto,
+        }));
+        // Keep the open editor on the same parent object that now holds the new ChildActionList link.
+        if (
+          currentEditActionRef.current &&
+          Number(currentEditActionRef.current.Id) === Number(updatedParent.Id)
+        ) {
+          currentEditActionRef.current = updatedParent;
+          setCurrentEditAction(updatedParent);
+        }
+        removeCommandFromCache(commandEditCacheRef.current, Number(updatedParent.Id));
+      } else {
+        setDictActionIdAndDto((prev) => ({ ...prev, [commandExDto.Id]: commandExDto }));
+      }
+      setCurrentTransaction(updatedTrans);
+      currentTransactionRef.current = updatedTrans;
+      setCommandEditorHierarchy(updatedTrans);
+      await save(updatedTrans, { reselectCommandId: commandExDto.Id });
+    } catch (e: any) {
+      showError(e?.message || 'Failed to create child task');
+    } finally {
+      dispatch(setIsNotBusy());
+    }
+  },
+  [
+    currentTransaction,
+    rootCommand,
+    ensureWorkflowHasId,
+    save,
+    dispatch,
+    showError,
+    executeSqlCommandActionType,
+    showValidationMessages,
+    closeCommandTreeContextMenu,
+    compositionCommandActionType,
+  ],
+);
 
   const removeChildActionFromTree = useCallback(
     (treeNode: any) => {
@@ -3107,6 +3223,17 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
               onMarkChange={() =>
                 markChange(selectedTreeRow?.ExternalTransactionId != null ? 'external' : 'workflow')
               }
+              onCommandAdded={(commandDto: any) => {
+                if (!commandDto?.Id) return;
+                const id = Number(commandDto.Id);
+                setDictActionIdAndDto((prev) => ({ ...prev, [id]: commandDto }));
+                const trans = currentTransactionRef.current;
+                if (trans?.CommandActionList && !trans.CommandActionList.some((c: any) => Number(c?.Id) === id)) {
+                  trans.CommandActionList = [...trans.CommandActionList, commandDto];
+                  currentTransactionRef.current = { ...trans, isModified: true, IsModified: true };
+                  setCurrentTransaction(currentTransactionRef.current);
+                }
+              }}
               onRefreshGridCell={refreshCommandTreeCell}
               onFlowOrderChanged={() => void 0}
             />

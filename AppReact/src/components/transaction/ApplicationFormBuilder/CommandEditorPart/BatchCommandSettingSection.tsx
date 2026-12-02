@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CollectionView } from '@mescius/wijmo';
 import { DataMap } from '@mescius/wijmo.grid';
 import { FlexGrid, FlexGridColumn } from '@mescius/wijmo.react.grid';
@@ -33,10 +33,23 @@ export function BatchCommandSettingSection(props: {
   const [allDataSetList, setAllDataSetList] = useState<any[]>([]);
   const [allSearchList, setAllSearchList] = useState<any[]>([]);
   const [batchSearchDisplayCache, setBatchSearchDisplayCache] = useState<Record<string, string>>({});
+  /** Keep DataSet label even if the full list is not loaded / remounted. */
+  const [batchDataSetDisplayCache, setBatchDataSetDisplayCache] = useState<Record<string, string>>({});
+  const batchDataSetDisplayCacheRef = useRef(batchDataSetDisplayCache);
+  batchDataSetDisplayCacheRef.current = batchDataSetDisplayCache;
   const [dataSetColumnOptions, setDataSetColumnOptions] = useState<Array<{ Id: string; Display: string }>>([]);
   const [searchViewFieldOptions, setSearchViewFieldOptions] = useState<Array<{ Id: number; Display: string }>>([]);
   const [popupDatasetEditorId, setPopupDatasetEditorId] = useState<number | null>(null);
+  /** Create-new DataSet popup (embedded editor; Save & Close assigns it to the task). */
+  const [isCreateDatasetOpen, setIsCreateDatasetOpen] = useState(false);
   const [popupSearchEditorId, setPopupSearchEditorId] = useState<number | null>(null);
+
+  const asDtoList = useCallback((raw: any): any[] => {
+    if (Array.isArray(raw)) return raw;
+    if (Array.isArray(raw?.InternalItems)) return raw.InternalItems;
+    if (Array.isArray(raw?.Items)) return raw.Items;
+    return [];
+  }, []);
 
   // Batch command: Search filter value mapping popup (Angular: BatchSearchCriterialMappingPopup + DictBatchSearchCrietraIdAndTransFieldId)
   const [isBatchSearchCriteriaMappingOpen, setIsBatchSearchCriteriaMappingOpen] = useState(false);
@@ -57,39 +70,152 @@ export function BatchCommandSettingSection(props: {
     );
   }, []);
 
-  const ensureDataSetListLoaded = useCallback(async () => {
-    if (allDataSetList.length > 0) return;
+  const cacheDataSetDisplay = useCallback(
+    (dataSetId: number, dtoOrName?: any) => {
+      const sid = String(dataSetId);
+      let label = '';
+      if (typeof dtoOrName === 'string' && dtoOrName.trim()) {
+        label = dtoOrName.trim();
+      } else if (dtoOrName && typeof dtoOrName === 'object') {
+        label = normalizeDisplay(dtoOrName);
+      }
+      if (!label || label === sid) return;
+      setBatchDataSetDisplayCache((prev) => {
+        const next = `${label} (${sid})`;
+        if (prev[sid] === next) return prev;
+        return { ...prev, [sid]: next };
+      });
+    },
+    [normalizeDisplay],
+  );
+
+  const refreshDataSetList = useCallback(async () => {
     const raw = await searchSvc.retrieveAllAppDataSetEntityDto();
-    setAllDataSetList(Array.isArray(raw) ? raw : []);
-  }, [allDataSetList.length]);
+    const list = asDtoList(raw);
+    setAllDataSetList(list);
+    return list;
+  }, [asDtoList]);
+
+  const allDataSetListRef = useRef(allDataSetList);
+  allDataSetListRef.current = allDataSetList;
+
+  const ensureDataSetListLoaded = useCallback(async () => {
+    if (allDataSetListRef.current.length > 0) return allDataSetListRef.current;
+    return refreshDataSetList();
+  }, [refreshDataSetList]);
 
   const ensureSearchListLoaded = useCallback(async () => {
     if (allSearchList.length > 0) return;
     const raw = await searchSvc.retrieveAllAppSearchDto(null);
-    setAllSearchList(Array.isArray(raw) ? raw : []);
-  }, [allSearchList.length]);
+    setAllSearchList(asDtoList(raw));
+  }, [allSearchList.length, asDtoList]);
 
-  const loadDataSetColumnsForBatch = useCallback(async (dataSetId: number | null) => {
+  const mapColumnsToOptions = useCallback((cols: any): Array<{ Id: string; Display: string }> => {
+    const list = asDtoList(cols);
+    return list
+      .map((c: any) => {
+        // LookupItemDto: Id = column name, Display = data type (QueryText/SP).
+        const fieldName = c?.Id ?? c?.Name ?? c?.ColumnName ?? c?.DbcolumnName ?? null;
+        if (fieldName == null || String(fieldName).trim() === '') return null;
+        const typeHint = c?.Display ?? c?.DisplayText ?? '';
+        const label =
+          typeHint && String(typeHint) !== String(fieldName)
+            ? `${fieldName} (${typeHint})`
+            : String(fieldName);
+        return { Id: String(fieldName), Display: label };
+      })
+      .filter((x: any): x is { Id: string; Display: string } => x != null);
+  }, [asDtoList]);
+
+  /** Per-DataSetId column cache — avoid RetrieveQueryColumnList on every dropdown open. */
+  const dataSetColumnsCacheRef = useRef<Record<string, Array<{ Id: string; Display: string }>>>({});
+  const dataSetColumnsInflightRef = useRef<Map<string, Promise<Array<{ Id: string; Display: string }>>>>(new Map());
+  const loadedColumnsForDataSetIdRef = useRef<number | null>(null);
+
+  const loadDataSetColumnsForBatch = useCallback(async (
+    dataSetId: number | null,
+    opts?: { quiet?: boolean; force?: boolean },
+  ) => {
     if (!dataSetId) {
+      loadedColumnsForDataSetIdRef.current = null;
       setDataSetColumnOptions([]);
       return;
     }
-    try {
-      const cols = await searchSvc.retrieveQueryColumnList(String(dataSetId));
-      const list = Array.isArray(cols) ? cols : [];
-      const options = list
-        .map((c: any) => {
-          const id = c?.Id ?? c?.Name ?? c?.ColumnName ?? null;
-          const name = c?.Name ?? c?.ColumnName ?? c?.DbcolumnName ?? c?.DisplayText ?? String(id ?? '');
-          if (id == null) return null;
-          return { Id: String(id), Display: String(name) };
-        })
-        .filter((x: any): x is { Id: string; Display: string } => x != null);
-      setDataSetColumnOptions(options);
-    } catch {
-      setDataSetColumnOptions([]);
+    const sid = String(dataSetId);
+
+    if (!opts?.force && dataSetColumnsCacheRef.current[sid]) {
+      loadedColumnsForDataSetIdRef.current = dataSetId;
+      setDataSetColumnOptions(dataSetColumnsCacheRef.current[sid]);
+      return;
     }
-  }, []);
+
+    // Dedupe concurrent requests for the same DataSetId (effect + select).
+    const inflight = !opts?.force ? dataSetColumnsInflightRef.current.get(sid) : undefined;
+    if (inflight) {
+      const options = await inflight;
+      loadedColumnsForDataSetIdRef.current = dataSetId;
+      setDataSetColumnOptions(options);
+      return;
+    }
+
+    const fetchPromise = (async () => {
+      let options = mapColumnsToOptions(await searchSvc.retrieveQueryColumnList(sid));
+
+      // Fallback: load DTO then derive columns (helps when GET-by-id schema path fails transiently).
+      if (options.length === 0) {
+        const dto = await searchSvc.retrieveOneAppDataSetExDto(sid, false);
+        if (dto) {
+          cacheDataSetDisplay(dataSetId, dto);
+          options = mapColumnsToOptions(await searchSvc.retrieveDataSetQueryColumnList(dto));
+        }
+      }
+      dataSetColumnsCacheRef.current[sid] = options;
+      return options;
+    })();
+
+    dataSetColumnsInflightRef.current.set(sid, fetchPromise);
+    try {
+      const options = await fetchPromise;
+      loadedColumnsForDataSetIdRef.current = dataSetId;
+      setDataSetColumnOptions(options);
+      if (!opts?.quiet && options.length === 0) {
+        showError(
+          'No columns returned for this DataSet. Open the DataSet editor, verify the query/schema, Save, then try again.',
+        );
+      }
+    } catch (e: any) {
+      delete dataSetColumnsCacheRef.current[sid];
+      loadedColumnsForDataSetIdRef.current = null;
+      setDataSetColumnOptions([]);
+      if (!opts?.quiet) {
+        showError(e?.message || 'Failed to load DataSet columns');
+      }
+    } finally {
+      dataSetColumnsInflightRef.current.delete(sid);
+    }
+  }, [cacheDataSetDisplay, mapColumnsToOptions, showError]);
+
+  /** Assign DataSet to the iteration task and mark the command dirty (parent Save persists it). */
+  const applyBatchDataSetSelection = useCallback(
+    async (dataSetId: number, displayHint?: any) => {
+      if (!action || !dataSetId) return;
+      action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
+      action.ActionAttribute.BatchCommandDataSetId = dataSetId;
+      action.ActionAttribute.BatchCommandSourceDataSetFieldName = null;
+      if (displayHint) cacheDataSetDisplay(dataSetId, displayHint);
+      try {
+        const list = await refreshDataSetList();
+        const fromList = list.find((x: any) => Number(x?.Id) === Number(dataSetId));
+        if (fromList) cacheDataSetDisplay(dataSetId, fromList);
+      } catch {
+        // keep existing list / cache; display falls back to id only if cache missing
+      }
+      // New selection — force refresh so we don't reuse another DataSet's cache slot incorrectly.
+      await loadDataSetColumnsForBatch(dataSetId, { force: true, quiet: true });
+      onMarkChange();
+    },
+    [action, cacheDataSetDisplay, loadDataSetColumnsForBatch, onMarkChange, refreshDataSetList],
+  );
 
   const loadSearchViewFieldsForBatch = useCallback(async (searchId: number | null) => {
     if (!searchId) {
@@ -173,6 +299,50 @@ export function BatchCommandSettingSection(props: {
     ensureSearchListLoaded,
     action,
   ]);
+
+  // Eager-load DataSet label + columns when iteration DataSet is set (do not wait for select onFocus —
+  // native <select> opens before async options arrive and looks empty).
+  const batchDataSetId = action?.ActionAttribute?.IsBatchCommand
+    ? action?.ActionAttribute?.BatchCommandDataSetId ?? null
+    : null;
+  const isBatchDataSetSource =
+    Number(action?.ActionAttribute?.BatchCommandSourceFromType ?? 1) === Number(batchSourceFromEnum?.DataSet ?? 1);
+
+  useEffect(() => {
+    if (!batchDataSetId || !isBatchDataSetSource) {
+      loadedColumnsForDataSetIdRef.current = null;
+      setDataSetColumnOptions([]);
+      return;
+    }
+    const id = Number(batchDataSetId);
+    let cancelled = false;
+
+    // Load columns once per DataSetId (cached). Do not refetch when effect deps churn.
+    if (loadedColumnsForDataSetIdRef.current !== id || !dataSetColumnsCacheRef.current[String(id)]) {
+      void loadDataSetColumnsForBatch(id, { quiet: true });
+    } else {
+      setDataSetColumnOptions(dataSetColumnsCacheRef.current[String(id)]);
+    }
+
+    (async () => {
+      try {
+        const list = await ensureDataSetListLoaded();
+        if (cancelled) return;
+        const fromList = (list || []).find((x: any) => Number(x?.Id) === id);
+        if (fromList) {
+          cacheDataSetDisplay(id, fromList);
+        } else if (!batchDataSetDisplayCacheRef.current[String(id)]) {
+          const dto = await searchSvc.retrieveOneAppDataSetExDto(String(id), false);
+          if (!cancelled && dto) cacheDataSetDisplay(id, dto);
+        }
+      } catch {
+        // ignore label resolution errors; Id still shown
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [batchDataSetId, isBatchDataSetSource, ensureDataSetListLoaded, cacheDataSetDisplay, loadDataSetColumnsForBatch]);
 
   const openBatchSearchCriteriaMappingPopup = useCallback(
     async (searchId: number) => {
@@ -286,8 +456,10 @@ export function BatchCommandSettingSection(props: {
                         {(() => {
                           const id = action.ActionAttribute?.BatchCommandDataSetId ?? null;
                           if (!id) return '(Select)';
+                          const sid = String(id);
+                          if (batchDataSetDisplayCache[sid]) return batchDataSetDisplayCache[sid];
                           const ds = allDataSetList.find((x: any) => Number(x?.Id) === Number(id));
-                          return ds ? `${normalizeDisplay(ds)} (${ds?.Id})` : String(id);
+                          return ds ? `${normalizeDisplay(ds)} (${ds?.Id})` : sid;
                         })()}
                       </button>
                       {action.ActionAttribute?.BatchCommandDataSetId ? (
@@ -304,6 +476,14 @@ export function BatchCommandSettingSection(props: {
                           <i className="fa-solid fa-pen-to-square" aria-hidden />
                         </button>
                       ) : null}
+                      <button
+                        type="button"
+                        className={`w-7 h-7 rounded ${theme.button_default} text-xs`}
+                        title="Create new DataSet"
+                        onClick={() => setIsCreateDatasetOpen(true)}
+                      >
+                        <i className="fa-solid fa-plus" aria-hidden />
+                      </button>
                     </div>
                   </div>
 
@@ -313,19 +493,17 @@ export function BatchCommandSettingSection(props: {
                       <select
                         className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
                         value={action.ActionAttribute?.BatchCommandSourceDataSetFieldName ?? ''}
-                        onFocus={async () => {
-                          const id = action.ActionAttribute?.BatchCommandDataSetId ?? null;
-                          await loadDataSetColumnsForBatch(id ? Number(id) : null);
-                        }}
                         onChange={(e) => {
                           action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
                           action.ActionAttribute.BatchCommandSourceDataSetFieldName = e.target.value || null;
                           onMarkChange();
                         }}
                       >
-                        <option value="">(Select)</option>
+                        <option value="">
+                          {dataSetColumnOptions.length === 0 ? '(No columns — check DataSet)' : '(Select)'}
+                        </option>
                         {dataSetColumnOptions.map((c) => (
-                          <option key={c.Id} value={c.Display}>
+                          <option key={c.Id} value={c.Id}>
                             {c.Display}
                           </option>
                         ))}
@@ -493,11 +671,8 @@ export function BatchCommandSettingSection(props: {
                   onClick={() => {
                     const id = ds?.Id ? Number(ds.Id) : null;
                     if (!id) return;
-                    action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
-                    action.ActionAttribute.BatchCommandDataSetId = id;
-                    action.ActionAttribute.BatchCommandSourceDataSetFieldName = null;
                     setIsDataSetPickerOpen(false);
-                    onMarkChange();
+                    void applyBatchDataSetSelection(id, ds);
                   }}
                   onMouseEnter={() => setDataSetPickerPreviewId(ds?.Id ? Number(ds.Id) : null)}
                 >
@@ -575,7 +750,61 @@ export function BatchCommandSettingSection(props: {
             </button>
           }
         >
-          <DataSetEditor ignoreRouteParam dataSetId={popupDatasetEditorId} onClose={() => setPopupDatasetEditorId(null)} />
+          <DataSetEditor
+            ignoreRouteParam
+            dataSetId={popupDatasetEditorId}
+            onClose={() => {
+              const id = action.ActionAttribute?.BatchCommandDataSetId ?? popupDatasetEditorId;
+              setPopupDatasetEditorId(null);
+              // Dataset may have changed — invalidate cache and reload once.
+              if (id) {
+                delete dataSetColumnsCacheRef.current[String(id)];
+                void loadDataSetColumnsForBatch(Number(id), { force: true, quiet: true });
+              }
+            }}
+          />
+        </EmbeddedLinkedPopupFrame>
+      )}
+
+      {isCreateDatasetOpen && (
+        <EmbeddedLinkedPopupFrame
+          title="Create DataSet"
+          toolbarTrailing={
+            <button
+              type="button"
+              className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}
+              onClick={() => setIsCreateDatasetOpen(false)}
+            >
+              Close
+            </button>
+          }
+        >
+          <DataSetEditor
+            ignoreRouteParam
+            dataSetId={null}
+            queryType={1}
+            dataSourceRegisterId={
+              hierarchy?.DataSourceFrom != null
+                ? Number(hierarchy.DataSourceFrom)
+                : hierarchy?.dataSourceFrom != null
+                  ? Number(hierarchy.dataSourceFrom)
+                  : null
+            }
+            initialName={
+              String(action?.DisplayName ?? action?.Name ?? action?.ActionName ?? '').trim() || 'New Dataset'
+            }
+            onConfirmAndClose={async (saved: any) => {
+              const id = saved?.Id != null ? Number(saved.Id) : null;
+              setIsCreateDatasetOpen(false);
+              if (id != null && Number.isFinite(id)) {
+                await applyBatchDataSetSelection(id, saved);
+              }
+            }}
+            onClose={() => setIsCreateDatasetOpen(false)}
+            onSave={() => {
+              // Keep popup open on normal Save; only Save & Close assigns + closes.
+            }}
+          />
         </EmbeddedLinkedPopupFrame>
       )}
 
