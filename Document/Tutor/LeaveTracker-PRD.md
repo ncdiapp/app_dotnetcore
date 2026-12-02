@@ -27,7 +27,28 @@ Platform vocabulary: this is a **Data Model** (a *Transaction* in code), type **
 | Status | Dropdown | Default Draft. Values: Draft, Submitted, Approved, Rejected |
 | ManagerComment | Text | Optional, filled at approval |
 
-> Column and field names above are the intended design. Per project rules, the AppBuilder agent's actual generated schema must be read back and recorded here (and in the lesson docs) before any code or snapshot refers to it.
+> The names above are the **intended** design. The actual generated schema is recorded below. Any code, snapshot or lesson must use the generated names, not these.
+
+### Generated schema (App Builder Agent, verified 2026-12-02)
+Read from the Schema Review card and the build summary on a dev tenant. See [Verification-Lessons-0-2.md](./Verification-Lessons-0-2.md).
+
+| Item | Generated | Differs from the design above |
+|---|---|---|
+| Application | "My Leave Tracker" (created immediately, no confirmation) | no |
+| Table | `LeaveTrack_LeaveRequest` | new: prefix chosen by the agent |
+| Data model (Transaction) | "Leave Request Management" | yes: not "Leave Request" |
+| `Id` | INT, auto-increment | new |
+| `Employee` | NVARCHAR(100) | no |
+| `LeaveTypeId` | INT, linked to the entity list "Leave Type" | yes: `LeaveType` became an id |
+| `StartDate`, `EndDate` | DATE | no |
+| `Days` | DECIMAL | type: number, now DECIMAL |
+| `Reason` | NVARCHAR(-1) (long text) | no |
+| `StatusId` | INT, linked to the entity list "Leave Status" | yes: `Status` became an id |
+| `ManagerComment` | NVARCHAR(500) | no |
+| Entity lists | "Leave Type": Annual, Sick, Personal, Unpaid. "Leave Status": Draft, Submitted, Approved, Rejected | new |
+| Extras added unasked | a navigation menu entry, a search/grid view, sample mock rows | new |
+
+Not verified: that `StatusId` defaults to Draft, which columns are required (the Schema Review table did not make nullability readable), and that the end-date rule and the `Days` calculation exist (planned for lesson 4).
 
 ## Screens
 1. **New Leave Request** (entry form): grouped as Request (LeaveType, StartDate, EndDate, Days) and Details (Reason). Status shown read-only.

@@ -400,7 +400,9 @@ CONFIGURING A COMMAND, CONFIRMATIONS, REPLY STYLE (supersedes earlier statements
 '
 WHERE AgentCode = N'app-workflow-configurator'
   AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%CONFIGURING A COMMAND, CONFIRMATIONS%');
-GO-- ── Subscriptions (insert only when missing) ──
+GO
+
+-- ── Subscriptions (insert only when missing) ──
 DECLARE @AgentId int;
 SELECT @AgentId = AgentID FROM dbo.AppAgentSkillSet WHERE AgentCode = N'app-workflow-configurator';
 

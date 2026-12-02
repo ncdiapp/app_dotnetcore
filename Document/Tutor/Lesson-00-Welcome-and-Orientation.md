@@ -108,9 +108,16 @@ If the learner has no idea what to build, offer the Leave Tracker sample course 
 - First milestone
 - Open questions
 
+## Verification (2026-12-02)
+
+Checked in a running app, see [Verification-Lessons-0-2.md](./Verification-Lessons-0-2.md):
+
+- **Application-creation route: verified.** The learner asks the App Builder Agent (menu AI Agent, then App Builder Agent) to create the application. It is created immediately, with no confirmation from the platform. The confirmation in Step 5 therefore has to come from the Tutor, before it sends the learner to the agent.
+- **The learning application is created by the learner's request**, not automatically, and not selected from a list.
+- **The welcome was skipped in the first test.** The Tutor went straight to a question and called app creation "Lesson 1". The V099 prompt update fixes the order: welcome, then learning mode, then one question. Re-test after V099 is applied.
+
 ## Not yet verified
 
 - Exact welcome-screen placement
 - Exact AI-configuration error message
-- Exact application-creation route
-- Whether the learning application is created automatically or selected by the learner
+- Whether the learner can create or edit an application, and whether they are in a production application (the Tutor has no tool to check this yet)

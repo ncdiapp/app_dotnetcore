@@ -12,6 +12,10 @@ The first onboarding slice is now wired:
 - Existing migration `V083__AppBuilderTutorAgent_xhu.sql` seeds the Explain/onboarding Tutor skill.
 - My Application Editor includes an app-scoped Tutor panel using the shared agent chat host.
 - Host context includes the current application, section, and first-course lesson state.
+- `V098__AppBuilderTutorBehavior_xhu.sql` adds the guided-tutor interaction contract (renamed from V084 to fix a duplicate number).
+- `V099__AppBuilderTutorVerifiedFacts_xhu.sql` corrects the prompt after the first walkthrough in a running app (2026-12-02): lesson order, confirmed menu and screen labels, and what the App Builder Agent really does.
+
+**Verified 2026-12-02** (see [Verification-Lessons-0-2.md](./Verification-Lessons-0-2.md)): the Tutor runs end to end, the App Builder Agent builds the Lesson 2 data model, and the dropdown lists land in Entity List Of Value. **Not working yet:** the Tutor's explanation disappears when a question card appears, and the in-editor Tutor panel layout is unusable at 1600x900 (both frontend; recorded as open). **Not re-tested:** the Tutor after V099 is applied.
 
 Deferred to the next slice: durable learner-progress storage, read-only platform verification tools, and confirmed delegation to `app-builder` / `app-configurator`.
 
