@@ -23,7 +23,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         [AgentTool("workflow_get_module_and_task_config_guide",
             "START HERE. Versioned, SECTIONED guide to the Workflow Automation module and every Operation type (results are size-capped, so read it in parts). " +
             "section: overview (default; lists the 27 supported Operation types, unsupported ones, implemented tools) | traps (known contract traps) | " +
-            "tools (implemented vs planned tool inventory) | edges (edge/condition/identifier semantics) | iteration (IsBatchCommand loop key, TransactionRId, child context) | " +
+            "tools (implemented vs planned tool inventory) | edges (edge/condition/identifier semantics) | iteration (shell KEY→External RID preferred; legacy peer-DM reload) | " +
             "types (needs category: composition|data|messaging|api|importFile) | " +
             "type (needs actionType; config fields and behaviour of one Operation). Call overview, traps, tools and iteration first; trust them over memory.")]
         public string GetModuleAndTaskConfigGuide(

@@ -224,9 +224,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "Send Message / SMS (60-63: notificationSubject, notificationMessage, destination field ids, messageTemplateId), Navigate To Search (53, linkedSearchId), Print From Message Template (74, messageTemplateId), " +
             "flags linkToUI / isShowOnTopMenu / isAutoExecuteOnFormOpen / isNeedToOpenNewForm, and actionAttribute{...}. " +
             "Iteration (batch) via actionAttribute: IsBatchCommand, BatchCommandSourceFromType (1 DataSet / 2 Search / 3 ChildUnit), " +
-            "BatchCommandDataSetId + BatchCommandSourceDataSetFieldName (column = ROOT PK of the command-owner Transaction), " +
+            "BatchCommandDataSetId + BatchCommandSourceDataSetFieldName (KEY column; preferred on Workflow shell Composition → External RID), " +
             "or BatchCommandSearchId + BatchCommandSourceViewFieldId, or ForeachLoopSourceUnitId. " +
-            "Loop key is TransactionRId — children see the reloaded record, not a free loop variable. Read section=iteration of the module guide. " +
+            "Preferred: shell Iteration on Workflow + attach_external peer commands (KEY→External RID). Legacy: peer-DM Iteration reloads that DM by KEY. Read section=iteration. " +
             "It never creates or deletes a command and never changes type, name, order or children: use workflow_plan_configuration for structure. " +
             "Read the current values first with workflow_get_one_task_config. The PLATFORM shows the user the before/after changes and asks to confirm. " +
             "Never invent field ids, setting ids or template ids; resolve them from the definition / parameters or ask the user. Does not run the command.")]

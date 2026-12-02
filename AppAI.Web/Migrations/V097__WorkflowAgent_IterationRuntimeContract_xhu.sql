@@ -1,19 +1,19 @@
--- V097: Teach App Workflow Agent the Iteration Task runtime contract
--- (TransactionRId = root PK, per-row form reload, child context, peer-DM placement).
--- Idempotent: appends once; safe to re-run.
+-- V097: Workflow Agent Iteration contract — preferred Workflow shell LOOP + KEY→External RID;
+-- legacy peer-DM Iteration remains valid. Idempotent: appends once; safe to re-run.
+-- (Supersedes the earlier peer-DM-only wording and the former V098 shell-path append.)
 
 UPDATE dbo.AppAgentSkillSet
 SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
 
-ITERATION TASK RUNTIME CONTRACT (MUST READ)
-- IsBatchCommand=true is necessary but not enough. You must also set a real source and the id field, then confirm via workflow_get_one_task_config + workflow_validate / section=iteration of workflow_get_module_and_task_config_guide.
-- Loop key semantics: BatchCommandSourceDataSetFieldName (DataSet) or BatchCommandSourceViewFieldId (Search) or ChildUnit row key is TransactionRId — the ROOT PRIMARY KEY of the Transaction that OWNS the Iteration command. It is NOT a free-named loop variable injected into children.
-- Runtime (AppTransactionCommandBL): for each source row → targetPkValue from that column → GetMasterDetailFormData(aformData.TransactionId, targetPkValue) → re-run the same Composition/command with isForceNotRunAsBatch=true. Children see that record''s RootPrimaryKeyValue and DictOneToOneFields.
-- Example StyleNumber A1/A2/A3: use StyleNumber as BatchCommandSourceDataSetFieldName ONLY if StyleNumber is that Data Model''s root PK; otherwise the DataSet must expose Id (or the real PK) and that column is the TransactionRId field. Children use Style fields from the loaded form, not a separate "current StyleNumber" parameter.
-- Placement: for peer Data Model loops (Style/Product), put IsBatchCommand on that Data Model''s Composition (Workflow tree uses attach_external for Assign→Call API→Save under it). Do NOT enable Iteration on the Workflow Composition while feeding peer-DM keys — TransactionId would stay the Workflow and loads would fail or hit the wrong table.
-- External edges alone still pass an empty record key; only Iteration/Batch on the owner Transaction supplies real keys. ExternalTransactionRId on the edge is not consumed by the composition runner.
-- Configure with workflow_config_one_task optionsJson.actionAttribute e.g. { "IsBatchCommand": true, "BatchCommandSourceFromType": 1, "BatchCommandDataSetId": 2362, "BatchCommandSourceDataSetFieldName": "StyleNumber" }. Never claim Iteration is done until IsBatchCommand and source fields are present on the saved command.
+ITERATION TASK CONTRACT (DUAL PATH)
+- IsBatchCommand=true is necessary but not enough. Set a real source and the KEY field, then confirm via workflow_get_one_task_config + workflow_validate / section=iteration of workflow_get_module_and_task_config_guide.
+- Preferred commercial model: IsBatchCommand on a Workflow Composition (outer shell). DataSet/Search yields KEYS only. Each tick keeps Workflow form context and passes the KEY as TransactionRId to External children (runtime: BatchCommandIterationRecordKey). Peer Style/Product commands process ONE record per KEY — they must NOT query/search the full KEY list.
+- Legacy peer-DM path (still supported): IsBatchCommand on Style/Product Composition reloads that DM by KEY then runs internal children. Do not break or forcibly migrate existing configs.
+- Configure preferred path with workflow_config_one_task on the Workflow Composition: IsBatchCommand=true, BatchCommandSourceFromType=1|2|3, and matching source id/field. attach_external peer commands under that Composition. Read workflow_get_module_and_task_config_guide section=iteration.
+- KEY column: BatchCommandSourceDataSetFieldName (DataSet) or BatchCommandSourceViewFieldId (Search) or ChildUnit row key — typically the peer Data Model root PK (StyleNumber only if it IS the root PK; otherwise Id).
+- External edges without a shell KEY still get an empty record key unless ExternalTransactionRId is set. Never claim Iteration is done until IsBatchCommand and source fields are present on the saved command.
+- Supersedes any earlier instruction that Iteration MUST live on the peer Data Model when looping peer keys.
 '
 WHERE AgentCode = N'app-workflow-configurator'
-  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%ITERATION TASK RUNTIME CONTRACT (MUST READ)%');
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%ITERATION TASK CONTRACT (DUAL PATH)%');
 GO

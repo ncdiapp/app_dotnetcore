@@ -810,6 +810,15 @@ namespace App.BL
 
                         aformData.TransactionCommandId = commandId;
 
+                        // Expose loop KEY for [IterationKey] in Command Formula / SQL
+                        // (shell External RID or legacy peer-DM batch reload).
+                        if (!string.IsNullOrWhiteSpace(rootPrimaryKeyValue)
+                            && rootPrimaryKeyValue != "null"
+                            && rootPrimaryKeyValue != "undefined")
+                        {
+                            aformData.BatchCommandIterationRecordKey = rootPrimaryKeyValue.Trim();
+                        }
+
                         // Input: Client DateTime
                         // Output: Client DateTime                                               
 
@@ -2683,10 +2692,14 @@ namespace App.BL
                     {
                         if (childTransactionCommandDto.ExternalTransactionId.HasValue)
                         {
+                            // Shell Iteration: BatchCommandIterationRecordKey is the loop KEY → External RID.
+                            // Legacy / non-batch: keep empty RID (ExternalTransactionRId on the edge is not used by the runner historically).
+                            string externalRecordKey = ResolveExternalChildRecordKey(toReturn.Object.FormData, childTransactionCommandDto);
+
                             var externalCommandResult = AppTransactionCommandBL.ExecuteOneChildCommonadById(
                                 childTransactionCommandDto.CommandId.Value, rootCommandDto,
                                 childTransactionCommandDto.ExternalTransactionId.Value,
-                                "", null, null, null, false, childTransactionCommandDto.IsGoToNextCommandWithError);
+                                externalRecordKey, null, null, null, false, childTransactionCommandDto.IsGoToNextCommandWithError);
 
                             if (externalCommandResult != null)
                             {
@@ -3530,6 +3543,14 @@ namespace App.BL
                             rootWorkflowTransaction = AppCacheManagerBL.GetOnetHierarchyTranscationFromCache(rootCommandDto.CommandTransactionId.Value);
                             rootWorkflowFrmData = rootCommandDto.RootTransactionFormData;
                         }
+
+                        string iterationKey = AppProjectWorkFlowDataFormSynchBL.ResolveIterationKey(appformDataDto);
+                        if (string.IsNullOrEmpty(iterationKey))
+                        {
+                            iterationKey = AppProjectWorkFlowDataFormSynchBL.ResolveIterationKey(rootWorkflowFrmData);
+                        }
+                        formula.FormulaExpression = AppProjectWorkFlowDataFormSynchBL.ReplaceIterationKeyTokenForFormula(
+                            formula.FormulaExpression, iterationKey);
 
                         AppTransactionFormulaBL.DoTransactionOneFormulaCalculation(appTransactionExDto, formula, dictOneRowFiedIdValue, null, null, rootWorkflowTransaction);
 
@@ -4814,7 +4835,9 @@ namespace App.BL
 
                 List<DbParameter> sqlParamterList = new List<DbParameter>();
 
-                string sqlStateMent = AppProjectWorkFlowDataFormSynchBL.ReplaceSQlParamterWithActualValue(allFreshRootValue, action.NotificationMessage, sqlParamterList, transactionExDto);
+                string iterationKey = AppProjectWorkFlowDataFormSynchBL.ResolveIterationKey(toReturn?.Object?.FormData);
+                string sqlStateMent = AppProjectWorkFlowDataFormSynchBL.ReplaceSQlParamterWithActualValue(
+                    allFreshRootValue, action.NotificationMessage, sqlParamterList, transactionExDto, iterationKey);
 
                 if (string.IsNullOrWhiteSpace(sqlStateMent))
                 {
@@ -5236,6 +5259,38 @@ namespace App.BL
 
         }
 
+        /// <summary>
+        /// RID for an External composition child.
+        /// Prefer shell-iteration loop KEY; otherwise empty (legacy External edge behaviour).
+        /// </summary>
+        private static string ResolveExternalChildRecordKey(AppMasterDetailDto formData, ChildTransactionCommandDto childEdge)
+        {
+            if (formData != null && !string.IsNullOrWhiteSpace(formData.BatchCommandIterationRecordKey))
+            {
+                return formData.BatchCommandIterationRecordKey.Trim();
+            }
+
+            // Edge property exists on the DTO but was never consumed; keep as optional override only when set.
+            if (childEdge != null && !string.IsNullOrWhiteSpace(childEdge.ExternalTransactionRId))
+            {
+                return childEdge.ExternalTransactionRId.Trim();
+            }
+
+            return string.Empty;
+        }
+
+        private static bool IsWorkflowAutomationTransaction(AppTransactionExDto transactionExDto)
+        {
+            if (transactionExDto == null) return false;
+            if (transactionExDto.BusinessScopeId.HasValue
+                && transactionExDto.BusinessScopeId.Value == (int)EmAppTransactionScopeUsage.WorkflowAutomation)
+            {
+                return true;
+            }
+            return transactionExDto.TransactionOrganizedType.HasValue
+                && transactionExDto.TransactionOrganizedType.Value == (int)EmTransactionOrganizedType.WorkflowAutomation;
+        }
+
         private static ValidationResult ExecuteBatchCommandOneInstance(int transactionId, AppProjectWorkFlowActionExDto commandDto, string targetPkValue, AppProjectWorkFlowActionExDto rootCommandDto, string batchLoopCountDispay)
         {
             ValidationResult aValidationResult = new ValidationResult();
@@ -5243,11 +5298,27 @@ namespace App.BL
             if (!string.IsNullOrWhiteSpace(targetPkValue))
             {
                 rootCommandDto.CurrentExecutingTreeNodeLogicId = commandDto.TreeNodeLogicId;
-                OperationCallResult<TransactionCommandActionResultDto> oneResult = AppTransactionCommandBL.ExecuteOneChildCommonadById(
-                    (int)commandDto.Id, rootCommandDto,
-                   transactionId, targetPkValue, null, null, null, true, null, batchLoopCountDispay);
 
-                if (oneResult.ValidationResult.HasErrors)
+                var ownerTransaction = AppCacheManagerBL.GetOnetHierarchyTranscationFromCache(transactionId);
+                OperationCallResult<TransactionCommandActionResultDto> oneResult;
+
+                if (IsWorkflowAutomationTransaction(ownerTransaction))
+                {
+                    // Shell Iteration (commercial model): Workflow owns the loop KEY list.
+                    // Keep Workflow form context; pass KEY to External children as their TransactionRId.
+                    // Do NOT GetMasterDetailFormData(WorkflowId, styleKey).
+                    oneResult = ExecuteShellBatchCommandOneInstance(
+                        transactionId, commandDto, targetPkValue.Trim(), rootCommandDto, batchLoopCountDispay);
+                }
+                else
+                {
+                    // Legacy peer-DM Iteration: reload THAT data model by KEY, then run children in that record context.
+                    oneResult = AppTransactionCommandBL.ExecuteOneChildCommonadById(
+                        (int)commandDto.Id, rootCommandDto,
+                       transactionId, targetPkValue, null, null, null, true, null, batchLoopCountDispay);
+                }
+
+                if (oneResult != null && oneResult.ValidationResult != null && oneResult.ValidationResult.HasErrors)
                 {
                     oneResult.ValidationResult.Items.ForAll(o =>
                     {
@@ -5272,6 +5343,62 @@ namespace App.BL
             }
 
             return aValidationResult;
+        }
+
+        /// <summary>
+        /// One Iteration tick on a Workflow shell Composition: preserve Workflow record form data,
+        /// set BatchCommandIterationRecordKey = loop KEY, re-run composition with isForceNotRunAsBatch.
+        /// External Style/Product children receive that KEY as RID.
+        /// </summary>
+        private static OperationCallResult<TransactionCommandActionResultDto> ExecuteShellBatchCommandOneInstance(
+            int workflowTransactionId,
+            AppProjectWorkFlowActionExDto commandDto,
+            string loopRecordKey,
+            AppProjectWorkFlowActionExDto rootCommandDto,
+            string batchLoopCountDispay)
+        {
+            AppMasterDetailDto aformData = null;
+
+            // Prefer the live Workflow run form (parameters / session) over a fresh DB load.
+            if (rootCommandDto?.RootTransactionFormData != null
+                && rootCommandDto.RootTransactionFormData.TransactionId == workflowTransactionId)
+            {
+                aformData = rootCommandDto.RootTransactionFormData;
+            }
+            else
+            {
+                string workflowRecordId = ControlTypeValueConverter.ConvertValueToStringWithDefaultEmptyString(
+                    rootCommandDto?.RootTransactionFormData?.RootPrimaryKeyValue);
+
+                if (!string.IsNullOrWhiteSpace(workflowRecordId)
+                    && workflowRecordId != "null"
+                    && workflowRecordId != "undefined")
+                {
+                    aformData = AppMasterDetailFormDataLoadBL.GetMasterDetailFormData(workflowTransactionId, workflowRecordId, null, null);
+                    DataModelDateTimeConverterBL.ConvertMasterDetailFromUtcToClient(aformData);
+                }
+                else
+                {
+                    aformData = AppMasterDetailFormDataLoadBL.GetNewFormData(workflowTransactionId);
+                    DataModelDateTimeConverterBL.ConvertMasterDetailFromUtcToClient(aformData);
+                }
+            }
+
+            string previousBatchKey = aformData.BatchCommandIterationRecordKey;
+            int? previousCommandId = aformData.TransactionCommandId;
+            try
+            {
+                aformData.BatchCommandIterationRecordKey = loopRecordKey;
+                aformData.TransactionCommandId = (int)commandDto.Id;
+
+                return ExcuteOneChildCommonad(
+                    aformData, null, null, true, rootCommandDto, null, batchLoopCountDispay);
+            }
+            finally
+            {
+                aformData.BatchCommandIterationRecordKey = previousBatchKey;
+                aformData.TransactionCommandId = previousCommandId;
+            }
         }
 
 

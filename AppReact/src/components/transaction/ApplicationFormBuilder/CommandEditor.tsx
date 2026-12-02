@@ -77,6 +77,8 @@ export function CommandEditor(props: {
   listReloadToken?: number | string | null;
   /** Bumped only when hierarchy reloads from DB — remount Call API response mapping editor. */
   mappingReloadToken?: number | string | null;
+  /** After child popup Apply — keep command edit cache aligned with the applied command. */
+  onStashAppliedCommand?: (command: any) => void;
 }) {
   const { theme } = useTheme();
   const { showError } = useErrorMessage();
@@ -107,6 +109,7 @@ export function CommandEditor(props: {
     renderRevision: _renderRevision,
     onOpenTypeHelp,
     panelClassName = '',
+    onStashAppliedCommand,
   } = props;
 
   const [localHelpOpen, setLocalHelpOpen] = useState(false);
@@ -427,6 +430,7 @@ export function CommandEditor(props: {
                   operationTypeOptions={operationTypeOptions}
                   onMarkChange={onMarkChange}
                   onCommandAdded={onCommandAdded}
+                  onStashAppliedCommand={onStashAppliedCommand}
                 />
               </CollapsibleSection>
             ) : null}
@@ -453,6 +457,7 @@ export function CommandEditor(props: {
                   hostContext={hostContext}
                   onMarkChange={onMarkChange}
                   onCommandAdded={onCommandAdded}
+                  onStashAppliedCommand={onStashAppliedCommand}
                 />
               </CollapsibleSection>
             ) : null}

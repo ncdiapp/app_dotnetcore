@@ -1,41 +1,25 @@
-# Iteration Task — configure and runtime
+# Iteration Task — configure and runtime (dual path)
 
-## What Iteration is
-UI: **Is Iteration Task**. Stored as `ActionAttribute.IsBatchCommand=true` plus a real source:
+## Preferred: Workflow shell LOOP
+| Layer | Responsibility |
+|-------|----------------|
+| Workflow Composition (`IsBatchCommand`) | Owns DataSet/Search KEY list (A1…A1000) |
+| Each tick | Keep Workflow form; set loop KEY |
+| External child (Style/Product) | Receives KEY as **TransactionRId** and processes **one** record |
 
-| Source | Type id | Required fields |
-|--------|---------|-----------------|
-| DataSet | 1 | `BatchCommandDataSetId`, `BatchCommandSourceDataSetFieldName` |
-| Search | 2 | `BatchCommandSearchId`, `BatchCommandSourceViewFieldId` |
-| Child Unit | 3 | `ForeachLoopSourceUnitId` |
+Style commands must **not** query the full KEY list.
 
-Fake: Type 42 `SELECT … FROM (VALUES (…))` is **not** Iteration.
+### Configure
+1. Workflow Composition → Enable Iteration; Source DataSet/Search; TransactionRId field = KEY column (peer root PK).
+2. Peer DM: per-record commands **without** IsBatchCommand for this pattern.
+3. Workflow: `attach_external` those commands under the Iteration Composition.
+4. `workflow_config_one_task` actionAttribute on Workflow Composition; confirm with `workflow_get_one_task_config` / `workflow_validate`.
 
-## Loop key = TransactionRId (root PK)
-`BatchCommandSourceDataSetFieldName` (or Search view field) is **not** a free loop variable name for children.
+### Runtime
+`ExecuteShellBatchCommandOneInstance` → `BatchCommandIterationRecordKey=KEY` → Composition → External `ExecuteOneChildCommonadById(..., KEY)`.
 
-Each row’s value becomes **TransactionRId**. Runtime (`ExecuteBatchCommand_LoopOnDataSetOrSearch`):
-
-1. Read DataSet / Search / ChildUnit rows  
-2. `targetPkValue = row[configured column]`  
-3. `GetMasterDetailFormData(commandOwnerTransactionId, targetPkValue)`  
-4. Re-run the same Composition with `isForceNotRunAsBatch=true`  
-5. Children use that record’s `RootPrimaryKeyValue` + `DictOneToOneFields`
-
-Blank keys are skipped.
-
-## StyleNumber A1 / A2 / A3
-- If Style **root PK** is StyleNumber → set TransactionRId DataSet Field = StyleNumber.  
-- If root PK is numeric Id → DataSet must return Id; TransactionRId Field = Id; children read StyleNumber from the loaded form.
-
-## Where to put Iteration (Workflow)
-Put `IsBatchCommand` on the **peer Data Model** Composition that owns those records (e.g. Style). Workflow tree: `attach_external` Assign → Call API → Save under that Iteration parent.
-
-Do **not** enable Iteration on the Workflow Composition while feeding Style keys — `TransactionId` would stay the Workflow and loads would miss Style rows.
-
-`ExternalTransactionRId` on edges is **not** consumed; only Iteration/Batch on the owner Transaction supplies real keys.
+## Legacy: peer-DM Iteration (still supported)
+`IsBatchCommand` on Style/Product Composition → `GetMasterDetailFormData(peerId, KEY)` → internal children in that record context. Older configs keep working; do not migrate unless asked.
 
 ## Tools
-- Guide: `workflow_get_module_and_task_config_guide` **section=iteration** (also traps / edges).  
-- Set: `workflow_config_one_task` `optionsJson.actionAttribute` with IsBatchCommand + source fields.  
-- Confirm: `workflow_get_one_task_config`, `workflow_validate`.
+`workflow_get_module_and_task_config_guide` **section=iteration**.

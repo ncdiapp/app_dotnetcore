@@ -1199,9 +1199,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 {
                     sqlAndMessage = "[TF_{fieldId}_{dbName}] — Query Builder Form Root / Grid buttons and Message template field buttons (sqlToken / messageToken).",
                     formula = "[DbColumn_fieldId] on rootMaster; [Table.DbColumn_fieldId] on masterSibling/childGrid (formulaToken). Store in optionsJson.executionFormulaUI for actionType 57.",
-                    builtinsSql = new[] { "[CurrentUserId]", "[CurrentPartnerId]", "[CurrentUserName]", "GETDATE()", "GETUTCDATE()" },
+                    builtinsSql = new[] { "[CurrentUserId]", "[CurrentPartnerId]", "[CurrentUserName]", "[IterationKey]", "GETDATE()", "GETUTCDATE()" },
                     builtinsMessage = new[] { "[Today]", "[CurrentDatetime]", "[CurrentUserName]", "[CurrentUserId]", "[CurrentPartnerId]", "[CurrentPkValue]", "[ApplicationURL]" },
-                    builtinsFormula = new[] { "[Now]", "[Today]", "[CurrentUserId]", "[CurrentPartnerId]", "[CurrentUserIPAddress]" },
+                    builtinsFormula = new[] { "[Now]", "[Today]", "[CurrentUserId]", "[CurrentPartnerId]", "[CurrentUserIPAddress]", "[IterationKey]" },
                     neverInvent = new[] { "[rootid]", "[TF_ColumnOnly]", "bare column without TF_ prefix for runtime form values", "Format(Now(),…)", "Notes = … (use formulaToken)" }
                 },
                 units = unitMeta.Select(m => new

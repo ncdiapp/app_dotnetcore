@@ -729,6 +729,7 @@ const TransactionCommandActionEditor: React.FC<TransactionCommandActionEditorPro
           onFlowOrderChanged={() => applyCommandListToGrid(commandCV.sourceCollection as any[])}
           onSelectChildCommand={(commandId) => selectCommandById(commandId)}
           onCommandAdded={handleCommandAdded}
+          onStashAppliedCommand={(cmd) => stashCommand(commandEditCacheRef.current, cmd)}
           listReloadToken={editTick}
           mappingReloadToken={dbReloadToken}
           panelClassName="border-l-0 rounded-l-none rounded-r"
