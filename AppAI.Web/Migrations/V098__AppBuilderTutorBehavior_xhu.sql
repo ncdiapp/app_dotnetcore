@@ -1,4 +1,5 @@
--- V084: Make AppBuilder Tutor behave like a guided business tutor.
+-- V098 (renamed from V084 to fix a duplicate number): Make AppBuilder Tutor behave like a guided business tutor.
+-- The "V084 TUTOR INTERACTION CONTRACT" marker below is the idempotency guard; do not rename it.
 -- Existing V083 installs are updated by appending a versioned interaction contract.
 -- The guard preserves any later administrator edits on re-run.
 
