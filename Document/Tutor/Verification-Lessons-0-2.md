@@ -52,9 +52,11 @@ Re-test with the same first message ("Hi, I'm new here and I have never built an
 - **Fixed: welcome first.** The Tutor opens with a welcome and a learning-mode choice (Learn with me, Build with me, Show me first).
 - **Fixed: lesson order.** After "Learn with me" it offers "Ready to begin Lesson 1?", and Lesson 1 asks about the goal of the first version. App creation is no longer called Lesson 1.
 - **Fixed: one question per turn**, with a "What I heard / Why this matters" lead-in.
-- **New, open: the question card does not render markdown.** The text shows literal `**Leave Tracker**` and `**Current Summary:**`. Either render markdown in the card, or add a prompt rule "no markdown symbols in ask_user text" (needs a new migration, because V099 is already applied and guarded).
+- **Found, then fixed: the question card did not render markdown.** The text showed literal `**Leave Tracker**` and `**Current Summary:**`. V100 adds a prompt rule "no markdown symbols in ask_user text". Re-test with V100 applied: the cards use plain sentences and dash lines, with no asterisks.
 - Still open: the explanation text is replaced by the question card (the part before the card now sits inside the card, so it is readable, but the earlier turns collapse to one line).
-- Not re-tested: Lesson 2 end to end (it created data in the tenant the first time).
+- **Lesson 2 guidance re-checked (V100 applied).** The Tutor's outline matches the verified steps: open "App Builder Agent" under "AI Agent" in the left menu (and avoid entries with test names), create an empty application named My Leave Tracker, describe the data model, review the "Schema Review" card and click "Approve - Build it", then check in "Data Model Design" with "Refresh". It also offers "I do not see AI Agent in my menu" as a fallback.
+- Not re-run: the App Builder Agent part itself. It would create a duplicate application in the tenant. Only the Tutor's instructions were checked, not the build.
+- Small slips seen: the dropdown explanation listed "Approved" among the leave types (it is a status). The chat input is disabled while a question card is open, so a learner cannot type a free question until they answer or cancel (the cards do offer "I have a question first").
 
 ## Not verified
 - The "not yet implemented" messages on Create Data Model From Form and From Excel (taken from source, not clicked).
