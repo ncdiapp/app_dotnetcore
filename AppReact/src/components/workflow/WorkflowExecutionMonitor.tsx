@@ -4,7 +4,7 @@
  * Or embedded in FormMainMenus popup via embedded prop.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { FlexGrid, FlexGridColumn, FlexGridCellTemplate } from '@mescius/wijmo.react.grid';
@@ -16,6 +16,7 @@ import { useTheme } from '../../redux/hooks/useTheme';
 import { useErrorMessage } from '../../redux/hooks/useErrorMessage';
 import { setIsBusy, setIsNotBusy } from '../../redux/features/ui/feedback/busyLoaderSlice';
 import { appTransactionService } from '../../webapi/apptransactionsvc';
+import { EmbeddedLinkedPopupFrame } from '../formMgt/EmbeddedLinkedPopupFrame';
 export type WorkflowExecutionMonitorEmbeddedProps = {
   workflowTransactionId: number;
   rootPrimaryKeyValue: string | number;
@@ -99,6 +100,7 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
   const [commandNodeTreeCV, setCommandNodeTreeCV] = useState<CollectionView>(() => new CollectionView<any>([]));
   const [transactionNameById, setTransactionNameById] = useState<Record<number, string>>({});
   const [commandLogs, setCommandLogs] = useState<any[]>([]);
+  const [isCommandLogGridOpen, setIsCommandLogGridOpen] = useState(false);
   const [transactionFields, setTransactionFields] = useState<any[]>([]);
 
   const commandGridRef = useRef<any>(null);
@@ -121,6 +123,11 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
   const [logPanelHeightPx, setLogPanelHeightPx] = useState(LOG_PANEL_DEFAULT);
   const mainBodyRef = useRef<HTMLDivElement | null>(null);
   const logResizeDragRef = useRef(false);
+
+  const commandLogGridCV = useMemo(
+    () => new CollectionView<any>(Array.isArray(commandLogs) ? commandLogs : []),
+    [commandLogs],
+  );
 
   const getCommandDataModelDisplay = useCallback(
     (externalTransactionId: number | null | undefined) => {
@@ -574,8 +581,20 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
           className={`shrink-0 mx-2 mb-2 border rounded overflow-auto min-h-0 ${theme.mainContentSection}`}
           style={{ height: logPanelHeightPx, minHeight: LOG_PANEL_MIN }}
         >
-          <div className={`px-2 py-1.5 text-sm font-semibold border-b sticky top-0 ${theme.title} ${theme.mainContentSection}`}>
-            Command log
+          <div
+            className={`px-2 py-1.5 text-sm font-semibold border-b sticky top-0 flex items-center justify-between gap-2 ${theme.title} ${theme.mainContentSection}`}
+          >
+            <span>Command log</span>
+            <button
+              type="button"
+              className={`px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}
+              title="Open command log in a sortable / filterable grid"
+              disabled={commandLogs.length === 0}
+              onClick={() => setIsCommandLogGridOpen(true)}
+            >
+              <i className="fa-solid fa-table mr-1" aria-hidden />
+              Open Grid
+            </button>
           </div>
           {commandLogs.length === 0 ? (
             <div className={`px-2 py-2 text-xs ${theme.label}`}>No command log for this batch.</div>
@@ -593,6 +612,46 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
           )}
         </div>
       </div>
+
+      {isCommandLogGridOpen ? (
+        <EmbeddedLinkedPopupFrame
+          zIndex={10100}
+          title={`Command Log Grid (${commandLogs.length})`}
+          frameInstanceKey={`cmd-log-${workflowRuntimeData?.BatchNumber ?? 'none'}-${commandLogs.length}`}
+          defaultWidth="95vw"
+          defaultHeight="90vh"
+          fullscreenPosition="afterTrailing"
+          toolbarTrailingEnd={
+            <button
+              type="button"
+              className={`w-8 h-8 flex items-center justify-center rounded-[4px] ${theme.button_default}`}
+              onClick={() => setIsCommandLogGridOpen(false)}
+              aria-label="Close"
+              title="Close"
+            >
+              <i className="fa-solid fa-xmark" aria-hidden />
+            </button>
+          }
+        >
+          <div className="h-full w-full min-h-0 overflow-hidden p-2">
+            <FlexGrid
+              itemsSource={commandLogGridCV}
+              isReadOnly={true}
+              headersVisibility="Column"
+              alternatingRowStep={1}
+              style={{ height: '100%', width: '100%' }}
+            >
+              <FlexGridFilter />
+              <FlexGridColumn binding="LogDate" header="Log Date" width={170} isReadOnly={true} />
+              <FlexGridColumn binding="StatusCode" header="Status" width={140} isReadOnly={true} />
+              <FlexGridColumn binding="Description" header="Description" width={280} isReadOnly={true} />
+              <FlexGridColumn binding="CommandId" header="Command Id" width={100} isReadOnly={true} />
+              <FlexGridColumn binding="Message" header="Message" width="*" isReadOnly={true} />
+              <FlexGridColumn header="" binding="" width={24} isReadOnly={true} />
+            </FlexGrid>
+          </div>
+        </EmbeddedLinkedPopupFrame>
+      ) : null}
     </div>
   );
 }
