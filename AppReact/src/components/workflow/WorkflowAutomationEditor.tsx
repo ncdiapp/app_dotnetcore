@@ -31,6 +31,8 @@ import { isAdminUserFromContext, isEnableConfigurationModeForUser } from '../../
 import WorkflowWindowsSchedulerTaskPopup, {
   type WorkflowSchedulerTaskDto,
 } from './WorkflowWindowsSchedulerTaskPopup';
+import WorkflowExecutionMonitor from './WorkflowExecutionMonitor';
+import { EmbeddedLinkedPopupFrame } from '../formMgt/EmbeddedLinkedPopupFrame';
 import { CommandEditor } from '../transaction/ApplicationFormBuilder/CommandEditor';
 import {
   clearCommandEditCache,
@@ -743,6 +745,13 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     item: null,
   });
   const commandTreeContextMenuRef = useRef<HTMLDivElement | null>(null);
+  /** Angular/Start Run: open monitor immediately while Test Run executes. */
+  const [workflowMonitorPopup, setWorkflowMonitorPopup] = useState<{
+    popupZIndex: number;
+    workflowTransactionId: number;
+    rootPrimaryKeyValue: string;
+    watchUntilComplete: boolean;
+  } | null>(null);
   const [childCommandParentAction, setChildCommandParentAction] = useState<any>(null);
   const emAppControlTypeEnum = useEnumValues('EmAppControlType');
   const emAppDataTypeEnum = useEnumValues('EmAppDataType');
@@ -2550,23 +2559,32 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
       rootCommand.ActionAttribute = rootCommand.ActionAttribute || { ChildActionList: [] };
       rootCommand.ActionAttribute.DebugKeyList = [debugKey];
       markChange();
-      await save();
-      dispatch(setIsBusy());
+      const saved = await save();
+      if (saved === false) return;
+
+      const workflowTransactionId = Number(currentTransaction.Id);
+      // Same as Start Run: open monitor first so progress/logs are visible while the request runs.
+      setWorkflowMonitorPopup({
+        popupZIndex: appHelper.getNextPopupZIndex(),
+        workflowTransactionId,
+        rootPrimaryKeyValue: debugKey,
+        watchUntilComplete: true,
+      });
+      showInfo(`Test Run started for "${treeNode.Name || treeNode.DisplayName || treeNode.Id}". Monitor shows live status.`);
+
       try {
         const data = await appTransactionService.deubgWorkflowOneRootChildCommand(
-          Number(currentTransaction.Id),
+          workflowTransactionId,
           Number(treeNode.Id),
           debugKey,
         );
         if (data?.ValidationResult) showValidationMessages(data.ValidationResult);
-        if (data?.IsSuccessful) refresh();
+        await refresh();
       } catch (e: any) {
         showError(e?.message || 'Failed to run test');
-      } finally {
-        dispatch(setIsNotBusy());
       }
     },
-    [currentTransaction, rootCommand, closeCommandTreeContextMenu, markChange, save, refresh, dispatch, showError, showValidationMessages],
+    [currentTransaction, rootCommand, closeCommandTreeContextMenu, markChange, save, refresh, showError, showInfo, showValidationMessages],
   );
 
   const editExternalDataModel = useCallback(
@@ -3629,6 +3647,35 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
           </div>
         </div>
       )}
+
+      {workflowMonitorPopup ? (
+        <EmbeddedLinkedPopupFrame
+          zIndex={workflowMonitorPopup.popupZIndex}
+          title="Workflow Execution Monitor (Test Run)"
+          frameInstanceKey={workflowMonitorPopup.popupZIndex}
+          defaultWidth="min(1100px, 95vw)"
+          defaultHeight="min(720px, 90vh)"
+          toolbarTrailing={
+            <button
+              type="button"
+              className={`rounded-[4px] p-1.5 ${theme.button_default}`}
+              onClick={() => setWorkflowMonitorPopup(null)}
+              title="Close"
+              aria-label="Close"
+            >
+              <i className="fa-solid fa-xmark" aria-hidden />
+            </button>
+          }
+        >
+          <WorkflowExecutionMonitor
+            embedded={{
+              workflowTransactionId: workflowMonitorPopup.workflowTransactionId,
+              rootPrimaryKeyValue: workflowMonitorPopup.rootPrimaryKeyValue,
+              watchUntilComplete: workflowMonitorPopup.watchUntilComplete,
+            }}
+          />
+        </EmbeddedLinkedPopupFrame>
+      ) : null}
     </div>
   );
 };
