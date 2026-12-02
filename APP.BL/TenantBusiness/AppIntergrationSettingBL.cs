@@ -1050,7 +1050,8 @@ END";
                 newImportSettingDto.IntergrationSettingId = parentApiDto.IntergrationSettingId;
                 newImportSettingDto.MappingInternalCode = EmAppIntergrationSettingParameterUsageType.ApiTableImportSetting.ToString();
                 newImportSettingDto.HttpMethd = parentApiDto.HttpMethd;
-                newImportSettingDto.DataSourceId = parentApiDto.DataSourceId;
+                // Third-party API providers often have no DataSourceRegisterId; staging tables still need a DB.
+                newImportSettingDto.DataSourceId = parentApiDto.DataSourceId ?? AppDataSourceRegisterBL.GetDefaultDataSourceRegId();
                 newImportSettingDto.ActionCode = parentApiDto.ActionCode + " ImportSetting";
                 newImportSettingDto.APIConfigParameters = null;
                 newImportSettingDto.ApiconfigParameters = "";
@@ -3294,13 +3295,21 @@ IF COL_LENGTH('dbo.AppIntergrationSettingParameter', 'McpUsageNotes') IS NULL
                     dto.DataSourceId = intergrationSettingEntity.DataSourceRegisterId;
                 }
 
+                // API/JSON table-import settings always need a staging datasource; providers often have none.
+                if (!dto.DataSourceId.HasValue
+                    && (dto.MappingInternalCode == EmAppIntergrationSettingParameterUsageType.ApiTableImportSetting.ToString()
+                        || dto.MappingInternalCode == EmAppIntergrationSettingParameterUsageType.JsonFileTableImportSetting.ToString()))
+                {
+                    dto.DataSourceId = AppDataSourceRegisterBL.GetDefaultDataSourceRegId();
+                }
+
                 if (dto.MappingInternalCode == EmAppIntergrationSettingParameterUsageType.JsonFileTableImportSetting.ToString())
                 {
                     dto.TablePrefix = "JsonImport";
                 }
                 else
                 {
-                    dto.TablePrefix = aIntergrationSettingDto.OtherSettingsDto.DatabaseTablePrefix;
+                    dto.TablePrefix = aIntergrationSettingDto.OtherSettingsDto?.DatabaseTablePrefix;
                 }
 
 

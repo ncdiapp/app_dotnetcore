@@ -185,14 +185,14 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
   }, []);
 
   const handleFieldChange = (field: string, value: any) => {
-    setImportSetting((prev: any) => (prev ? { ...prev, [field]: value } : prev));
+    setImportSetting((prev: any) => (prev ? { ...prev, [field]: value, IsModified: true } : prev));
   };
 
   const handleOtherSettingsChange = (field: string, value: any) => {
     setImportSetting((prev: any) => {
       if (!prev) return prev;
       const other = prev.OtherSettingsDto || {};
-      return { ...prev, OtherSettingsDto: { ...other, [field]: value } };
+      return { ...prev, OtherSettingsDto: { ...other, [field]: value }, IsModified: true };
     });
   };
 
@@ -256,11 +256,24 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
 
   const handleSynchronizeTableStructure = useCallback(async () => {
     if (!importSetting?.Id) return;
+    const dataSourceId =
+      importSetting.DataSourceId == null || importSetting.DataSourceId === ''
+        ? null
+        : Number(importSetting.DataSourceId);
+    if (dataSourceId == null || Number.isNaN(dataSourceId)) {
+      showWarning('Select Staging Table Datasource before synchronizing table structure.');
+      return;
+    }
     setUpdateTablesDropdownOpen(false);
     setIsBusyLocal(true);
     dispatch(setIsBusy());
     try {
-      const result = await integrationService.generateTableAndScriptsFromSchemaDataSetMappingDto(importSetting);
+      const payload = normalizeIntegrationSettingParameterForSave({
+        ...importSetting,
+        DataSourceId: dataSourceId,
+        IsModified: true,
+      });
+      const result = await integrationService.generateTableAndScriptsFromSchemaDataSetMappingDto(payload);
       const messages = extractValidationMessages(result?.ValidationResult);
       if (result?.IsSuccessful) {
         const msg = result?.ValidationResult?.Items?.[0]?.LocalizedMessage ?? 'Table structure synchronized.';
@@ -720,7 +733,12 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
                         isEditable={false}
                         onSelectedIndexChanged={(cb: wjInput.ComboBox) => {
                           const val = cb.selectedValue;
-                          handleFieldChange('DataSourceId', val != null ? val : undefined);
+                          if (val == null || val === '') {
+                            handleFieldChange('DataSourceId', undefined);
+                            return;
+                          }
+                          const asNumber = Number(val);
+                          handleFieldChange('DataSourceId', Number.isNaN(asNumber) ? val : asNumber);
                         }}
                         className="w-full h-full"
                       />

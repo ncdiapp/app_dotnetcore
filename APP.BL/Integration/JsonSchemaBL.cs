@@ -148,6 +148,31 @@ namespace ExchangeBL
             return schema.ToUserDefineJson();
         }
 
+        /// <summary>
+        /// Staging-table operations need a concrete datasource. Prefer the import setting's
+        /// DataSourceId, then fall back to the tenant default. Returns null when none exists.
+        /// </summary>
+        private static int? ResolveStagingTableDataSourceId(AppIntergrationSettingParameterExDto dataExchangeSetting)
+        {
+            if (dataExchangeSetting == null)
+            {
+                return null;
+            }
+
+            if (dataExchangeSetting.DataSourceId.HasValue)
+            {
+                return dataExchangeSetting.DataSourceId;
+            }
+
+            int? defaultDataSourceId = AppDataSourceRegisterBL.GetDefaultDataSourceRegId();
+            if (defaultDataSourceId.HasValue)
+            {
+                dataExchangeSetting.DataSourceId = defaultDataSourceId;
+            }
+
+            return defaultDataSourceId;
+        }
+
         public static string CreateOrAlterDatabaseTableFromSchema(int actionId)
         {
             AppIntergrationSettingParameterExDto dataExchangeSetting = DataExchangeSettingBL.GetSetting(actionId);
@@ -155,27 +180,40 @@ namespace ExchangeBL
             TSqlGeneratorSettings settings = new TSqlGeneratorSettings(dataExchangeSetting.TablePrefix);
             List<string> tableNames = GetTableNamesFromIntegrationSetting(dataExchangeSetting).GetAwaiter().GetResult(); // TODO-PHASE2: convert caller to async
 
+            int? dataSourceId = ResolveStagingTableDataSourceId(dataExchangeSetting);
+            if (!dataSourceId.HasValue)
+            {
+                return "Staging Table Datasource is required. Select a datasource on the import setting, then try again.";
+            }
 
-            var dataBaseFixture = AppCacheManagerBL.GetOneDatabaseFixture(dataExchangeSetting.DataSourceId.Value);
+            var dataBaseFixture = AppCacheManagerBL.GetOneDatabaseFixture(dataSourceId.Value);
+            if (dataBaseFixture == null)
+            {
+                return "Cannot load database fixture for Staging Table Datasource Id " + dataSourceId.Value + ".";
+            }
 
             string errorMsg = "";
 
-            //if (dataExchangeSetting.OtherSettingsDto != null && dataExchangeSetting.OtherSettingsDto.IsForceRecreateStagingTables)
-            //{
-            //    string dropTableQuery = "";             
+            if (dataExchangeSetting.OtherSettingsDto != null && dataExchangeSetting.OtherSettingsDto.IsForceRecreateStagingTables)
+            {
+                if (!dataBaseFixture.SqlServerType.HasValue)
+                {
+                    return "Cannot force-recreate staging tables because the datasource SQL server type is not set.";
+                }
 
-            //    foreach (string tableName in tableNames)
-            //    {
-            //        string tableNameWithPrefix = settings.MappingTablePrefix + tableName;
+                string dropTableQuery = "";
 
-            //        string query = new SqlWriter(tableNameWithPrefix, dataBaseFixture.SqlServerType.Value).DropTableIfExist() + ";\n";
+                foreach (string tableName in tableNames)
+                {
+                    string tableNameWithPrefix = settings.MappingTablePrefix + tableName;
 
-            //        dropTableQuery += query;
-            //    }
+                    string query = new SqlWriter(tableNameWithPrefix, dataBaseFixture.SqlServerType.Value).DropTableIfExist() + ";\n";
 
-            //    // Replace Belgrade Command
-            //    errorMsg += AppMetaDataBL.ExecSQlCommand(dataBaseFixture, dropTableQuery);
-            //}
+                    dropTableQuery += query;
+                }
+
+                errorMsg += AppMetaDataBL.ExecSQlCommand(dataBaseFixture, dropTableQuery);
+            }
 
             string createTableScript = GenerateTableFromSchema(dataExchangeSetting.SchemaFromDataSetMapping, settings, dataExchangeSetting).GetAwaiter().GetResult(); // TODO-PHASE2: convert caller to async
             errorMsg += AppMetaDataBL.ExecSQlCommand(dataBaseFixture, createTableScript);
@@ -192,8 +230,22 @@ namespace ExchangeBL
             TSqlGeneratorSettings settings = new TSqlGeneratorSettings(dataExchangeSetting.TablePrefix);
             List<string> tableNames = GetTableNamesFromIntegrationSetting(dataExchangeSetting).GetAwaiter().GetResult(); // TODO-PHASE2: convert caller to async
 
+            int? dataSourceId = ResolveStagingTableDataSourceId(dataExchangeSetting);
+            if (!dataSourceId.HasValue)
+            {
+                return "Staging Table Datasource is required. Select a datasource on the import setting, then try again.";
+            }
 
-            var dataBaseFixture = AppCacheManagerBL.GetOneDatabaseFixture(dataExchangeSetting.DataSourceId.Value);
+            var dataBaseFixture = AppCacheManagerBL.GetOneDatabaseFixture(dataSourceId.Value);
+            if (dataBaseFixture == null)
+            {
+                return "Cannot load database fixture for Staging Table Datasource Id " + dataSourceId.Value + ".";
+            }
+
+            if (!dataBaseFixture.SqlServerType.HasValue)
+            {
+                return "Cannot drop staging tables because the datasource SQL server type is not set.";
+            }
 
             string errorMsg = "";
 
