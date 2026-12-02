@@ -2088,6 +2088,15 @@ namespace App.BL
                 {
                     converted = ControlTypeValueConverter.ConvertValueToBoolean(field.DefaultValue);
                 }
+                else if (field.ControlType == (int)EmAppControlType.Date
+                    || field.ControlType == (int)EmAppControlType.DateTimeDetail
+                    || field.ControlType == (int)EmAppControlType.Time)
+                {
+                    var dateVal = ControlTypeValueConverter.ConvertValueToDate(field.DefaultValue);
+                    if (!dateVal.HasValue)
+                        continue; // leave null; do not push unparseable default text into date columns
+                    converted = dateVal.Value;
+                }
                 dictOneToOneFields[field.DataBaseFieldName] = converted;
             }
         }

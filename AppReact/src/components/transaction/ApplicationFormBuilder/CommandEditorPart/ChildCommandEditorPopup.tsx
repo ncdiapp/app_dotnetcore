@@ -6,6 +6,32 @@ import { cloneCommand, copyCommandInPlace } from '../commandEditCache';
 
 type OperationTypeOption = { Id: any; Display: string };
 
+function runCommandAutoSave(cmd: any): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (!cmd || typeof cmd.autoSaveFunc !== 'function') {
+      resolve(true);
+      return;
+    }
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    try {
+      const ret = cmd.autoSaveFunc(() => finish(true));
+      if (ret != null && typeof ret.then === 'function') {
+        void Promise.resolve(ret).then(
+          (ok) => finish(ok !== false),
+          () => finish(false),
+        );
+      }
+    } catch {
+      finish(false);
+    }
+  });
+}
+
 export function ChildCommandEditorPopup(props: {
   commandId: number;
   hierarchy: any;
@@ -19,6 +45,8 @@ export function ChildCommandEditorPopup(props: {
   rootLevelAllFieldLookUpList: any[];
   onClose: () => void;
   onApplied: (updatedCommand: any) => void;
+  /** Keep left-list edit cache in sync so selecting this command later does not restore a stale draft. */
+  onStashAppliedCommand?: (command: any) => void;
 }) {
   const { theme } = useTheme();
   const {
@@ -34,25 +62,37 @@ export function ChildCommandEditorPopup(props: {
     rootLevelAllFieldLookUpList,
     onClose,
     onApplied,
+    onStashAppliedCommand,
   } = props;
 
   const originalRef = useRef<any>(null);
   const [draft, setDraft] = useState<any>(null);
   const [, setEditTick] = useState(0);
+  const [applying, setApplying] = useState(false);
 
   useEffect(() => {
-    const original = (hierarchy?.CommandActionList || []).find((c: any) => Number(c?.Id) === Number(commandId));
+    const list = hierarchy?.CommandActionList || [];
+    const original = list.find((c: any) => Number(c?.Id) === Number(commandId));
     originalRef.current = original ?? null;
     setDraft(original ? cloneCommand(original) : null);
   }, [commandId, hierarchy]);
 
-  const handleApply = () => {
+  const handleApply = async () => {
     const original = originalRef.current;
-    if (original && draft) {
+    if (!original || !draft || applying) return;
+    setApplying(true);
+    try {
+      // Call API (and similar) keep mapping edits in the embedded editor until autoSaveFunc runs.
+      // Without this, Apply + Save Commands persist DataTransferSettingId but lose field mappings.
+      const ok = await runCommandAutoSave(draft);
+      if (!ok) return;
       copyCommandInPlace(original, draft);
+      onStashAppliedCommand?.(original);
       onApplied(original);
+      onClose();
+    } finally {
+      setApplying(false);
     }
-    onClose();
   };
 
   if (!draft) return null;
@@ -66,8 +106,13 @@ export function ChildCommandEditorPopup(props: {
       defaultHeight="90vh"
       fullscreenPosition="afterTrailing"
       toolbarTrailing={
-        <button type="button" className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`} onClick={handleApply}>
-          Apply
+        <button
+          type="button"
+          className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}
+          onClick={() => void handleApply()}
+          disabled={applying}
+        >
+          {applying ? 'Applying…' : 'Apply'}
         </button>
       }
       toolbarTrailingEnd={

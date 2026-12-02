@@ -83,7 +83,7 @@ const TransactionDataTransferSettingEditor: React.FC<TransactionDataTransferSett
   const [destFields, setDestFields] = useState<TransactionFieldLookup[]>([]);
 
   const mappingGridRef = useRef<any>(null);
-  const type4SaveRef = useRef<((callback?: () => void) => Promise<void>) | null>(null);
+  const type4SaveRef = useRef<((callback?: () => void) => Promise<boolean>) | null>(null);
   const [type4Dirty, setType4Dirty] = useState(false);
 
   const mappingCV = useMemo(() => new CollectionView<DataTransferMappingRow>([]), []);

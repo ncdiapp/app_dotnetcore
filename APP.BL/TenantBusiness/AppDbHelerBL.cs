@@ -405,12 +405,49 @@ namespace App.BL
 
         }
 
+        private static bool IsSqlServerDateTimeColumn(DatabaseColumn databaseColumn)
+        {
+            if (databaseColumn == null || string.IsNullOrWhiteSpace(databaseColumn.DbDataType))
+                return false;
+            string t = databaseColumn.DbDataType.Trim().ToLowerInvariant();
+            return t == "date"
+                || t == "datetime"
+                || t == "datetime2"
+                || t == "smalldatetime"
+                || t == "datetimeoffset";
+        }
+
+        /// <summary>
+        /// Empty / whitespace / non-parseable values must become DBNull for date columns —
+        /// never send "" or raw DEFAULT text like "('')" into a datetime parameter.
+        /// </summary>
+        private static object NormalizeDateTimeParameterValue(object value)
+        {
+            if (value == null || value == DBNull.Value)
+                return DBNull.Value;
+            if (value is string s && string.IsNullOrWhiteSpace(s))
+                return DBNull.Value;
+
+            DateTime? parsed = ControlTypeValueConverter.ConvertValueToDate(value);
+            if (!parsed.HasValue)
+                return DBNull.Value;
+            return parsed.Value;
+        }
+
         internal static void SetDbParamterValueAndType(DatabaseTable databaseTable, string column, object value, DbParameter sqlParameter, DatabaseFixture databseFixture)
         {
             //	var sqlParameter = new SqlParameter("@" + column, value);
 
             sqlParameter.Value = value;
             DatabaseColumn databaseColumn = databaseTable.DictDataBaseColumn[column];
+
+            // Date columns: treat "", whitespace, or failed parse as NULL before default handling.
+            if (IsSqlServerDateTimeColumn(databaseColumn))
+            {
+                object normalized = NormalizeDateTimeParameterValue(value);
+                sqlParameter.Value = normalized;
+                value = normalized;
+            }
 
             if (value == null || value == DBNull.Value)
             {
@@ -437,29 +474,31 @@ namespace App.BL
 
                 else if (databaseColumn.DbDataType.ToLower()=="date")
                 {
-                    
+
                     var dateValue = ControlTypeValueConverter.ConvertValueToDate(value);
 
                     if (dateValue.HasValue && dateValue.Value < new DateTime(1753, 1, 1))
                     {
                         sqlParameter.DbType = DbType.String;
                         sqlParameter.Value = dateValue.Value.Date.ToString("yyyy-MM-dd");
-                    }                
+                    }
 
 
                 } //System.Data.SqlTypes.SqlTypeException: SqlDateTime overflow. Must be between 1/1/1753 12:00:00 AM and 12/31/9999 11:59:59 PM.
-                else if (databaseColumn.DbDataType.ToLower() == "datetime")
+                else if (databaseColumn.DbDataType.ToLower() == "datetime"
+                    || databaseColumn.DbDataType.ToLower() == "datetime2"
+                    || databaseColumn.DbDataType.ToLower() == "smalldatetime")
                 {
                     var dateValue = ControlTypeValueConverter.ConvertValueToDate(value);
                     sqlParameter.DbType = DbType.DateTime;
 
-                    if (dateValue.HasValue && dateValue.Value < new DateTime(1753,1,1))
+                    if (!dateValue.HasValue || dateValue.Value < new DateTime(1753,1,1))
                     {
                         sqlParameter.Value = DBNull.Value;
 
                     }
 
-                    
+
 
 
                 }
@@ -474,6 +513,30 @@ namespace App.BL
             }
 
 
+        }
+
+        private static string UnwrapSqlServerDefaultLiteral(string defaultValue)
+        {
+            if (string.IsNullOrWhiteSpace(defaultValue))
+                return string.Empty;
+
+            string unwrapped = defaultValue.Trim();
+            while (unwrapped.Length >= 2 && unwrapped.StartsWith("(") && unwrapped.EndsWith(")"))
+            {
+                unwrapped = unwrapped.Substring(1, unwrapped.Length - 2).Trim();
+            }
+
+            if (unwrapped.StartsWith("N'", StringComparison.OrdinalIgnoreCase))
+            {
+                unwrapped = unwrapped.Substring(1);
+            }
+
+            if (unwrapped.Length >= 2 && unwrapped.StartsWith("'") && unwrapped.EndsWith("'"))
+            {
+                return unwrapped.Substring(1, unwrapped.Length - 2).Replace("''", "'");
+            }
+
+            return unwrapped;
         }
 
         private static void ProcessNullDefaultValue(DbParameter sqlParameter, DatabaseFixture databseFixture, DatabaseColumn databaseColumn)
@@ -492,23 +555,51 @@ namespace App.BL
                     {
                         // SQL Server stores the DEFAULT definition text: ('') / (N'') / ('abc') / (N'abc') / (('abc')).
                         // Unwrap to the real literal, otherwise the raw text (e.g. "('')") is written into the column.
-                        string unwrapped = defaultValue.Trim();
+                        finalDefaultValue = UnwrapSqlServerDefaultLiteral(defaultValue);
+                    }
+                    else if (IsSqlServerDateTimeColumn(databaseColumn))
+                    {
+                        // Never push DEFAULT DDL text (e.g. "('')", "getdate") into a datetime parameter —
+                        // that causes: Conversion failed when converting date and/or time from character string.
+                        string unwrapped = UnwrapSqlServerDefaultLiteral(defaultValue);
+                        string lower = unwrapped.ToLowerInvariant();
 
-                        while (unwrapped.Length >= 2 && unwrapped.StartsWith("(") && unwrapped.EndsWith(")"))
+                        if (string.IsNullOrWhiteSpace(unwrapped)
+                            || lower == "null"
+                            || lower == "''"
+                            || lower == "\"\"")
                         {
-                            unwrapped = unwrapped.Substring(1, unwrapped.Length - 2).Trim();
+                            finalDefaultValue = DBNull.Value;
                         }
-
-                        if (unwrapped.StartsWith("N'") || unwrapped.StartsWith("n'"))
+                        else if (lower == "getdate"
+                            || lower == "getdate()"
+                            || lower == "sysdatetime"
+                            || lower == "sysdatetime()"
+                            || lower == "current_timestamp")
                         {
-                            unwrapped = unwrapped.Substring(1);
+                            finalDefaultValue = DateTime.Now;
                         }
-
-                        if (unwrapped.Length >= 2 && unwrapped.StartsWith("'") && unwrapped.EndsWith("'"))
+                        else if (lower == "getutcdate"
+                            || lower == "getutcdate()"
+                            || lower == "sysutcdatetime"
+                            || lower == "sysutcdatetime()")
                         {
-                            finalDefaultValue = unwrapped.Substring(1, unwrapped.Length - 2).Replace("''", "'");
+                            finalDefaultValue = DateTime.UtcNow;
                         }
-
+                        else
+                        {
+                            DateTime parsed;
+                            if (DateTime.TryParse(unwrapped, out parsed))
+                            {
+                                finalDefaultValue = parsed;
+                            }
+                            else
+                            {
+                                // Unrecognized expression — leave NULL; SQL Server DEFAULT on omitted column
+                                // cannot apply when we bind an explicit parameter, so prefer NULL over crash.
+                                finalDefaultValue = DBNull.Value;
+                            }
+                        }
                     }
                     else
                     {
@@ -536,6 +627,10 @@ namespace App.BL
                         {
                             finalDefaultValue = outValue;
                         }
+                        else
+                        {
+                            finalDefaultValue = DBNull.Value;
+                        }
 
                     }
                 }
@@ -553,7 +648,14 @@ namespace App.BL
             }
             else if (!string.IsNullOrEmpty(databaseColumn.OverrideDefaultValue))
             {
-                sqlParameter.Value = databaseColumn.OverrideDefaultValue;
+                if (IsSqlServerDateTimeColumn(databaseColumn))
+                {
+                    sqlParameter.Value = NormalizeDateTimeParameterValue(databaseColumn.OverrideDefaultValue);
+                }
+                else
+                {
+                    sqlParameter.Value = databaseColumn.OverrideDefaultValue;
+                }
 
             }
         }

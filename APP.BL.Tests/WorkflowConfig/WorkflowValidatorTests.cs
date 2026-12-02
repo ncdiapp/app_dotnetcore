@@ -272,9 +272,13 @@ public class WorkflowContractCatalogTests
     {
         var iter = WorkflowContractCatalog.BuildContract("iteration");
         Assert.Equal("iteration", (string)iter["section"]!);
-        Assert.Contains("TransactionRId", iter.ToString());
-        Assert.Contains("GetMasterDetailFormData", iter.ToString());
-        Assert.Contains("BatchCommandSourceDataSetFieldName", iter.ToString());
+        var text = iter.ToString();
+        Assert.Contains("TransactionRId", text);
+        Assert.Contains("BatchCommandSourceDataSetFieldName", text);
+        Assert.Contains("preferredShellPath", text);
+        Assert.Contains("ExecuteShellBatchCommandOneInstance", text);
+        Assert.Contains("legacyPeerDmPath", text);
+        Assert.Contains("GetMasterDetailFormData", text);
     }
 }
 

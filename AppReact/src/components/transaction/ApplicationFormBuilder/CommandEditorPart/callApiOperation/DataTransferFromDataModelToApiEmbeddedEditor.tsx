@@ -33,7 +33,7 @@ export function DataTransferFromDataModelToApiEmbeddedEditor(props: {
   settingId: number;
   srcTransactionId: number;
   onMarkChange: () => void;
-  onRegisterSave: (saveFn: ((callback?: () => void) => Promise<void>) | null) => void;
+  onRegisterSave: (saveFn: ((callback?: () => void) => Promise<boolean>) | null) => void;
 }) {
   const { settingId, srcTransactionId, onMarkChange, onRegisterSave } = props;
   const { theme } = useTheme();
@@ -146,18 +146,25 @@ export function DataTransferFromDataModelToApiEmbeddedEditor(props: {
   }, [onMarkChange, settingData]);
 
   const saveEmbedded = useCallback(
-    async (callback?: () => void) => {
+    async (callback?: () => void): Promise<boolean> => {
       if (!settingData) {
         callback?.();
-        return;
+        return true;
       }
       try {
+        // Prefer live CollectionView rows (Wijmo edits mutate CV items in place).
+        const liveParams =
+          (targetApiParamMappingCV.sourceCollection as ApiParamMappingRow[] | null) || targetApiParamMappingList;
+        const livePayload =
+          (payloadCV.sourceCollection as any[] | null) || payloadRoots;
+        const liveResponse =
+          (responseCV.sourceCollection as any[] | null) || responseRoots;
         const payload = prepareFromDataModelToApiSavePayload(
           settingData,
           srcTransactionId,
-          targetApiParamMappingList,
-          payloadRoots,
-          responseRoots,
+          liveParams,
+          livePayload,
+          liveResponse,
         );
         const result = await appTransactionService.saveOneAppTransactionDataTransferSettingExDto(payload);
         if (result?.ValidationResult) {
@@ -166,19 +173,27 @@ export function DataTransferFromDataModelToApiEmbeddedEditor(props: {
         if (result?.IsSuccessful) {
           await loadAll();
           callback?.();
+          return true;
         }
+        callback?.();
+        return false;
       } catch (e: any) {
         showError(e?.message || 'Failed to save API call mapping');
+        callback?.();
+        return false;
       }
     },
     [
       loadAll,
+      payloadCV,
       payloadRoots,
+      responseCV,
       responseRoots,
       settingData,
       showError,
       showValidationMessages,
       srcTransactionId,
+      targetApiParamMappingCV,
       targetApiParamMappingList,
     ],
   );

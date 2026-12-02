@@ -32,6 +32,7 @@ export function MessageLinkCommandsSection(props: {
   operationTypeOptions: OperationTypeOption[];
   onMarkChange: () => void;
   onCommandAdded?: (commandDto: any) => void;
+  onStashAppliedCommand?: (command: any) => void;
 }) {
   const { theme } = useTheme();
   const dispatch = useDispatch();
@@ -48,6 +49,7 @@ export function MessageLinkCommandsSection(props: {
     transactionFieldLookUpList,
     rootLevelAllFieldLookUpList,
     operationTypeOptions,
+    onStashAppliedCommand,
     onMarkChange,
     onCommandAdded,
   } = props;
@@ -304,6 +306,7 @@ export function MessageLinkCommandsSection(props: {
           rootLevelSwitchConditionTransFieldLookUpList={rootLevelSwitchConditionTransFieldLookUpList}
           transactionFieldLookUpList={transactionFieldLookUpList}
           rootLevelAllFieldLookUpList={rootLevelAllFieldLookUpList}
+          onStashAppliedCommand={onStashAppliedCommand}
           onClose={() => setChildEditorCommandId(null)}
           onApplied={(updatedCommand) => {
             const row = (action?.ActionAttribute?.ChildActionList || []).find(

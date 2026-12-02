@@ -38,6 +38,7 @@ export function CompositionCommandSection(props: {
   hostContext?: CommandEditorHostContext;
   onMarkChange: () => void;
   onCommandAdded?: (commandDto: any) => void;
+  onStashAppliedCommand?: (command: any) => void;
 }) {
   const { theme } = useTheme();
   const dispatch = useDispatch();
@@ -57,6 +58,7 @@ export function CompositionCommandSection(props: {
     operationTypeOptions,
     onMarkChange,
     onCommandAdded,
+    onStashAppliedCommand,
   } = props;
 
   const actionType = Number(action?.ActionType);
@@ -655,6 +657,7 @@ export function CompositionCommandSection(props: {
           rootLevelSwitchConditionTransFieldLookUpList={rootLevelSwitchConditionTransFieldLookUpList}
           transactionFieldLookUpList={transactionFieldLookUpList}
           rootLevelAllFieldLookUpList={rootLevelAllFieldLookUpList}
+          onStashAppliedCommand={onStashAppliedCommand}
           onClose={() => setChildEditorCommandId(null)}
           onApplied={(updatedCommand) => {
             const row = (action?.ActionAttribute?.ChildActionList || []).find(

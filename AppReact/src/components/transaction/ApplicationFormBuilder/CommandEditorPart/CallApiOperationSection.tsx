@@ -35,7 +35,7 @@ export function CallApiOperationSection(props: {
   const [pickerPos, setPickerPos] = useState<{ top: number; left: number } | null>(null);
   const [hoveredIntegrationId, setHoveredIntegrationId] = useState<number | null>(null);
   const pickerTriggerRef = useRef<HTMLAnchorElement>(null);
-  const embeddedSaveRef = useRef<((callback?: () => void) => Promise<void>) | null>(null);
+  const embeddedSaveRef = useRef<((callback?: () => void) => Promise<boolean>) | null>(null);
   const pickerZIndex = usePopupZIndex();
 
   const dataTransferSettingId = action?.DataTransferSettingId ? Number(action.DataTransferSettingId) : null;
@@ -66,13 +66,19 @@ export function CallApiOperationSection(props: {
 
   useEffect(() => {
     if (!action) return;
-    action.autoSaveFunc = (callback?: () => void) => {
+    action.autoSaveFunc = (callback?: () => void): Promise<boolean> => {
       const fn = embeddedSaveRef.current;
       if (fn) {
-        void fn(callback);
-      } else if (callback) {
-        callback();
+        return Promise.resolve(fn(callback)).then(
+          (ok) => ok !== false,
+          () => {
+            callback?.();
+            return false;
+          },
+        );
       }
+      callback?.();
+      return Promise.resolve(true);
     };
     return () => {
       action.autoSaveFunc = null;

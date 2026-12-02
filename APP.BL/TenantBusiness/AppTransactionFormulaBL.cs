@@ -1790,7 +1790,6 @@ namespace App.BL
                         rightSideEXpress = rightSideEXpress.Replace(token, "\"" + userIPAddress + "\"");
                     }
 
-
                     try
                     {
                         //  aExpressionEval.Expression = rightSideEXpress;
