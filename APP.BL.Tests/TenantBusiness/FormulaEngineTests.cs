@@ -9,20 +9,6 @@ public class FormulaEngineTests
     private static Dictionary<int, AppTransactionFieldExDto> Fields(params (int id, EmAppControlType type)[] fields) =>
         fields.ToDictionary(f => f.id, f => new AppTransactionFieldExDto { Id = f.id, ControlType = (int)f.type });
 
-    // ---- token replacement ----
-
-    [Fact]
-    public void Token_replace_does_not_corrupt_a_longer_token_that_starts_with_the_same_digits()
-    {
-        var fields = Fields((1, EmAppControlType.Numeric), (12, EmAppControlType.Numeric));
-        var values = new Dictionary<int, object> { [1] = 5, [12] = 7 };
-
-        string result = AppTransactionFormulaBL.RightSideAssignmentEXpressWithRealValue(
-            fields, "transactionfieldid_1 + transactionfieldid_12", values);
-
-        Assert.Equal("5 + 7", result);
-    }
-
     // ---- conditional assignment ----
 
     [Theory]
@@ -56,7 +42,7 @@ public class FormulaEngineTests
         Fields((1, EmAppControlType.Date), (2, EmAppControlType.Date), (3, EmAppControlType.Numeric));
 
     [Fact]
-    public void Save_check_flags_date_minus_date()
+    public void Save_check_flags_date_minus_date_assigned_to_a_number()
     {
         string error = AppTransactionFormulaBL.CheckFormulaCanEvaluate(LeaveFields, (int)EmAppFormularType.Assignment, null,
             "transactionfieldid_3 = transactionfieldid_2 - transactionfieldid_1 + 1");
@@ -80,14 +66,13 @@ public class FormulaEngineTests
             "DaysBetween(transactionfieldid_2, transactionfieldid_1) >= 0"));
     }
 
-    // Characterization: a date field is pasted into a rule as a quoted string, so >= compares text, not dates.
-    // It parses, so the save check cannot flag it, and it is wrong across a month or year boundary.
     [Fact]
-    public void Plain_date_comparison_in_a_rule_compares_text_and_gives_the_wrong_answer()
+    public void Save_check_accepts_valid_date_math_and_flags_a_field_that_does_not_exist()
     {
-        // Jan 1 2027 is after Dec 5 2026, but as text "01/01/2027" sorts before "12/05/2026".
-        Assert.False((bool)AppTransactionFormulaBL.ParseAndEvaluteExpress("\"01/01/2027\" >= \"12/05/2026\""));
-        Assert.True((bool)AppTransactionFormulaBL.ParseAndEvaluteExpress("DaysBetween(\"01/01/2027\", \"12/05/2026\") >= 0"));
+        Assert.Null(AppTransactionFormulaBL.CheckFormulaCanEvaluate(LeaveFields, (int)EmAppFormularType.Assignment, null,
+            "transactionfieldid_3 = (transactionfieldid_2 - transactionfieldid_1).Days + 1"));
+        Assert.NotNull(AppTransactionFormulaBL.CheckFormulaCanEvaluate(LeaveFields, (int)EmAppFormularType.Assignment, null,
+            "transactionfieldid_3 = transactionfieldid_99 + 1"));
     }
 
     [Fact]

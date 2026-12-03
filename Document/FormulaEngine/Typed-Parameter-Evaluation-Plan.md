@@ -1,6 +1,6 @@
 # Formula Engine, Step 1: Evaluate With Typed Parameters
 
-Status: Phase 0 and Phase 1 done (2026-12-03). The typed engine is built behind `FormulaEngine:Mode` (default `Legacy`, so behavior is unchanged). Phase 2 (shadow on real tenants) is next. See "Phase 1 results" below.
+Status: **done (2026-12-03). The typed engine is the only formula engine.** The `FormulaEngine:Mode` switch, shadow mode and the legacy text-pasting engine were removed the same day, on the chairman's instruction, after Phases 0 to 2. See "Phase 3 and 4" below for the final state and what changed from the decisions in section 8. The Phase 1 and Phase 2 sections are kept as the record of how the design was checked.
 Related work already done: `DaysBetween`, whole-token replace, save-time warning, conditional assignment fix, logging in catches.
 
 ## 1. The problem in one paragraph
@@ -136,7 +136,43 @@ Findings:
 
 Run it on dev and test tenants with real forms. Exit criterion: no unexplained differences.
 
-**Phase 3: switch (small).** `Mode = Typed` per environment. During the first release, if the typed engine fails to parse a formula, fall back to legacy for that formula and log it. Remove the fallback in the release after.
+**Phase 2 progress (2026-12-03).**
+
+Built:
+- `FormulaShadowStats` (counts every comparison, logs each differing formula once per kind, writes `FormulaShadow summary: total=.. same=.. improved=.. typed-failed=.. both-failed=.. different=..` every 100 comparisons).
+- Differential harness, `FormulaDifferentialTests.cs`: 32 formula shapes (arithmetic, division, ternary, dates, text, rules) times generated inputs per control type (up to 400 rows per formula), each run through both engines and sorted into same / improved / typed-failed / both-failed / different. It fails on any "different" row that is not on the known list. A second test reads a real formula export from `FORMULA_CORPUS_FILE` (`formula|fieldId:controlType;...`, kept outside the repo).
+
+Results:
+- **Real dev-tenant formulas (8 live):** all `same`, except blank-date cases of the Leave Request formula, where legacy throws and typed answers (`improved`).
+- **Synthetic corpus:** `same` for arithmetic, text and checkbox rules. `improved` where legacy throws: blank checkbox compared to `true`, a blank number in a ternary, `DaysBetween` with a blank date (the pasted blank leaves an empty argument), and `string.IsNullOrEmpty(...)` in an assignment (the word `Null` sends the formula down the date path, which does not quote text).
+- **Live shadow run (Leave Request, Calculation button):** engines agreed on every filled-in case. The three blank-date cases logged one `FormulaShadow improved` line (deduplicated). The legacy result was returned each time.
+
+Differences that needed a decision or a change:
+1. **Division (decision 1):** `5/2` was `2`, typed gives `2.5`; `1/1000` was `0`. Expected. Legacy `x / 0` throws; typed gives `0`.
+2. **`IsNumericHasValue` (changed):** the helper is `value as double?`. Legacy pasted `5` is an int, so legacy says "no value" for whole numbers and for blank (0), and "value" only for decimals. Typed numbers are all doubles, so it would always say "value". Formulas that use it now stay on the legacy engine in all modes (`LegacyOnlyMarkers`).
+3. **OPEN DECISION, blank dates in a comparison:** `End >= Start`. Legacy compares text, and a blank date sorts lowest, so with Start blank, or both blank, the rule is true (passes). Typed treats a blank date as null, so the rule is false and an Error rule would block the save. Options: (A) keep typed null: strict, a rule fires when either date is blank; (B) match legacy: a blank date compares as earliest (`DateTime.MinValue`), with `DaysBetween` treating it as blank and an assigned `MinValue` written back as blank. B means no existing rule starts firing on optional dates, and costs `DateTime` non-nullable (so `.Value.Days` becomes `.Days`).
+
+Not done in Phase 2 yet: shadow on a second, real-world tenant; the live paths still unchecked (Boolean rules, conditional actions, lock/hide, system tokens) have no data in the dev tenant to exercise them.
+
+**Phase 3 and 4: final state (2026-12-03).** The typed engine replaced the legacy engine in one step, with no per-environment switch and no fallback. Shadow mode on real tenants was not run; the only evidence is the dev tenant, the differential harness, and unit tests. The risk that carries is: a customer formula that legacy ran but typed cannot now logs an error and leaves its field unchanged (assignments), blocks the save (Error rules), or passes (Warning rules).
+
+Decisions changed from section 8:
+- **Blank dates (the open decision): option B.** A blank date is `DateTime.MinValue`, so a comparison behaves as it always did (blank sorts before every real date; `End >= Start` passes with a blank date). `DaysBetween` and `IsDateHasValue` treat `MinValue` as blank. A formula that copies a blank date writes a blank, not year 0001. Date arithmetic is `(End - Start).Days`, not `.Value.Days`.
+- **Decision 3 is now unconditional:** an Error rule that cannot be evaluated blocks the record save, in every environment.
+- **Decision 4 reversed:** workflow conditions now use the typed engine. They keep their old guard: a condition that starts with a blank text or date field is not evaluated.
+- **`IsNumericHasValue` means non-zero.** A typed blank number is 0, so "has a value" cannot be told from 0. The old helper only returned true for decimals.
+
+Removed: `FormulaEngineMode`, shadow stats, the `FormulaEngine` section in `appsettings.json` and its `Program.cs` line, `ParseAndEvaluteExpress`, both text-building methods (regular and date), the three JSON text-rewriting methods, and the second engine's use in workflow conditions. The legacy-only test files (spike, differential harness) were deleted; their findings are in this document.
+
+Kept, and why:
+- **JSON helpers** (`GetJsonNodeValueByPath`, `FindOneItemFromJsonArray`, `GetOneItemFromJsonArrayByIndex`) are now ordinary functions on typed arguments (`FormulaFunctions.cs`). A JSON field is a string argument.
+- **JSON-object targets** (an assignment whose target is a JSON field) still fill a template by replacing field tokens with values (`AppTransactionFormulaBL.JsonTemplate.cs`). That is templating, not expression evaluation. A helper function call inside such a template is no longer expanded.
+- **DateDiff, Encrypt, Decrypt, SQL assignments, rounding/case functions:** dedicated paths that never pasted values into an expression; unchanged.
+- The standalone `AppEvaluator` project and its own tests are untouched.
+
+Verified: 323 tests passed, 3 failed (the same 3 Documents export tests as before this work). Live on the Leave Request form, Calculation button: Days gave 8, 10 (across the year boundary), 1 (blank end), 1 (blank start), 1 (both blank), 8, with nothing in the error log. Not live-checked: Boolean rules, conditional actions, conditional lock/hide, `[Today]`/`[Now]`/`[CurrentUserID]`, JSON helpers and JSON-object templates (no such formulas in the dev tenant; unit tests cover the helpers, templates and workflow guard, not system tokens).
+
+**Phase 3 (original text, superseded): switch (small).** `Mode = Typed` per environment. During the first release, if the typed engine fails to parse a formula, fall back to legacy for that formula and log it. Remove the fallback in the release after.
 
 **Phase 4: clean up (medium).** Delete the text-substitution methods, the date-const heuristics, DateDiff, and the old catch-and-continue paths. Split the 3,000-line class by job.
 

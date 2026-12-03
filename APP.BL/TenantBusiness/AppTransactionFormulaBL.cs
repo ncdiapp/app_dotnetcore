@@ -30,7 +30,10 @@ namespace App.BL
         public static readonly string FormaulPrefix = "transactionfieldid_";
         public static readonly string FormulaLineEnd = ";";
         public static readonly Interpreter TargetInterpreter = new Interpreter()
-            .SetFunction("IsNumericHasValue",   (Func<object, bool>)EvaluatorHelpers.IsNumericHasValue)
+            .SetFunction("IsNumericHasValue",   (Func<object, bool>)FormulaFunctions.IsNumericHasValue)
+            .SetFunction(GetJsonNodeValueByPathFunction, (Func<string, string, string>)FormulaFunctions.GetJsonNodeValueByPath)
+            .SetFunction(FindOneItemFromJsonArrayFunction, (Func<string, string, string, string>)FormulaFunctions.FindOneItemFromJsonArray)
+            .SetFunction(GetOneItemFromJsonArrayByIndexFunction, (Func<string, object, string>)FormulaFunctions.GetOneItemFromJsonArrayByIndex)
             .SetFunction("IsDateHasValue",      (Func<object, bool>)EvaluatorHelpers.IsDateHasValue)
             .SetFunction("IsDDLHasValue",       (Func<object, bool>)EvaluatorHelpers.IsDDLHasValue)
             .SetFunction("IsChecBoxkHasValue",  (Func<object, bool>)EvaluatorHelpers.IsChecBoxkHasValue)
@@ -40,9 +43,9 @@ namespace App.BL
             .SetFunction("ConvertValueToInt",   (Func<object, int?>)EvaluatorHelpers.ConvertValueToInt)
             .SetFunction("ConvertValueToDecimal", (Func<object, decimal?>)EvaluatorHelpers.ConvertValueToDecimal);
 
-        public static readonly string GetJsonNodeValueByPathFunction = "GetJsonNodeValueByPath";
-        public static readonly string FindOneItemFromJsonArrayFunction = "FindOneItemFromJsonArray";
-        public static readonly string GetOneItemFromJsonArrayByIndexFunction = "GetOneItemFromJsonArrayByIndex";
+        public const string GetJsonNodeValueByPathFunction = "GetJsonNodeValueByPath";
+        public const string FindOneItemFromJsonArrayFunction = "FindOneItemFromJsonArray";
+        public const string GetOneItemFromJsonArrayByIndexFunction = "GetOneItemFromJsonArrayByIndex";
 
         public readonly static string FormulaPasswordSaltKey = "BC365A4E-68A0-4A75-9E46-8AB18C64E796";
 
@@ -1693,156 +1696,71 @@ namespace App.BL
 
                 }
 
-                else if (transactionUnitFormula.IsContainDateConst
-                      || leftSideFiedExdto.ControlType == (int)APP.Components.Dto.EmAppControlType.Date
-                      || leftSideFiedExdto.ControlType == (int)APP.Components.Dto.EmAppControlType.DateTimeDetail
-                      || leftSideFiedExdto.ControlType == (int)APP.Components.Dto.EmAppControlType.Time
-                    )
-                {
-                    #region----------------  Datetime Formual
-
-
-                    string rightSideDateimEXpress = RightSideDatetimeAssignmentEXpressWithRealValue(dictAllTransactionField, transactionUnitFormula.RightSideExpression, dictFiedIdValue);
-
-                    try
-                    {
-                        object exResult = EvaluateByEngineMode(dictAllTransactionField, transactionUnitFormula.FormulaExpression,
-                            transactionUnitFormula.RightSideExpression, dictFiedIdValue, true, () => ParseAndEvaluteExpress(rightSideDateimEXpress));
-
-                        dictFiedIdValue[leftSideKey] = exResult;
-
-                    }
-                    catch (Exception ex)
-                    {
-                        NLog.LogManager.GetCurrentClassLogger().Error(ex, "Datetime formula failed: {0}", transactionUnitFormula.FormulaExpression);
-                    }
-
-
-                    #endregion------------ End Datatime formula
-                }               
                 else
                 {
-                    #region -------------- Regular Math formual
-
-                    // ExpressionEval aExpressionEval = new ExpressionEval();
-                    string rightSideEXpress = RightSideAssignmentEXpressWithRealValue(dictAllTransactionField, transactionUnitFormula.RightSideExpression, dictFiedIdValue);
-
-                    if (rightSideEXpress.IndexOf(EmBLFiledMappingSystemTokenField.CurrentUserID.ToString(), StringComparison.InvariantCultureIgnoreCase) != -1)
-                    {
-
-                        string currentUserToken = string.Format("[{0}]", EmBLFiledMappingSystemTokenField.CurrentUserID.ToString());
-
-                        string userIdStr = "";
-                        int? userId = ControlTypeValueConverter.ConvertValueToInt(ServerContext.Instance.CurrentUid);
-
-                        if (userId.HasValue)
-                        {
-                            userIdStr = userId.Value.ToString();
-                        }
-
-                        rightSideEXpress = rightSideEXpress.Replace(currentUserToken, userIdStr);
-                    }
-
-                    if (rightSideEXpress.IndexOf(EmBLFiledMappingSystemTokenField.CurrentPartnerID.ToString(), StringComparison.InvariantCultureIgnoreCase) != -1)
-                    {
-
-                        string token = string.Format("[{0}]", EmBLFiledMappingSystemTokenField.CurrentPartnerID.ToString());
-                        string partnerIdStr = "";
-
-                        int? partnerId = ServerContext.Instance.CurrnetClientIdentity.CurrentPartnerId;
-
-                        if (partnerId.HasValue)
-                        {
-                            partnerIdStr = partnerId.Value.ToString();
-                        }
-
-
-                        rightSideEXpress = rightSideEXpress.Replace(token, partnerIdStr);
-                    }
-
-
-                    if (rightSideEXpress.IndexOf(EmBLFiledMappingSystemTokenField.CurrentUserIPAddress.ToString(), StringComparison.InvariantCultureIgnoreCase) != -1)
-                    {
-
-                        string token = string.Format("[{0}]", EmBLFiledMappingSystemTokenField.CurrentUserIPAddress.ToString());
-
-                        string userIPAddress = GetClientIpAddress();
-
-
-                        rightSideEXpress = rightSideEXpress.Replace(token, "\"" + userIPAddress + "\"");
-                    }
+                    // The date path differs from the regular one only in how a Time field is passed (minutes, not "HH:mm" text)
+                    // and in skipping the rounding/case functions below.
+                    bool datetimePath = transactionUnitFormula.IsContainDateConst
+                        || leftSideFiedExdto.ControlType == (int)APP.Components.Dto.EmAppControlType.Date
+                        || leftSideFiedExdto.ControlType == (int)APP.Components.Dto.EmAppControlType.DateTimeDetail
+                        || leftSideFiedExdto.ControlType == (int)APP.Components.Dto.EmAppControlType.Time;
 
                     try
                     {
-                        //  aExpressionEval.Expression = rightSideEXpress;
-                        //  object exResult = aExpressionEval.Evaluate();
-
-                        //   object exResult = Evaluator.EvaluateToObject(rightSideEXpress);
-
                         if (leftSideFiedExdto.ControlType == (int)APP.Components.Dto.EmAppControlType.JsonObject)
                         {
-                            dictFiedIdValue[leftSideKey] = rightSideEXpress;
+                            dictFiedIdValue[leftSideKey] = FillJsonObjectTemplate(dictAllTransactionField, transactionUnitFormula.RightSideExpression, dictFiedIdValue);
                         }
                         else
                         {
-                            object exResult = EvaluateByEngineMode(dictAllTransactionField, transactionUnitFormula.FormulaExpression,
-                                transactionUnitFormula.RightSideExpression, dictFiedIdValue, false, () => ParseAndEvaluteExpress(rightSideEXpress));
+                            object exResult = EvaluateExpression(dictAllTransactionField, transactionUnitFormula.RightSideExpression, dictFiedIdValue, datetimePath);
 
-
-                            if (transactionUnitFormula.FunctionType.HasValue)
+                            if (!datetimePath && transactionUnitFormula.FunctionType.HasValue)
                             {
-                                int functionaType = transactionUnitFormula.FunctionType.Value;
-
-                                if (functionaType == (int)EmAppFormularFunctionType.Ceiling)
-                                {
-                                    exResult = System.Math.Ceiling(double.Parse(exResult.ToString()));
-                                }
-                                else if (functionaType == (int)EmAppFormularFunctionType.Floor)
-                                {
-                                    exResult = System.Math.Floor(double.Parse(exResult.ToString()));
-                                }
-                                else if (functionaType == (int)EmAppFormularFunctionType.Round)
-                                {
-                                    //MinDecimalPlaces
-                                    if (leftSideFiedExdto.Nbdecimal.HasValue)
-                                    {
-                                        exResult = System.Math.Round(double.Parse(exResult.ToString()), leftSideFiedExdto.Nbdecimal.Value);
-                                    }
-                                    else
-                                    {
-                                        exResult = System.Math.Round(double.Parse(exResult.ToString()));
-                                    }
-                                }
-                                else if (functionaType == (int)EmAppFormularFunctionType.Abs)
-                                {
-                                    exResult = System.Math.Abs(double.Parse(exResult.ToString()));
-                                }
-                                else if (functionaType == (int)EmAppFormularFunctionType.ToLower)
-                                {
-                                    exResult = exResult.ToString().ToLower();
-                                }
-                                else if (functionaType == (int)EmAppFormularFunctionType.ToUpper)
-                                {
-                                    exResult = exResult.ToString().ToUpper();
-                                }
+                                exResult = ApplyResultFunction(exResult, transactionUnitFormula.FunctionType.Value, leftSideFiedExdto);
                             }
 
                             dictFiedIdValue[leftSideKey] = exResult;
                         }
-
-                        
-
-                        
                     }
                     catch (Exception ex)
                     {
                         NLog.LogManager.GetCurrentClassLogger().Error(ex, "Formula assignment failed: {0}", transactionUnitFormula.FormulaExpression);
                     }
-
-                    #endregion
                 }
 
             }
+        }
+
+        private static object ApplyResultFunction(object exResult, int functionType, AppTransactionFieldExDto leftSideFiedExdto)
+        {
+            if (functionType == (int)EmAppFormularFunctionType.Ceiling)
+            {
+                return System.Math.Ceiling(double.Parse(exResult.ToString()));
+            }
+            if (functionType == (int)EmAppFormularFunctionType.Floor)
+            {
+                return System.Math.Floor(double.Parse(exResult.ToString()));
+            }
+            if (functionType == (int)EmAppFormularFunctionType.Round)
+            {
+                return leftSideFiedExdto.Nbdecimal.HasValue
+                    ? System.Math.Round(double.Parse(exResult.ToString()), leftSideFiedExdto.Nbdecimal.Value)
+                    : System.Math.Round(double.Parse(exResult.ToString()));
+            }
+            if (functionType == (int)EmAppFormularFunctionType.Abs)
+            {
+                return System.Math.Abs(double.Parse(exResult.ToString()));
+            }
+            if (functionType == (int)EmAppFormularFunctionType.ToLower)
+            {
+                return exResult.ToString().ToLower();
+            }
+            if (functionType == (int)EmAppFormularFunctionType.ToUpper)
+            {
+                return exResult.ToString().ToUpper();
+            }
+            return exResult;
         }
 
         private static void DoOneFormulaCalculation_ProcessOneLineSQLAssignment(Dictionary<int, AppTransactionFieldExDto> dictAllTransactionField, AppTransactionUnitFormulaExDto transactionUnitFormula,
@@ -1964,57 +1882,12 @@ namespace App.BL
         }
 
 
-        internal static object ParseAndEvaluteExpress(string rightSideEXpress)
-        {
-            object exResult;
-            //if (
-            //         (rightSideEXpress.IndexOf("string.IsNullOrEmpty") != -1) ||
-            //         (rightSideEXpress.IndexOf("IsNumericHasValue") != -1) ||
-            //         (rightSideEXpress.IndexOf("IsDateHasValue") != -1) ||
-            //         (rightSideEXpress.IndexOf("IsDDLHasValue") != -1) ||
-            //         (rightSideEXpress.IndexOf("IsChecBoxkHasValue") != -1) ||
-            //         (rightSideEXpress.IndexOf("?") != -1 && rightSideEXpress.IndexOf(":") != -1)
-            //    )
-            //{
-            //    rightSideEXpress = Regex.Replace(rightSideEXpress, "IsNumericHasValue", "PlmExService.IsNumericHasValue");
-            //    rightSideEXpress = Regex.Replace(rightSideEXpress, "IsDateHasValue", "PlmExService.IsDateHasValue");
-            //    rightSideEXpress = Regex.Replace(rightSideEXpress, "IsDDLHasValue", "PlmExService.IsDDLHasValue");
-            //    rightSideEXpress = Regex.Replace(rightSideEXpress, "IsChecBoxkHasValue", "PlmExService.IsChecBoxkHasValue");
-
-            //    exResult = TargetInterpreter.Eval(rightSideEXpress);
-            //}
-
-            ////else
-            ////{
-            ////	ExpressionEval aExpressionEval = new ExpressionEval();
-            ////	aExpressionEval.Expression = rightSideEXpress;
-
-            ////	exResult = aExpressionEval.Evaluate();
-            ////}
-            exResult = TargetInterpreter.Eval(rightSideEXpress);
-
-            return exResult;
-        }
-        // isErrorRule: an Error rule that no engine can evaluate blocks the save, but only in Typed mode (decision 3 of the plan);
-        // in Legacy and Shadow it still passes and logs, as it always did.
+        // An Error rule that cannot be evaluated blocks the save (the message names the rule); a Warning rule never blocks.
         internal static string DoOneFormulaCalculation_ProcessBooleanExpressionMessage(Dictionary<int, AppTransactionFieldExDto> dictAllTransactionField, AppTransactionUnitFormulaExDto transactionUnitFormula, Dictionary<int, object> dictChangeBlockSubitemValue, bool isErrorRule = false)
         {
-            string rightSideEXpress = RightSideAssignmentEXpressWithRealValue(dictAllTransactionField, transactionUnitFormula.FormulaExpression, dictChangeBlockSubitemValue);
-
-            if (rightSideEXpress.IndexOf(EmBLFiledMappingSystemTokenField.CurrentUserID.ToString(), StringComparison.InvariantCultureIgnoreCase) != -1)
-            {
-
-                string currentUserToken = string.Format("[{0}]", EmBLFiledMappingSystemTokenField.CurrentUserID.ToString());
-
-                rightSideEXpress = rightSideEXpress.Replace(currentUserToken, ServerContext.Instance.CurrentUid.ToString());
-            }
             try
             {
-                //  aExpressionEval.Expression = rightSideEXpress;
-                //  object exResult = aExpressionEval.Evaluate();
-
-                object exResult = EvaluateByEngineMode(dictAllTransactionField, transactionUnitFormula.FormulaExpression,
-                    transactionUnitFormula.FormulaExpression, dictChangeBlockSubitemValue, false, () => ParseAndEvaluteExpress(rightSideEXpress));
+                object exResult = EvaluateExpression(dictAllTransactionField, transactionUnitFormula.FormulaExpression, dictChangeBlockSubitemValue, false);
 
                 bool? booleanResult = ControlTypeValueConverter.ConvertValueToBoolean(exResult);
 
@@ -2023,13 +1896,12 @@ namespace App.BL
                     string warningMessage = StringLocalizer.Localize(transactionUnitFormula.WarningMessage, transactionUnitFormula.WarningMessage);
                     return warningMessage;
                 }
-
             }
             catch (Exception ex)
             {
                 NLog.LogManager.GetCurrentClassLogger().Error(ex, "Validation rule evaluation failed: {0}", transactionUnitFormula.FormulaExpression);
 
-                if (isErrorRule && FormulaEngineMode.Current == FormulaEngineModeKind.Typed)
+                if (isErrorRule)
                 {
                     return RuleCouldNotBeEvaluatedMessage(transactionUnitFormula);
                 }
@@ -2040,39 +1912,19 @@ namespace App.BL
 
         private static bool DoOneFormulaCalculation_ProcessBooleanExpressionResult(Dictionary<int, AppTransactionFieldExDto> dictAllTransactionField, AppTransactionUnitFormulaExDto transactionUnitFormula, Dictionary<int, object> dictChangeBlockSubitemValue)
         {
-            string rightSideEXpress = RightSideAssignmentEXpressWithRealValue(dictAllTransactionField, transactionUnitFormula.FormulaExpression, dictChangeBlockSubitemValue);
-
-            if (rightSideEXpress.IndexOf(EmBLFiledMappingSystemTokenField.CurrentUserID.ToString(), StringComparison.InvariantCultureIgnoreCase) != -1)
-            {
-
-                string currentUserToken = string.Format("[{0}]", EmBLFiledMappingSystemTokenField.CurrentUserID.ToString());
-
-                rightSideEXpress = rightSideEXpress.Replace(currentUserToken, ServerContext.Instance.CurrentUid.ToString());
-            }
-
             try
             {
-                //  aExpressionEval.Expression = rightSideEXpress;
-                //  object exResult = aExpressionEval.Evaluate();
-
-                object exResult = EvaluateByEngineMode(dictAllTransactionField, transactionUnitFormula.FormulaExpression,
-                    transactionUnitFormula.FormulaExpression, dictChangeBlockSubitemValue, false, () => ParseAndEvaluteExpress(rightSideEXpress));
+                object exResult = EvaluateExpression(dictAllTransactionField, transactionUnitFormula.FormulaExpression, dictChangeBlockSubitemValue, false);
 
                 bool? booleanResult = ControlTypeValueConverter.ConvertValueToBoolean(exResult);
 
-                if (booleanResult.HasValue && booleanResult.Value)
-                {
-                    return true;
-                }
-
+                return booleanResult.HasValue && booleanResult.Value;
             }
             catch (Exception ex)
             {
                 NLog.LogManager.GetCurrentClassLogger().Error(ex, "Delete-row rule evaluation failed: {0}", transactionUnitFormula.FormulaExpression);
                 return false;
             }
-
-            return false;
         }
 
 
@@ -2112,517 +1964,6 @@ namespace App.BL
         //    return mergedDictTransFieldIdValue;
         //}
 
-        private static string RightSideDatetimeAssignmentEXpressWithRealValue(Dictionary<int, AppTransactionFieldExDto> dictAllTransactionField, string rightSideExpression, Dictionary<int, object> dictFiedIdValue)
-        {
-            foreach (int transactionFieldId in dictFiedIdValue.Keys)
-            {
-                AppTransactionFieldExDto transactionField = dictAllTransactionField[transactionFieldId];
-
-                string transactionFieldToken = FormaulPrefix + transactionField.Id.ToString();
-
-                object controlValue = dictFiedIdValue[(int)transactionField.Id];
-                int controlType = transactionField.ControlType;
-                rightSideExpression = SetupDateTimeControlUnitRightSideExpress(rightSideExpression, transactionFieldToken, controlValue, controlType);
-
-            }
-
-            if (rightSideExpression.IndexOf(EmAppDateTimeTokenType.Today.ToString(), StringComparison.InvariantCultureIgnoreCase) != -1)
-            {
-                DateTime clientNow = ClientTimeZoneHelper.ConvertUTCToClientDateTime(DateTime.UtcNow);
-                DateTime clientToday = clientNow.Date;
-                DateTime clientTodayUtcTime = ClientTimeZoneHelper.ConvertClientToUTCDateTime(clientToday);
-
-                string today = string.Format("new DateTime({0} ,{1} ,{2} ,{3} ,{4} ,{5} )  ", clientTodayUtcTime.Year, clientTodayUtcTime.Month, clientTodayUtcTime.Day, clientTodayUtcTime.Hour, clientTodayUtcTime.Minute, clientTodayUtcTime.Second);
-
-                //   string today = " new DateTime(" + todayTicksString + ")";   //string.Format("new DateTime({0} ,{1} ,{2} ,{3} ,{4} ,{5} )", dtValue.Year, dtValue.Month, dtValue.Day, dtValue.Hour, dtValue.Minute, dtValue.Second);
-
-                string todayToken = string.Format("[{0}]", EmAppDateTimeTokenType.Today.ToString());
-
-                rightSideExpression = rightSideExpression.Replace(todayToken, today);
-            }
-
-            if (rightSideExpression.IndexOf(EmAppDateTimeTokenType.Now.ToString(), StringComparison.InvariantCultureIgnoreCase) != -1)
-            {
-
-                DateTime clientNow = ClientTimeZoneHelper.ConvertUTCToClientDateTime(DateTime.UtcNow);
-                string today = string.Format("new DateTime({0} ,{1} ,{2} ,{3} ,{4} ,{5} )  ", clientNow.Year, clientNow.Month, clientNow.Day, clientNow.Hour, clientNow.Minute, clientNow.Second);
-
-
-                string token = string.Format("[{0}]", EmAppDateTimeTokenType.Now.ToString());
-
-                rightSideExpression = rightSideExpression.Replace(token, today);
-            }
-
-            return rightSideExpression;
-        }
-
-        private static string SetupDateTimeControlUnitRightSideExpress(string rightSideExpression, string transactionFieldToken, object controlValue, int controlType)
-        {
-            if (Regex.IsMatch(rightSideExpression, @"\b" + Regex.Escape(transactionFieldToken) + @"\b", RegexOptions.IgnoreCase))
-            {
-                bool isDataControlUnitEmpty = (controlValue == null || string.IsNullOrEmpty(controlValue.ToString()));
-
-                // cannot  convert null to string
-                string aRepalceString = string.Empty;
-                if (controlValue == null)
-                {
-                    aRepalceString = "null";
-
-                }
-                else  // not null
-                {
-
-                    aRepalceString = controlValue.ToString();
-
-                    if (
-                          controlType == (int)APP.Components.Dto.EmAppControlType.Date
-                         || controlType == (int)APP.Components.Dto.EmAppControlType.DateTimeDetail)
-                    {
-                        DateTime? dateTimeValue = ControlTypeValueConverter.ConvertValueToDate(aRepalceString);
-                        if (dateTimeValue.HasValue)
-                        {
-                            var dtValue = dateTimeValue.Value;
-                            //   var dttime =  new DateTime(dtValue.Year , dtValue.Month ,dtValue.Day ,dtValue.Hour ,dtValue.Minute ,dtValue.Second );
-                            aRepalceString = string.Format("new DateTime({0} ,{1} ,{2} ,{3} ,{4} ,{5} )  ", dtValue.Year, dtValue.Month, dtValue.Day, dtValue.Hour, dtValue.Minute, dtValue.Second);
-                        }
-
-                        //new DateTime (
-                    }
-
-                    else if (controlType == (int)APP.Components.Dto.EmAppControlType.Time)
-                    {
-                        if (isDataControlUnitEmpty)
-                        {
-                            aRepalceString = "0";
-                        }
-                        else // need to conver time as minutus 
-                        {
-
-                            string[] hoursMinues = aRepalceString.Split(':');
-                            if (hoursMinues.Length == 2)
-                            {
-                                try
-                                {
-                                    int totalMinuts = (int.Parse(hoursMinues[0]) * 60) + int.Parse(hoursMinues[1]);
-                                    aRepalceString = totalMinuts.ToString();
-                                }
-                                catch (Exception ex)
-                                {
-                                    NLog.LogManager.GetCurrentClassLogger().Error(ex, "Time value could not be converted: {0}", aRepalceString);
-                                }
-
-                            }
-                        }
-
-                    }
-                }
-
-
-                rightSideExpression = ReplaceFieldToken(rightSideExpression, transactionFieldToken, aRepalceString);
-            }
-
-            return rightSideExpression;
-        }
-
-
-        internal static string RightSideAssignmentEXpressWithRealValue(Dictionary<int, AppTransactionFieldExDto> dictAllTransactionField, string rightSideExpression, Dictionary<int, object> dictFiedIdValue)
-        {
-            if (rightSideExpression.Contains(GetJsonNodeValueByPathFunction))
-            {
-                rightSideExpression = RightSideAssignmentEXpress_GetJsonNodeValueByPathFunctionResult(dictAllTransactionField, rightSideExpression, dictFiedIdValue);
-            }
-
-            if (rightSideExpression.Contains(FindOneItemFromJsonArrayFunction))
-            {
-                rightSideExpression = RightSideAssignmentEXpress_FindOneItemFromJsonArrayFunctionResult(dictAllTransactionField, rightSideExpression, dictFiedIdValue);
-            }
-
-            if (rightSideExpression.Contains(GetOneItemFromJsonArrayByIndexFunction))
-            {
-                rightSideExpression = RightSideAssignmentEXpress_GetOneItemFromJsonArrayByIndexFunctionResult(dictAllTransactionField, rightSideExpression, dictFiedIdValue);
-            }
-
-            foreach (int transactionFieldId in dictFiedIdValue.Keys)
-            {
-
-                var transactionField = dictAllTransactionField[transactionFieldId];
-
-                string controlToken = FormaulPrefix + transactionField.Id.ToString();
-                if (
-
-                    transactionField.ControlType != (int)EmAppControlType.Label &&
-                    transactionField.ControlType != (int)EmAppControlType.RGBColorDisplay)
-                {
-                    object controlValue = dictFiedIdValue[(int)transactionField.Id];
-                    int controlType = transactionField.ControlType;
-                    rightSideExpression = SetupControlUnitRightSideExpress(rightSideExpression, controlToken, controlValue, controlType);
-                }
-            }
-
-            return rightSideExpression;
-        }
-
-
-
-
-
-        private static string RightSideAssignmentEXpress_GetJsonNodeValueByPathFunctionResult(Dictionary<int, AppTransactionFieldExDto> dictAllTransactionField, string rightSideExpression, Dictionary<int, object> dictFiedIdValue)
-        {
-            string pattern = GetJsonNodeValueByPathFunction + @"\((.*)\)";
-
-            MatchCollection matches = Regex.Matches(rightSideExpression, pattern);
-
-            List<string> jsonFunctionSectionList = new List<string>();
-
-            foreach (Match match in matches)
-            {
-                string content = match.Groups[1].Value;
-                jsonFunctionSectionList.Add(content);
-            }
-
-
-            if (jsonFunctionSectionList.Count > 0)
-            {
-                foreach (string jsonFunctionSection in jsonFunctionSectionList)
-                {
-                    string funcReturnValue = "\"\"";
-
-                    List<string> jsonFuncParams = jsonFunctionSection.Split(',').ToList();
-
-                    if (jsonFuncParams.Count == 2)
-                    {
-                        string jsonString = jsonFuncParams[0].Trim();
-                        jsonString = RightSideAssignmentEXpressWithRealValue(dictAllTransactionField, jsonString, dictFiedIdValue).Trim();
-
-                        string nodePath = jsonFuncParams[1].Trim();
-                        nodePath = RightSideAssignmentEXpressWithRealValue(dictAllTransactionField, nodePath, dictFiedIdValue).Replace("\"", "").Trim();
-
-                        if (!string.IsNullOrWhiteSpace(jsonString) && !string.IsNullOrWhiteSpace(nodePath))
-                        {
-                            try
-                            {
-                                string value = GetJsonStringNodeValueByPath(jsonString, nodePath, dictAllTransactionField, dictFiedIdValue);
-
-                                funcReturnValue = "\"" + value + "\"";
-                            }
-                            catch (Exception ex)
-                            {
-                                NLog.LogManager.GetCurrentClassLogger().Error(ex, "GetJsonNodeValueByPath failed: {0}", jsonFunctionSection);
-                            }
-
-                        }
-                    }
-
-                    var _rp1Old = GetJsonNodeValueByPathFunction + "(" + jsonFunctionSection + ")";
-                    var _rp1Idx = rightSideExpression.IndexOf(_rp1Old, StringComparison.Ordinal);
-                    rightSideExpression = _rp1Idx >= 0 ? rightSideExpression.Substring(0, _rp1Idx) + funcReturnValue + rightSideExpression.Substring(_rp1Idx + _rp1Old.Length) : rightSideExpression;
-                }
-            }
-
-
-            return rightSideExpression;
-        }
-
-        private static string RightSideAssignmentEXpress_FindOneItemFromJsonArrayFunctionResult(Dictionary<int, AppTransactionFieldExDto> dictAllTransactionField, string rightSideExpression, Dictionary<int, object> dictFiedIdValue)
-        {
-            string pattern = FindOneItemFromJsonArrayFunction + @"\((.*)\)";
-
-            MatchCollection matches = Regex.Matches(rightSideExpression, pattern);
-
-            List<string> jsonFunctionSectionList = new List<string>();
-
-            foreach (Match match in matches)
-            {
-                string content = match.Groups[1].Value;
-                jsonFunctionSectionList.Add(content);
-            }
-
-
-            if (jsonFunctionSectionList.Count > 0)
-            {
-                foreach (string jsonFunctionSection in jsonFunctionSectionList)
-                {
-                    string funcReturnValue = "\"\"";
-
-                    List<string> jsonFuncParams = jsonFunctionSection.Split(',').ToList();
-
-                    if (jsonFuncParams.Count == 3)
-                    {
-                        string jsonString = jsonFuncParams[0].Trim();
-                        jsonString = RightSideAssignmentEXpressWithRealValue(dictAllTransactionField, jsonString, dictFiedIdValue).Trim();
-
-                        string propPath = jsonFuncParams[1].Trim();
-                        propPath = RightSideAssignmentEXpressWithRealValue(dictAllTransactionField, propPath, dictFiedIdValue).Replace("\"", "").Trim();
-
-                        string needToFindPropValue = jsonFuncParams[2].Trim();
-                        needToFindPropValue = RightSideAssignmentEXpressWithRealValue(dictAllTransactionField, needToFindPropValue, dictFiedIdValue).Replace("\"", "").Trim();
-
-                        if (!string.IsNullOrWhiteSpace(jsonString) && !string.IsNullOrWhiteSpace(propPath))
-                        {
-                            try
-                            {
-                                JToken arrayNode = JToken.Parse(jsonString.Trim('"'));
-
-                                if (arrayNode != null && arrayNode.Type == JTokenType.Array)
-                                {
-                                    foreach (JToken jToken_arrayItem in (JArray)arrayNode)
-                                    {
-                                        string keyvalue = ControlTypeValueConverter.ConvertValueToStringWithDefaultEmptyString(jToken_arrayItem.SelectToken(propPath));
-
-                                        if (keyvalue == needToFindPropValue)
-                                        {
-                                            string value = jToken_arrayItem.ToString();
-                                            funcReturnValue = funcReturnValue = "\"" + value + "\""; ;
-                                        }
-                                    }
-
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                NLog.LogManager.GetCurrentClassLogger().Error(ex, "FindOneItemFromJsonArray failed: {0}", jsonFunctionSection);
-                            }
-
-                        }
-                    }
-
-                    var _rp2Old = FindOneItemFromJsonArrayFunction + "(" + jsonFunctionSection + ")";
-                    var _rp2Idx = rightSideExpression.IndexOf(_rp2Old, StringComparison.Ordinal);
-                    rightSideExpression = _rp2Idx >= 0 ? rightSideExpression.Substring(0, _rp2Idx) + funcReturnValue + rightSideExpression.Substring(_rp2Idx + _rp2Old.Length) : rightSideExpression;
-                }
-            }
-
-
-            return rightSideExpression;
-        }
-
-        private static string RightSideAssignmentEXpress_GetOneItemFromJsonArrayByIndexFunctionResult(Dictionary<int, AppTransactionFieldExDto> dictAllTransactionField, string rightSideExpression, Dictionary<int, object> dictFiedIdValue)
-        {
-            string pattern = GetOneItemFromJsonArrayByIndexFunction + @"\((.*)\)";
-
-            MatchCollection matches = Regex.Matches(rightSideExpression, pattern);
-
-            List<string> jsonFunctionSectionList = new List<string>();
-
-            foreach (Match match in matches)
-            {
-                string content = match.Groups[1].Value;
-                jsonFunctionSectionList.Add(content);
-            }
-
-
-            if (jsonFunctionSectionList.Count > 0)
-            {
-                foreach (string jsonFunctionSection in jsonFunctionSectionList)
-                {
-                    string funcReturnValue = "\"\"";
-
-                    List<string> jsonFuncParams = jsonFunctionSection.Split(',').ToList();
-
-                    if (jsonFuncParams.Count == 2)
-                    {
-                        string jsonString = jsonFuncParams[0].Trim();
-                        jsonString = RightSideAssignmentEXpressWithRealValue(dictAllTransactionField, jsonString, dictFiedIdValue).Trim();
-
-                        string indexString = jsonFuncParams[1].Trim();
-                        indexString = RightSideAssignmentEXpressWithRealValue(dictAllTransactionField, indexString, dictFiedIdValue).Replace("\"", "").Trim();
-
-                        int? index = ControlTypeValueConverter.ConvertValueToInt(indexString);
-
-                        if (!string.IsNullOrWhiteSpace(jsonString) && index.HasValue)
-                        {
-                            try
-                            {
-                                JToken arrayNode = JToken.Parse(jsonString.Trim('"'));
-
-                                if (arrayNode != null && arrayNode.Type == JTokenType.Array)
-                                {
-                                    JArray jArray = (JArray)arrayNode;
-
-                                    if (jArray.Count >= index.Value + 1)
-                                    {
-                                        string value = jArray[index.Value].ToString();
-                                        funcReturnValue = funcReturnValue = "\"" + value + "\""; ;
-                                    }
-
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                NLog.LogManager.GetCurrentClassLogger().Error(ex, "GetOneItemFromJsonArrayByIndex failed: {0}", jsonFunctionSection);
-                            }
-
-                        }
-                    }
-
-                    var _rp3Old = GetOneItemFromJsonArrayByIndexFunction + "(" + jsonFunctionSection + ")";
-                    var _rp3Idx = rightSideExpression.IndexOf(_rp3Old, StringComparison.Ordinal);
-                    rightSideExpression = _rp3Idx >= 0 ? rightSideExpression.Substring(0, _rp3Idx) + funcReturnValue + rightSideExpression.Substring(_rp3Idx + _rp3Old.Length) : rightSideExpression;
-                }
-            }
-
-
-            return rightSideExpression;
-        }
-
-        private static string GetJsonStringNodeValueByPath(string jsonString, string nodePath, Dictionary<int, AppTransactionFieldExDto> dictAllTransactionField, Dictionary<int, object> dictFiedIdValue)
-        {
-            try
-            {
-               
-                var jObj = JObject.Parse(jsonString.Trim('"'));
-
-                if (nodePath.StartsWith("."))
-                {
-                    nodePath = nodePath.Substring(1);
-                }
-
-                string value = ControlTypeValueConverter.ConvertValueToStringWithDefaultEmptyString(jObj.SelectToken(nodePath));
-
-                return value;
-
-            }
-            catch (Exception ex)
-            {
-                NLog.LogManager.GetCurrentClassLogger().Error(ex, "GetJsonStringNodeValueByPath failed: {0}", nodePath);
-                return "";
-            }
-        }
-
-        private static string SetupControlUnitRightSideExpress(string rightSideExpression, string controlToken, object controlValue, int controlType)
-        {
-
-
-            string matchSubItem = string.Format(@"\b{0}\b", controlToken);
-
-            if (Regex.IsMatch(rightSideExpression, matchSubItem)) //; conditionWhereClause.Contains(matchSubItem))
-            {
-
-                rightSideExpression = DoMatchReplace(rightSideExpression, controlToken, controlValue, controlType);
-
-
-            }
-
-
-            //if (rightSideExpression.ToLower().Contains(controlToken))
-            //{
-            //	rightSideExpression = DoMatchReplace(rightSideExpression, controlToken, controlValue, controlType);
-            //}
-            return rightSideExpression;
-        }
-
-        private static string DoMatchReplace(string rightSideExpression, string controlToken, object controlValue, int controlType)
-        {
-            bool isValueEmpty = (controlValue == null || string.IsNullOrEmpty(controlValue.ToString()));
-
-            // cannot  convert null to string
-            string aRepalceString = string.Empty;
-            if (controlValue != null)
-                aRepalceString = controlValue.ToString();
-
-            if (
-                controlType == (int)EmAppControlType.TextBox ||
-                controlType == (int)EmAppControlType.Memo ||
-
-                controlType == (int)EmAppControlType.AutoGeneration ||
-                controlType == (int)EmAppControlType.Date ||
-                controlType == (int)EmAppControlType.DateTimeDetail ||
-                controlType == (int)EmAppControlType.Time
-                //|| controlType == (int)EmAppControlType.JsonObject
-
-                )
-            {
-                if (isValueEmpty)
-                {
-                    aRepalceString = "\"\"";
-
-                    //if (rightSideExpression.Contains("||") || rightSideExpression.Contains("&&") || rightSideExpression.Contains("!="))
-                    //{
-
-                    //    aRepalceString = " string.Empty";
-                    //}
-
-
-                }
-                else
-                {
-                    aRepalceString = aRepalceString.Replace("\"", "\\\"");
-
-                    aRepalceString = "\"" + aRepalceString + "\"";
-
-
-
-                }
-            }
-            else if (
-                  controlType == (int)EmAppControlType.Numeric
-
-
-
-                )
-            {
-                if (isValueEmpty)
-                {
-                    aRepalceString = "0";
-                }
-            }
-
-            else if (
-                         controlType == (int)EmAppControlType.DDL
-                         || controlType == (int)EmAppControlType.RadioButtons
-                         || controlType == (int)EmAppControlType.Progress
-
-                 )
-            {
-                if (isValueEmpty)
-                {
-                    aRepalceString = "null";
-                }
-            }
-
-            else if (
-
-                controlType == (int)EmAppControlType.Image
-
-
-
-              )
-            {
-                if (isValueEmpty || aRepalceString == "-1")
-                {
-                    //aRepalceString = "\"\"";
-                    aRepalceString = "null";
-                }
-            }
-
-            else if (
-
-              controlType == (int)EmAppControlType.CheckBox
-
-
-
-            )
-            {
-                if (isValueEmpty)
-                {
-                    aRepalceString = "\"\"";
-                }
-                else
-                {
-                    aRepalceString = aRepalceString.ToLowerInvariant();
-
-                }
-            }
-
-
-            return ReplaceFieldToken(rightSideExpression, controlToken, aRepalceString);
-        }
-
-        // Whole-token replace: a plain string Replace of transactionfieldid_1 would also corrupt transactionfieldid_12.
-        private static string ReplaceFieldToken(string expression, string fieldToken, string replacement)
-        {
-            return Regex.Replace(expression, @"\b" + Regex.Escape(fieldToken) + @"\b", _ => replacement, RegexOptions.IgnoreCase);
-        }
 
 
 

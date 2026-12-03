@@ -18,12 +18,13 @@ namespace App.BL
                     return typeof(double);
                 case EmAppControlType.Date:
                 case EmAppControlType.DateTimeDetail:
-                    return typeof(DateTime?);
+                    return typeof(DateTime); // blank is DateTime.MinValue: it sorts before every real date, as blank text always did
                 case EmAppControlType.Time:
                     return datetimePath ? typeof(double) : typeof(string);
                 case EmAppControlType.TextBox:
                 case EmAppControlType.Memo:
                 case EmAppControlType.AutoGeneration:
+                case EmAppControlType.JsonObject:
                     return typeof(string);
                 case EmAppControlType.DDL:
                 case EmAppControlType.RadioButtons:
@@ -50,7 +51,7 @@ namespace App.BL
 
                 case EmAppControlType.Date:
                 case EmAppControlType.DateTimeDetail:
-                    return blank ? (DateTime?)null : ToDate(raw);
+                    return blank ? DateTime.MinValue : ToDate(raw);
 
                 case EmAppControlType.Time:
                     return datetimePath ? (object)TimeToMinutes(raw, blank) : (blank ? "" : raw.ToString());
@@ -58,6 +59,7 @@ namespace App.BL
                 case EmAppControlType.TextBox:
                 case EmAppControlType.Memo:
                 case EmAppControlType.AutoGeneration:
+                case EmAppControlType.JsonObject:
                     return blank ? "" : raw.ToString();
 
                 case EmAppControlType.DDL:
@@ -88,13 +90,13 @@ namespace App.BL
             throw new FormatException("'" + text + "' is not a number.");
         }
 
-        private static DateTime? ToDate(object raw)
+        private static DateTime ToDate(object raw)
         {
             if (raw is DateTime dt) return dt;
 
             DateTime? parsed = ControlTypeValueConverter.ConvertValueToDate(raw);
             if (!parsed.HasValue) throw new FormatException("'" + raw + "' is not a date.");
-            return parsed;
+            return parsed.Value;
         }
 
         private static int? ToNullableInt(object raw, bool blank, bool isImage)

@@ -72,6 +72,8 @@ namespace App.BL
                 NLog.LogManager.GetCurrentClassLogger().Warn("Formula result is not a finite number; using 0: {0}", normalizedExpression);
                 return 0d;
             }
+            // A blank date goes in as DateTime.MinValue; a formula that copies it must leave the target blank, not write year 0001.
+            if (result is DateTime date && date == DateTime.MinValue) return null;
             return result;
         }
 

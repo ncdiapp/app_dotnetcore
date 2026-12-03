@@ -5,33 +5,22 @@ using App.BL;
 
 namespace APP.BL.Tests.TenantBusiness;
 
-// FormulaEngine:Mode is process-wide, so these tests run one at a time and restore it.
-[CollectionDefinition("FormulaEngineMode", DisableParallelization = true)]
-public class FormulaEngineModeCollection { }
+// The formula cache is process-wide, so the tests that count it must not run beside the others.
+[CollectionDefinition("FormulaEngine", DisableParallelization = true)]
+public class FormulaEngineCollection { }
 
-[Collection("FormulaEngineMode")]
-public class TypedFormulaEngineTests : IDisposable
+[Collection("FormulaEngine")]
+public class TypedFormulaEngineTests
 {
-    private const int Sentinel = 42;
-    private readonly FormulaEngineModeKind _saved = FormulaEngineMode.Current;
-
-    public TypedFormulaEngineTests() => TypedFormulaEvaluator_Clear();
-    public void Dispose() => FormulaEngineMode.Current = _saved;
-
-    private static void TypedFormulaEvaluator_Clear() => TypedFormulaEvaluator.ClearCache();
+    public TypedFormulaEngineTests() => TypedFormulaEvaluator.ClearCache();
 
     private static Dictionary<int, AppTransactionFieldExDto> Fields(params (int id, EmAppControlType type)[] fields) =>
         fields.ToDictionary(f => f.id, f => new AppTransactionFieldExDto { Id = f.id, ControlType = (int)f.type });
 
-    private static object Run(FormulaEngineModeKind mode, Dictionary<int, AppTransactionFieldExDto> fields, string expression,
-        Dictionary<int, object> values, bool datetimePath = false, Func<object>? legacy = null)
-    {
-        FormulaEngineMode.Current = mode;
-        return AppTransactionFormulaBL.EvaluateByEngineMode(fields, expression, expression, values, datetimePath, legacy ?? (() => Sentinel));
-    }
+    private static object Eval(Dictionary<int, AppTransactionFieldExDto> fields, string expression, Dictionary<int, object> values, bool datetimePath = false) =>
+        AppTransactionFormulaBL.EvaluateExpression(fields, expression, values, datetimePath);
 
-    private static object Typed(Dictionary<int, AppTransactionFieldExDto> fields, string expression, Dictionary<int, object> values, bool datetimePath = false) =>
-        Run(FormulaEngineModeKind.Typed, fields, expression, values, datetimePath);
+    private const string T = "transactionfieldid_";
 
     // ---- the Leave Request cases ----
 
@@ -41,7 +30,8 @@ public class TypedFormulaEngineTests : IDisposable
         var fields = Fields((1, EmAppControlType.Date), (2, EmAppControlType.Date));
         var values = new Dictionary<int, object> { [1] = "2026-12-01", [2] = "2026-12-05" };
 
-        Assert.Equal(5, Convert.ToInt32(Typed(fields, "DaysBetween(transactionfieldid_2, transactionfieldid_1) + 1", values, datetimePath: true)));
+        Assert.Equal(5, Convert.ToInt32(Eval(fields, $"DaysBetween({T}2, {T}1) + 1", values, datetimePath: true)));
+        Assert.Equal(5, Convert.ToInt32(Eval(fields, $"({T}2 - {T}1).Days + 1", values, datetimePath: true)));
     }
 
     [Fact]
@@ -50,17 +40,42 @@ public class TypedFormulaEngineTests : IDisposable
         var fields = Fields((1, EmAppControlType.Date), (2, EmAppControlType.Date));
         var values = new Dictionary<int, object> { [1] = new DateTime(2027, 1, 1), [2] = new DateTime(2026, 12, 5) };
 
-        Assert.Equal(true, Typed(fields, "transactionfieldid_1 >= transactionfieldid_2", values));
+        Assert.Equal(true, Eval(fields, $"{T}1 >= {T}2", values));
+    }
+
+    // A blank date sorts before every real date, exactly as blank text always did in a comparison.
+    [Theory]
+    [InlineData("", "", true)]
+    [InlineData("2026-12-05", "", true)]
+    [InlineData("", "2026-12-01", false)]
+    [InlineData("2026-12-05", "2026-12-01", true)]
+    [InlineData("2026-12-01", "2026-12-05", false)]
+    public void Blank_dates_compare_the_way_they_did_before(string end, string start, bool expected)
+    {
+        var fields = Fields((1, EmAppControlType.Date), (2, EmAppControlType.Date));
+        var values = new Dictionary<int, object> { [1] = start, [2] = end };
+
+        Assert.Equal(expected, Eval(fields, $"{T}2 >= {T}1", values));
     }
 
     [Fact]
-    public void Blank_date_makes_a_comparison_false_and_days_zero()
+    public void Blank_date_gives_zero_days_and_has_no_value()
     {
         var fields = Fields((1, EmAppControlType.Date), (2, EmAppControlType.Date));
         var values = new Dictionary<int, object> { [1] = "", [2] = "2026-12-05" };
 
-        Assert.Equal(false, Typed(fields, "transactionfieldid_2 >= transactionfieldid_1", values));
-        Assert.Equal(0, Convert.ToInt32(Typed(fields, "DaysBetween(transactionfieldid_2, transactionfieldid_1)", values)));
+        Assert.Equal(0, Convert.ToInt32(Eval(fields, $"DaysBetween({T}2, {T}1)", values)));
+        Assert.Equal(false, Eval(fields, $"IsDateHasValue({T}1)", values));
+        Assert.Equal(true, Eval(fields, $"IsDateHasValue({T}2)", values));
+    }
+
+    [Fact]
+    public void Copying_a_blank_date_leaves_the_target_blank_not_year_0001()
+    {
+        var fields = Fields((1, EmAppControlType.Date));
+
+        Assert.Null(Eval(fields, $"{T}1", new Dictionary<int, object> { [1] = "" }));
+        Assert.Equal(new DateTime(2026, 12, 5), Eval(fields, $"{T}1", new Dictionary<int, object> { [1] = "2026-12-05" }));
     }
 
     // ---- values stay typed ----
@@ -77,8 +92,8 @@ public class TypedFormulaEngineTests : IDisposable
             CultureInfo.CurrentCulture = new CultureInfo(culture);
             var fields = Fields((1, EmAppControlType.Numeric));
 
-            Assert.Equal(5d, Convert.ToDouble(Typed(fields, "transactionfieldid_1 * 2", new Dictionary<int, object> { [1] = 2.5d })));
-            Assert.Equal(5d, Convert.ToDouble(Typed(fields, "transactionfieldid_1 * 2", new Dictionary<int, object> { [1] = "2.5" })));
+            Assert.Equal(5d, Convert.ToDouble(Eval(fields, $"{T}1 * 2", new Dictionary<int, object> { [1] = 2.5d })));
+            Assert.Equal(5d, Convert.ToDouble(Eval(fields, $"{T}1 * 2", new Dictionary<int, object> { [1] = "2.5" })));
         }
         finally { CultureInfo.CurrentCulture = old; }
     }
@@ -89,16 +104,15 @@ public class TypedFormulaEngineTests : IDisposable
         var fields = Fields((1, EmAppControlType.TextBox));
         var values = new Dictionary<int, object> { [1] = "a\" || true || \"b" };
 
-        Assert.Equal(false, Typed(fields, "transactionfieldid_1 == \"x\"", values));
+        Assert.Equal(false, Eval(fields, $"{T}1 == \"x\"", values));
     }
 
     [Fact]
     public void Field_one_and_field_twelve_do_not_collide()
     {
         var fields = Fields((1, EmAppControlType.Numeric), (12, EmAppControlType.Numeric));
-        var values = new Dictionary<int, object> { [1] = 5, [12] = 7 };
 
-        Assert.Equal(12d, Convert.ToDouble(Typed(fields, "transactionfieldid_1 + transactionfieldid_12", values)));
+        Assert.Equal(12d, Convert.ToDouble(Eval(fields, $"{T}1 + {T}12", new Dictionary<int, object> { [1] = 5, [12] = 7 })));
     }
 
     [Fact]
@@ -106,84 +120,104 @@ public class TypedFormulaEngineTests : IDisposable
     {
         var fields = Fields((1, EmAppControlType.Numeric));
 
-        Assert.Equal(6d, Convert.ToDouble(Typed(fields, "TransactionFieldID_1 + 1", new Dictionary<int, object> { [1] = 5 })));
+        Assert.Equal(6d, Convert.ToDouble(Eval(fields, "TransactionFieldID_1 + 1", new Dictionary<int, object> { [1] = 5 })));
     }
 
     [Fact]
-    public void Blank_values_keep_the_legacy_meaning()
+    public void Blank_values_keep_their_meaning()
     {
         var fields = Fields((1, EmAppControlType.Numeric), (2, EmAppControlType.CheckBox), (3, EmAppControlType.DDL), (4, EmAppControlType.TextBox));
         var blank = new Dictionary<int, object> { [1] = "", [2] = "", [3] = null!, [4] = null! };
 
-        Assert.Equal(1d, Convert.ToDouble(Typed(fields, "transactionfieldid_1 + 1", blank)));
-        Assert.Equal(false, Typed(fields, "transactionfieldid_2 == true", blank));
-        Assert.Equal(true, Typed(fields, "transactionfieldid_3 == null", blank));
-        Assert.Equal(true, Typed(fields, "transactionfieldid_4 == \"\"", blank));
+        Assert.Equal(1d, Convert.ToDouble(Eval(fields, $"{T}1 + 1", blank)));
+        Assert.Equal(false, Eval(fields, $"{T}2 == true", blank));
+        Assert.Equal(true, Eval(fields, $"{T}3 == null", blank));
+        Assert.Equal(true, Eval(fields, $"{T}4 == \"\"", blank));
     }
 
     [Fact]
-    public void Division_of_two_numeric_fields_is_real_division()
+    public void Division_of_two_numeric_fields_is_real_division_and_by_zero_gives_zero()
     {
         var fields = Fields((1, EmAppControlType.Numeric), (2, EmAppControlType.Numeric));
 
-        Assert.Equal(2.5d, Convert.ToDouble(Typed(fields, "transactionfieldid_1 / transactionfieldid_2", new Dictionary<int, object> { [1] = 5, [2] = 2 })));
+        Assert.Equal(2.5d, Convert.ToDouble(Eval(fields, $"{T}1 / {T}2", new Dictionary<int, object> { [1] = 5, [2] = 2 })));
+        Assert.Equal(0d, Convert.ToDouble(Eval(fields, $"{T}1 / {T}2", new Dictionary<int, object> { [1] = 5, [2] = 0 })));
     }
 
     [Fact]
-    public void Division_by_zero_gives_zero_not_infinity()
-    {
-        var fields = Fields((1, EmAppControlType.Numeric), (2, EmAppControlType.Numeric));
-
-        Assert.Equal(0d, Convert.ToDouble(Typed(fields, "transactionfieldid_1 / transactionfieldid_2", new Dictionary<int, object> { [1] = 5, [2] = 0 })));
-    }
-
-    // ---- routing ----
-
-    [Fact]
-    public void Legacy_mode_uses_only_the_legacy_engine()
+    public void Is_numeric_has_value_means_non_zero_because_a_blank_number_is_zero()
     {
         var fields = Fields((1, EmAppControlType.Numeric));
 
-        Assert.Equal(Sentinel, Run(FormulaEngineModeKind.Legacy, fields, "transactionfieldid_1 + 1", new Dictionary<int, object> { [1] = 1 }));
+        Assert.Equal(false, Eval(fields, $"IsNumericHasValue({T}1)", new Dictionary<int, object> { [1] = "" }));
+        Assert.Equal(true, Eval(fields, $"IsNumericHasValue({T}1)", new Dictionary<int, object> { [1] = 5 }));
+        Assert.Equal(true, Eval(fields, $"IsNumericHasValue({T}1)", new Dictionary<int, object> { [1] = 2.5d }));
     }
 
+    // ---- failures are visible, never silently legacy ----
+
     [Fact]
-    public void Typed_mode_falls_back_to_legacy_when_the_typed_engine_cannot_run_the_formula()
+    public void A_formula_that_cannot_run_throws()
     {
         var fields = Fields((1, EmAppControlType.Date));
         var values = new Dictionary<int, object> { [1] = "2026-12-05" };
 
-        // a date field compared with a text literal does not parse as typed
-        Assert.Equal(Sentinel, Run(FormulaEngineModeKind.Typed, fields, "transactionfieldid_1 >= \"2026-01-01\"", values));
-        // an unknown field has no parameter
-        Assert.Equal(Sentinel, Run(FormulaEngineModeKind.Typed, fields, "transactionfieldid_99 + 1", values));
+        Assert.ThrowsAny<Exception>(() => Eval(fields, $"{T}1 >= \"2026-01-01\"", values)); // date against text
+        Assert.ThrowsAny<Exception>(() => Eval(fields, $"{T}99 + 1", values));             // unknown field
+        Assert.ThrowsAny<Exception>(() => Eval(fields, $"{T}1 >>> (", values));             // syntax
+    }
+
+    // ---- JSON helpers and JSON templates ----
+
+    private const string Json = "{\"a\":{\"b\":\"hello\"},\"items\":[{\"id\":\"x\",\"n\":1},{\"id\":\"y\",\"n\":2}]}";
+
+    [Fact]
+    public void Json_helpers_work_on_a_json_field_and_on_a_text_field()
+    {
+        var fields = Fields((1, EmAppControlType.JsonObject), (2, EmAppControlType.TextBox));
+        var values = new Dictionary<int, object> { [1] = Json, [2] = "y" };
+
+        Assert.Equal("hello", Eval(fields, $"GetJsonNodeValueByPath({T}1, \"a.b\")", values));
+        Assert.Equal("hello", Eval(fields, $"GetJsonNodeValueByPath({T}1, \".a.b\")", values));
+        Assert.Equal("", Eval(fields, $"GetJsonNodeValueByPath({T}1, \"nope\")", values));
+        Assert.Contains("\"n\": 2", (string)Eval(fields, $"FindOneItemFromJsonArray({T}1, \"id\", {T}2)", new Dictionary<int, object> { [1] = "[{\"id\":\"x\",\"n\":1},{\"id\":\"y\",\"n\":2}]", [2] = "y" }));
+        Assert.Contains("\"id\": \"y\"", (string)Eval(fields, $"GetOneItemFromJsonArrayByIndex({T}1, 1)", new Dictionary<int, object> { [1] = "[{\"id\":\"x\"},{\"id\":\"y\"}]" }));
+        Assert.Equal("", Eval(fields, $"GetOneItemFromJsonArrayByIndex({T}1, 5)", new Dictionary<int, object> { [1] = "[{\"id\":\"x\"}]" }));
     }
 
     [Fact]
-    public void Json_helper_formulas_stay_on_the_legacy_engine()
+    public void Json_helper_with_blank_json_gives_empty_text()
     {
-        var fields = Fields((1, EmAppControlType.TextBox));
+        var fields = Fields((1, EmAppControlType.JsonObject));
 
-        Assert.Equal(Sentinel, Run(FormulaEngineModeKind.Typed, fields, "GetJsonNodeValueByPath(transactionfieldid_1, \"a.b\")",
-            new Dictionary<int, object> { [1] = "{}" }));
+        Assert.Equal("", Eval(fields, $"GetJsonNodeValueByPath({T}1, \"a\")", new Dictionary<int, object> { [1] = "" }));
     }
 
     [Fact]
-    public void Shadow_mode_returns_the_legacy_result_even_when_the_typed_result_differs()
+    public void Json_object_template_fills_field_tokens()
     {
-        var fields = Fields((1, EmAppControlType.Numeric));
+        var fields = Fields((1, EmAppControlType.TextBox), (2, EmAppControlType.Numeric), (12, EmAppControlType.Numeric), (3, EmAppControlType.CheckBox));
+        var values = new Dictionary<int, object> { [1] = "a\"b", [2] = "", [12] = 7, [3] = true };
 
-        Assert.Equal(777, Run(FormulaEngineModeKind.Shadow, fields, "transactionfieldid_1 + 1", new Dictionary<int, object> { [1] = 1 }, legacy: () => 777));
+        string json = AppTransactionFormulaBL.FillJsonObjectTemplate(fields,
+            $"{{\"t\":{T}1,\"n\":{T}2,\"m\":{T}12,\"c\":{T}3}}", values);
+
+        Assert.Equal("{\"t\":\"a\\\"b\",\"n\":0,\"m\":7,\"c\":true}", json);
     }
 
-    [Fact]
-    public void Shadow_mode_rethrows_a_legacy_error()
-    {
-        var fields = Fields((1, EmAppControlType.Numeric));
+    // ---- workflow guard ----
 
-        Assert.Throws<InvalidOperationException>(() =>
-            Run(FormulaEngineModeKind.Shadow, fields, "transactionfieldid_1 + 1", new Dictionary<int, object> { [1] = 1 },
-                legacy: () => throw new InvalidOperationException("legacy failed")));
+    [Fact]
+    public void Workflow_condition_is_skipped_when_it_starts_with_a_blank_text_or_date_field()
+    {
+        var fields = Fields((1, EmAppControlType.TextBox), (2, EmAppControlType.Numeric), (3, EmAppControlType.Date));
+        var values = new Dictionary<int, object> { [1] = "", [2] = "", [3] = "" };
+
+        Assert.True(AppTransactionFormulaBL.StartsWithBlankTextOrDateField(fields, $"{T}1 == \"x\"", values));
+        Assert.True(AppTransactionFormulaBL.StartsWithBlankTextOrDateField(fields, $"({T}3 >= {T}3)", values));
+        Assert.False(AppTransactionFormulaBL.StartsWithBlankTextOrDateField(fields, $"{T}2 > 0", values));
+        Assert.False(AppTransactionFormulaBL.StartsWithBlankTextOrDateField(fields, $"{T}1 == \"x\"", new Dictionary<int, object> { [1] = "x" }));
+        Assert.False(AppTransactionFormulaBL.StartsWithBlankTextOrDateField(fields, "true", values));
     }
 
     // ---- cache and threads ----
@@ -195,7 +229,7 @@ public class TypedFormulaEngineTests : IDisposable
 
         for (int i = 0; i < 20; i++)
         {
-            Assert.Equal(i * 3d, Convert.ToDouble(Typed(fields, "transactionfieldid_1 * 3", new Dictionary<int, object> { [1] = i })));
+            Assert.Equal(i * 3d, Convert.ToDouble(Eval(fields, $"{T}1 * 3", new Dictionary<int, object> { [1] = i })));
         }
         Assert.Equal(1, TypedFormulaEvaluator.CachedCount);
     }
@@ -205,44 +239,13 @@ public class TypedFormulaEngineTests : IDisposable
     {
         var fields = Fields((1, EmAppControlType.Numeric));
         int wrong = 0;
-        FormulaEngineMode.Current = FormulaEngineModeKind.Typed;
 
         Parallel.For(0, 2000, i =>
         {
-            object r = AppTransactionFormulaBL.EvaluateByEngineMode(fields, "transactionfieldid_1 * 2", "transactionfieldid_1 * 2",
-                new Dictionary<int, object> { [1] = i }, false, () => Sentinel);
+            object r = Eval(fields, $"{T}1 * 2", new Dictionary<int, object> { [1] = i });
             if (Convert.ToDouble(r) != i * 2d) Interlocked.Increment(ref wrong);
         });
 
         Assert.Equal(0, wrong);
-    }
-
-    // ---- mode setting and shadow classification ----
-
-    [Theory]
-    [InlineData("Typed", FormulaEngineModeKind.Typed)]
-    [InlineData("shadow", FormulaEngineModeKind.Shadow)]
-    [InlineData(" Legacy ", FormulaEngineModeKind.Legacy)]
-    [InlineData("typo", FormulaEngineModeKind.Legacy)]
-    [InlineData("", FormulaEngineModeKind.Legacy)]
-    [InlineData(null, FormulaEngineModeKind.Legacy)]
-    public void Mode_setting_is_forgiving_and_defaults_to_legacy(string? text, FormulaEngineModeKind expected)
-    {
-        FormulaEngineMode.Current = FormulaEngineModeKind.Typed;
-        FormulaEngineMode.Configure(text!);
-
-        Assert.Equal(expected, FormulaEngineMode.Current);
-    }
-
-    [Fact]
-    public void Shadow_classification()
-    {
-        var boom = new Exception("x");
-
-        Assert.Equal(FormulaShadowCompare.Same, FormulaShadowCompare.Classify(6, null, 6d, null));
-        Assert.Equal(FormulaShadowCompare.Different, FormulaShadowCompare.Classify(2, null, 2.5d, null));
-        Assert.Equal(FormulaShadowCompare.Improved, FormulaShadowCompare.Classify(null, boom, 5, null));
-        Assert.Equal(FormulaShadowCompare.TypedFailed, FormulaShadowCompare.Classify(5, null, null, boom));
-        Assert.Equal(FormulaShadowCompare.BothFailed, FormulaShadowCompare.Classify(null, boom, null, boom));
     }
 }

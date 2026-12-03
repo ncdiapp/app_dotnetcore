@@ -1547,21 +1547,9 @@ namespace App.BL
                                 dictRootLevelFieldIdAndValue = AppTransactionFormulaBL.MergeSiblingUnitValueToRootUnit(rootAppformDataDto, appTransactionExDto);
                             }
 
-                            string rightSideEXpress = AppTransactionFormulaBL.RightSideAssignmentEXpressWithRealValue(appTransactionExDto.DictAllTransactionField, conditionFormula, dictRootLevelFieldIdAndValue);
-
-                            if (rightSideEXpress.IndexOf(EmBLFiledMappingSystemTokenField.CurrentUserID.ToString(), StringComparison.InvariantCultureIgnoreCase) != -1)
-                            {
-                                string currentUserToken = string.Format("[{0}]", EmBLFiledMappingSystemTokenField.CurrentUserID.ToString());
-                                rightSideEXpress = rightSideEXpress.Replace(currentUserToken, ServerContext.Instance.CurrentUid.ToString());
-                            }
-
                             try
                             {
-
-                                //object exResult = Evaluator.EvaluateToObject(rightSideEXpress);
-
-                                object exResult = AppTransactionFormulaBL.EvaluateByEngineMode(appTransactionExDto.DictAllTransactionField, conditionFormula,
-                                    conditionFormula, dictRootLevelFieldIdAndValue, false, () => AppTransactionFormulaBL.ParseAndEvaluteExpress(rightSideEXpress));
+                                object exResult = AppTransactionFormulaBL.EvaluateExpression(appTransactionExDto.DictAllTransactionField, conditionFormula, dictRootLevelFieldIdAndValue, false);
 
                                 isConditionTrue = ControlTypeValueConverter.ConvertValueToBoolean(exResult);
 

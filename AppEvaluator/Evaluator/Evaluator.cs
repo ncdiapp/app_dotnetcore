@@ -422,10 +422,11 @@ namespace ExpressionEval
     {
       if (sourceValue == null) return false;
 
+      // The formula engine passes a blank date as DateTime.MinValue (it sorts before every real date).
       DateTime outvalue;
       if (DateTime.TryParse(sourceValue.ToString(), out outvalue))
       {
-        return true;
+        return outvalue != DateTime.MinValue;
       }
       return false;
     }
@@ -458,6 +459,7 @@ namespace ExpressionEval
       DateTime? end = ConvertValueToDate(endDate);
       DateTime? start = ConvertValueToDate(startDate);
       if (!end.HasValue || !start.HasValue) return 0;
+      if (end.Value == DateTime.MinValue || start.Value == DateTime.MinValue) return 0; // a blank date from the formula engine
 
       return (end.Value.Date - start.Value.Date).Days;
     }

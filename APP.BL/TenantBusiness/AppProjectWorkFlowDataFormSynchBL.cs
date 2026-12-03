@@ -449,11 +449,20 @@ namespace App.BL
 
             //if (!string.IsNullOrWhiteSpace(formula))
             //{
-            formula = AppTransactionFormulaBL.RightSideAssignmentEXpressWithRealValue(dictAllTransactionField, formula, allFreshRootValue);
-
-            if (!formula.StartsWith("\"\""))
+            // A condition that starts with a blank text or date field is not evaluated, so no workflow fires on an empty form.
+            if (!AppTransactionFormulaBL.StartsWithBlankTextOrDateField(dictAllTransactionField, formula, allFreshRootValue))
             {
-                Boolean? exResult = ControlTypeValueConverter.ConvertValueToBoolean(Evaluator.EvaluateToObject(formula));
+                Boolean? exResult = null;
+                try
+                {
+                    exResult = ControlTypeValueConverter.ConvertValueToBoolean(
+                        AppTransactionFormulaBL.EvaluateExpression(dictAllTransactionField, formula, allFreshRootValue, false));
+                }
+                catch (Exception ex)
+                {
+                    NLog.LogManager.GetCurrentClassLogger().Error(ex, "Workflow condition evaluation failed: {0}", conditionDto.FormulaExpression);
+                }
+
                 if (exResult.HasValue && exResult.Value)
                 {
 
