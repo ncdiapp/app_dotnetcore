@@ -617,23 +617,12 @@ namespace APP.Components.EntityDto
         }
 
         /// <summary>
-        /// Runtime-only: when Iteration (IsBatchCommand) runs on a Workflow shell Composition,
-        /// each loop KEY is stored here for [IterationKey] in formula/SQL.
+        /// Runtime-only: when Iteration Main Loop (IsBatchCommand) runs on a Workflow shell Composition,
+        /// each loop KEY is stored here for child External RID resolution / field mapping.
         /// Peer-DM-owned Iteration (legacy) does not set this; it reloads that DM by KEY instead.
         /// </summary>
         [IgnoreDataMember]
         public string BatchCommandIterationRecordKey
-        {
-            get;
-            set;
-        }
-
-        /// <summary>
-        /// Runtime-only: when true, BatchCommandIterationRecordKey is also used as External child RID.
-        /// When false, KEY is parameter-only (new-record External / import pattern).
-        /// </summary>
-        [IgnoreDataMember]
-        public bool BatchCommandPassIterationKeyAsExternalRId
         {
             get;
             set;

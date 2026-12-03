@@ -17,8 +17,6 @@ using System;
 using ExpressionEval;
 using System.Data.SqlClient;
 using System.Data.Common;
-using System.Text.RegularExpressions;
-
 using APP.Framework;
 namespace App.BL
 {
@@ -28,47 +26,6 @@ namespace App.BL
     {
         private static readonly int MaxWhileLoopCount = 1000;
 
-        private static readonly Regex IterationKeyTokenRegex =
-            new Regex(@"\[IterationKey\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-
-        /// <summary>
-        /// Resolve the current Iteration/Batch KEY from form runtime state (shell or peer-DM path).
-        /// </summary>
-        internal static string ResolveIterationKey(AppMasterDetailDto formData)
-        {
-            if (formData == null || string.IsNullOrWhiteSpace(formData.BatchCommandIterationRecordKey))
-            {
-                return string.Empty;
-            }
-            return formData.BatchCommandIterationRecordKey.Trim();
-        }
-
-        /// <summary>
-        /// Formula evaluator: [IterationKey] → "key" (quoted string literal).
-        /// </summary>
-        internal static string ReplaceIterationKeyTokenForFormula(string expression, string iterationKey)
-        {
-            if (string.IsNullOrEmpty(expression) || !IterationKeyTokenRegex.IsMatch(expression))
-            {
-                return expression;
-            }
-            string key = iterationKey ?? string.Empty;
-            string lit = "\"" + key.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
-            return IterationKeyTokenRegex.Replace(expression, lit);
-        }
-
-        /// <summary>
-        /// SQL template: [IterationKey] → raw key (escape '). Prefer StyleNo = '[IterationKey]' for string keys.
-        /// </summary>
-        internal static string ReplaceIterationKeyTokenForSql(string sql, string iterationKey)
-        {
-            if (string.IsNullOrEmpty(sql) || !IterationKeyTokenRegex.IsMatch(sql))
-            {
-                return sql;
-            }
-            string key = (iterationKey ?? string.Empty).Replace("'", "''");
-            return IterationKeyTokenRegex.Replace(sql, key);
-        }
         internal static bool DoSynFormAndTaskWrokFlow(AppMasterDetailDto orgAppMasterDetailDto, AppMasterDetailDto updatedMasterDetailFromDatabase,
             AppTransactionExDto aAppTransactionExDto, AppTransactionStructureDto aAppMasterDetailStructureDto, OperationCallResult<AppMasterDetailDto> aOperationCallResult)
         {
@@ -672,14 +629,12 @@ namespace App.BL
         }
 
         internal static string ReplaceSQlParamterWithActualValue(Dictionary<int, object> allFreshRootValue, string messageTempalte,
-             List<DbParameter> sqlParamterList, AppTransactionExDto transactionExDto = null, string iterationKey = null)
+             List<DbParameter> sqlParamterList, AppTransactionExDto transactionExDto = null)
         {
             if (string.IsNullOrWhiteSpace(messageTempalte))
             {
                 return messageTempalte;
             }
-
-            messageTempalte = ReplaceIterationKeyTokenForSql(messageTempalte, iterationKey);
 
             var currentUserEntitty = AppSecurityUserBL.CurrentUserEntity;
 

@@ -47,6 +47,8 @@ export function ChildCommandEditorPopup(props: {
   onApplied: (updatedCommand: any) => void;
   /** Keep left-list edit cache in sync so selecting this command later does not restore a stale draft. */
   onStashAppliedCommand?: (command: any) => void;
+  /** True when the parent composition is an Iteration Main Loop task. */
+  parentIsIterationMainLoop?: boolean;
 }) {
   const { theme } = useTheme();
   const {
@@ -63,6 +65,7 @@ export function ChildCommandEditorPopup(props: {
     onClose,
     onApplied,
     onStashAppliedCommand,
+    parentIsIterationMainLoop = false,
   } = props;
 
   const originalRef = useRef<any>(null);
@@ -140,6 +143,7 @@ export function ChildCommandEditorPopup(props: {
           rootLevelSwitchConditionTransFieldLookUpList={rootLevelSwitchConditionTransFieldLookUpList}
           transactionFieldLookUpList={transactionFieldLookUpList}
           rootLevelAllFieldLookUpList={rootLevelAllFieldLookUpList}
+          parentIsIterationMainLoop={parentIsIterationMainLoop}
           onMarkChange={() => setEditTick((t) => t + 1)}
           onRefreshGridCell={() => void 0}
           onFlowOrderChanged={() => void 0}

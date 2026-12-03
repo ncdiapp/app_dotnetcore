@@ -154,12 +154,13 @@ namespace APP.Components.EntityDto
         }
 
         /// <summary>
-        /// Workflow shell Iteration: when true/null, loop KEY is passed as External child TransactionRId
-        /// (load existing record via GetMasterDetailFormData). When false, KEY is parameter-only
-        /// ([IterationKey] in formula/SQL); External children open as new records (empty RID).
+        /// When this command is a child of an Iteration Main Loop task: Level-1 field on this
+        /// command's Transaction that receives the loop KEY.
+        /// Null / root primary key field → KEY is External RID (load existing).
+        /// Other field → External opens as new record and KEY is assigned to that field.
         /// </summary>
         [DataMember(EmitDefaultValue = false)]
-        public bool? IsBatchLoopKeyAsRecordId
+        public int? BatchLoopKeyMapToTransFieldId
         {
             get; set;
         }

@@ -3,7 +3,6 @@ export const SQL_EXPRESSION_BUILTIN_TOKENS = [
   '[CurrentUserId]',
   '[CurrentPartnerId]',
   '[CurrentUserName]',
-  '[IterationKey]',
   'GETDATE()',
   'GETUTCDATE()',
 ];

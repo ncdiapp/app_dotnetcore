@@ -3238,6 +3238,13 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
               rootLevelAllFieldLookUpList={fieldLookups?.rootLevelAllFieldLookUpList ?? []}
               globalTransFieldLookUpList={fieldLookups?.globalTransFieldLookUpList ?? []}
               rootWorkflowTransactionData={currentTransaction}
+              parentIsIterationMainLoop={(() => {
+                const parentId = selectedTreeRow?.ParentTreeNodeCommandId;
+                if (parentId == null) return false;
+                const parent =
+                  dictActionIdAndDto[parentId] ?? dictActionIdAndDto[Number(parentId)] ?? null;
+                return !!parent?.ActionAttribute?.IsBatchCommand;
+              })()}
               onMarkChange={() =>
                 markChange(selectedTreeRow?.ExternalTransactionId != null ? 'external' : 'workflow')
               }

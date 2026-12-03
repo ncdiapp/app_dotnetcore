@@ -263,21 +263,22 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     return head;
 
                 case "iteration":
-                    head["title"] = "Iteration Task (IsBatchCommand) — configure and runtime (dual path)";
+                    head["title"] = "Iteration Main Loop (IsBatchCommand) — configure and runtime (dual path)";
                     head["ui"] = new JObject
                     {
-                        ["enable"] = "Iteration Task Setting → Is Iteration Task = Enable",
+                        ["enable"] = "Iteration Main Loop Setting → Is Iteration Main Loop checkbox",
                         ["sourceType"] = "BatchCommandSourceFromType: 1=DataSet, 2=Search, 3=ChildUnit",
-                        ["dataSet"] = "BatchCommandDataSetId + BatchCommandSourceDataSetFieldName (UI: Iteration Task TransactionRId DataSet Field = loop KEY column)",
+                        ["dataSet"] = "BatchCommandDataSetId + BatchCommandSourceDataSetFieldName (Iteration Loop Key DataSet Field = loop KEY column)",
                         ["search"] = "BatchCommandSearchId + BatchCommandSourceViewFieldId (+ optional DictBatchSearchCrietraIdAndTransFieldId)",
-                        ["childUnit"] = "ForeachLoopSourceUnitId"
+                        ["childUnit"] = "ForeachLoopSourceUnitId",
+                        ["childMapping"] = "On a child of an Iteration Main Loop: Iteration Child Mapping → BatchLoopKeyMapToTransFieldId (Level-1 field). Null/root PK = KEY as RID; other field = new record + assign KEY to that field."
                     };
                     head["preferredShellPath"] = new JObject
                     {
                         ["where"] = "IsBatchCommand on a Workflow Composition (the outer shell).",
-                        ["loopKey"] = "DataSet/Search column values are KEYs — owned by Workflow. Configure IsBatchLoopKeyAsRecordId at design time.",
-                        ["keyAsRecordId"] = "IsBatchLoopKeyAsRecordId true/null: KEY is child Transaction root PK → External RID → GetMasterDetailFormData (existing record).",
-                        ["keyAsParameterOnly"] = "IsBatchLoopKeyAsRecordId false: KEY is [IterationKey] only; External RID empty (new record / import). Use e.g. [ProductReferenceId]=[IterationKey]. Do NOT GetMasterDetailFormData by KEY.",
+                        ["loopKey"] = "DataSet/Search column values are KEYs — owned by Workflow.",
+                        ["keyAsRecordId"] = "Child BatchLoopKeyMapToTransFieldId null/root PK: KEY → External RID → GetMasterDetailFormData (existing record).",
+                        ["keyAsMappedField"] = "Child BatchLoopKeyMapToTransFieldId = non-PK Level-1 field: External RID empty (new record); KEY assigned to that field. No [IterationKey] token.",
                         ["perIteration"] = "ExecuteShellBatchCommandOneInstance keeps Workflow form, sets BatchCommandIterationRecordKey=KEY, re-runs Composition with isForceNotRunAsBatch.",
                         ["children"] = "attach_external Style/Product Assign→Call API→Save (or other peer-DM commands). Those commands process ONE KEY per tick; they must not query the whole KEY list."
                     };
