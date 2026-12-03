@@ -61,6 +61,11 @@ artifacts/
 *.tlh
 *.tmp
 *.tmp_proj
+# Local agent/sqlcmd analysis dumps (repo root); never commit
+.tmp_*
+/tmp_*.json
+/tmp_*.txt
+/tmp_*.sql
 *.log
 *.vspscc
 *.vssscc
