@@ -483,34 +483,51 @@ const GridViewLayoutInner: React.FC<GridViewLayoutProps> = ({
     }
 
     const rowFormLinkTargets = filterRowContextMenuFormLinkTargets(viewDto.AppFormLinkTargetList);
+    const actionTypeOf = (lt: any) => Number(lt?.ActionType);
 
-    const menuLinkTargets = rowFormLinkTargets.filter((lt: any) =>
-      lt.ActionType === EmAppLinkTargetActionType.Edit ||
-      lt.ActionType === EmAppLinkTargetActionType.EditOnPopup ||
-      lt.ActionType === EmAppLinkTargetActionType.Preview ||
-      lt.ActionType === EmAppLinkTargetActionType.CreateFromExistingItem
-    );
-
-    const menuItemCount = menuLinkTargets.length;
+    // Non-delete row menus (Edit / Preview / CreateFromExisting). Count drives trash vs context-menu Delete.
+    const nonDeleteMenuTargets = rowFormLinkTargets.filter((lt: any) => {
+      const a = actionTypeOf(lt);
+      return (
+        a === EmAppLinkTargetActionType.Edit ||
+        a === EmAppLinkTargetActionType.EditOnPopup ||
+        a === EmAppLinkTargetActionType.Preview ||
+        a === EmAppLinkTargetActionType.CreateFromExistingItem
+      );
+    });
 
     const availableLinkToSearchList = filterRowContextMenuLinkedSearches(
       viewDto.AppViewLinkedSeaechOrUrlDtoList?.filter((ls: any) => ls.LinkTargetSearchId) || [],
     );
-    const totalMenuItemCount = menuItemCount + availableLinkToSearchList.length;
+    const totalMenuItemCount = nonDeleteMenuTargets.length + availableLinkToSearchList.length;
 
     const editLinkTarget = rowFormLinkTargets
-      .filter((lt: any) =>
-        lt.ActionType === EmAppLinkTargetActionType.Edit ||
-        lt.ActionType === EmAppLinkTargetActionType.EditOnPopup ||
-        lt.ActionType === EmAppLinkTargetActionType.Preview
-      )
+      .filter((lt: any) => {
+        const a = actionTypeOf(lt);
+        return (
+          a === EmAppLinkTargetActionType.Edit ||
+          a === EmAppLinkTargetActionType.EditOnPopup ||
+          a === EmAppLinkTargetActionType.Preview
+        );
+      })
       .sort((a: any, b: any) => (a.Sort || 0) - (b.Sort || 0))[0] || null;
 
-    const deleteLinkTarget = viewDto.AppFormLinkTargetList
-      .filter((lt: any) => lt.ActionType === EmAppLinkTargetActionType.Delete)
+    const deleteLinkTarget = rowFormLinkTargets
+      .filter((lt: any) => actionTypeOf(lt) === EmAppLinkTargetActionType.Delete)
       .sort((a: any, b: any) => (a.Sort || 0) - (b.Sort || 0))[0] || null;
 
-    return { editLinkTarget, deleteLinkTarget, menuItemCount: totalMenuItemCount, menuLinkTargets, availableLinkToSearchList };
+    // Edit stays as row icon; Delete always goes in the hamburger menu (never a standalone trash).
+    const menuLinkTargets = deleteLinkTarget
+      ? [...nonDeleteMenuTargets, deleteLinkTarget]
+      : nonDeleteMenuTargets;
+
+    return {
+      editLinkTarget,
+      deleteLinkTarget,
+      menuItemCount: totalMenuItemCount,
+      menuLinkTargets,
+      availableLinkToSearchList,
+    };
   }, [viewDto]);
 
   useEffect(() => {
@@ -729,10 +746,8 @@ const GridViewLayoutInner: React.FC<GridViewLayoutProps> = ({
     }
 
     const showEditButton = editLinkTarget && isLinkTargetAllowed(editLinkTarget, dataItem);
-    // Delete button is shown directly only if menuItemCount === 1 (meaning only delete in context menu)
-    const showDeleteButton = deleteLinkTarget && menuItemCount === 1 && isLinkTargetAllowed(deleteLinkTarget, dataItem);
-    // Show more options if there are multiple menu items OR if both edit and delete exist
-    const showMoreOptions = menuItemCount > 1 || (editLinkTarget && deleteLinkTarget && menuItemCount === 1);
+    // Delete is menu-only. Hamburger when Delete exists, or more than the primary Edit shortcut.
+    const showMoreOptions = menuItemCount > 1 || !!deleteLinkTarget;
 
     return (
       <div style={{ 
@@ -769,36 +784,11 @@ const GridViewLayoutInner: React.FC<GridViewLayoutProps> = ({
               cursor: 'pointer'
             }}
           >
-            <i className="fa fa-pencil" aria-hidden="true" style={{ fontSize: '12px' }}></i>
+            <i className="fa-solid fa-pencil" aria-hidden="true" style={{ fontSize: '12px' }}></i>
           </button>
         )}
 
-        {showDeleteButton && (
-          <button
-            className="btn-GridRowHeaderButton"
-            title={deleteLinkTarget.NavigationActionName || "Delete"}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              executeLinkTarget(deleteLinkTarget, dataItem);
-            }}
-            style={{ 
-              width: '28px', 
-              height: '28px', 
-              display: 'flex', 
-              alignItems: 'center', 
-              justifyContent: 'center',
-              padding: 0,
-              border: 'none',
-              background: 'transparent',
-              cursor: 'pointer'
-            }}
-          >
-            <i className="fa fa-trash-o" aria-hidden="true" style={{ fontSize: '12px' }}></i>
-          </button>
-        )}
-
-        {showMoreOptions && !showDeleteButton && (
+        {showMoreOptions ? (
           <button
             className="btn-GridRowHeaderButton"
             title="More Options"
@@ -824,9 +814,9 @@ const GridViewLayoutInner: React.FC<GridViewLayoutProps> = ({
               cursor: 'pointer'
             }}
           >
-            <i className="fa fa-navicon" aria-hidden="true" style={{ fontSize: '12px' }}></i>
+            <i className="fa-solid fa-bars" aria-hidden="true" style={{ fontSize: '12px' }}></i>
           </button>
-        )}
+        ) : null}
       </div>
     );
   };
@@ -1202,7 +1192,9 @@ const GridViewLayoutInner: React.FC<GridViewLayoutProps> = ({
           {linkTargets.menuLinkTargets
             .filter((lt: any) => isLinkTargetAllowed(lt, rowMenu.rowItem))
             .map((lt: any, idx: number) => {
-              const isCreate = lt?.ActionType === EmAppLinkTargetActionType.Create;
+              const actionType = Number(lt?.ActionType);
+              const isCreate = actionType === EmAppLinkTargetActionType.Create;
+              const isDelete = actionType === EmAppLinkTargetActionType.Delete;
               return (
                 <button
                   key={`lt-${lt?.Id ?? idx}`}
@@ -1213,7 +1205,8 @@ const GridViewLayoutInner: React.FC<GridViewLayoutProps> = ({
                     setRowMenu((m) => ({ ...m, visible: false }));
                   }}
                 >
-                  {isCreate ? <i className="fa fa-plus mr-1" aria-hidden="true" /> : null}
+                  {isCreate ? <i className="fa-solid fa-plus mr-1" aria-hidden="true" /> : null}
+                  {isDelete ? <i className="fa-solid fa-trash mr-1" aria-hidden="true" /> : null}
                   {lt?.NavigationActionName || 'Menu'}
                 </button>
               );

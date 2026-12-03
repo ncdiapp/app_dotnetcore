@@ -26,13 +26,19 @@ export function useSearchViewRowLinkExecution(viewDto: any, viewDataList: any[] 
 
   const eventMenuLinkTargets = useMemo(() => {
     const list = filterRowContextMenuFormLinkTargets(viewDto?.AppFormLinkTargetList);
-    return list.filter(
-      (lt: any) =>
-        lt?.ActionType === EmAppLinkTargetActionType.Edit ||
-        lt?.ActionType === EmAppLinkTargetActionType.EditOnPopup ||
-        lt?.ActionType === EmAppLinkTargetActionType.Preview ||
-        lt?.ActionType === EmAppLinkTargetActionType.CreateFromExistingItem,
-    );
+    const actionTypeOf = (lt: any) => Number(lt?.ActionType);
+    const nonDelete = list.filter((lt: any) => {
+      const a = actionTypeOf(lt);
+      return (
+        a === EmAppLinkTargetActionType.Edit ||
+        a === EmAppLinkTargetActionType.EditOnPopup ||
+        a === EmAppLinkTargetActionType.Preview ||
+        a === EmAppLinkTargetActionType.CreateFromExistingItem
+      );
+    });
+    const deleteLt = list.find((lt: any) => actionTypeOf(lt) === EmAppLinkTargetActionType.Delete) || null;
+    // Event menus have no separate trash icon — always include Delete in the menu when configured.
+    return deleteLt ? [...nonDelete, deleteLt] : nonDelete;
   }, [viewDto?.AppFormLinkTargetList]);
 
   const linkedSearchList = useMemo(() => {

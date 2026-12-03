@@ -30,6 +30,7 @@ declare const DayPilot: any;
 const EmAppLinkTargetActionTypeMenu = {
   Edit: 1,
   Create: 2,
+  Delete: 3,
   Preview: 5,
   EditOnPopup: 12,
   CreateFromExistingItem: 13,
@@ -153,13 +154,19 @@ export const CalendarViewLayout: React.FC<CalendarViewLayoutProps> = ({
 
   const eventMenuLinkTargets = useMemo(() => {
     const list = filterRowContextMenuFormLinkTargets(viewDto?.AppFormLinkTargetList);
-    return list.filter(
-      (lt: any) =>
-        lt?.ActionType === EmAppLinkTargetActionTypeMenu.Edit ||
-        lt?.ActionType === EmAppLinkTargetActionTypeMenu.EditOnPopup ||
-        lt?.ActionType === EmAppLinkTargetActionTypeMenu.Preview ||
-        lt?.ActionType === EmAppLinkTargetActionTypeMenu.CreateFromExistingItem,
-    );
+    const actionTypeOf = (lt: any) => Number(lt?.ActionType);
+    const nonDelete = list.filter((lt: any) => {
+      const a = actionTypeOf(lt);
+      return (
+        a === EmAppLinkTargetActionTypeMenu.Edit ||
+        a === EmAppLinkTargetActionTypeMenu.EditOnPopup ||
+        a === EmAppLinkTargetActionTypeMenu.Preview ||
+        a === EmAppLinkTargetActionTypeMenu.CreateFromExistingItem
+      );
+    });
+    const deleteLt = list.find((lt: any) => actionTypeOf(lt) === EmAppLinkTargetActionTypeMenu.Delete) || null;
+    // Calendar event menu has no separate trash icon — include Delete in the menu when configured.
+    return deleteLt ? [...nonDelete, deleteLt] : nonDelete;
   }, [viewDto?.AppFormLinkTargetList]);
 
   const linkedSearchList = useMemo(() => {
