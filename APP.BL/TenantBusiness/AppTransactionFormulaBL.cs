@@ -25,7 +25,7 @@ using APP.Framework;
 namespace App.BL
 {
     // Validation
-    public static class AppTransactionFormulaBL
+    public static partial class AppTransactionFormulaBL
     {
         public static readonly string FormaulPrefix = "transactionfieldid_";
         public static readonly string FormulaLineEnd = ";";
@@ -33,7 +33,12 @@ namespace App.BL
             .SetFunction("IsNumericHasValue",   (Func<object, bool>)EvaluatorHelpers.IsNumericHasValue)
             .SetFunction("IsDateHasValue",      (Func<object, bool>)EvaluatorHelpers.IsDateHasValue)
             .SetFunction("IsDDLHasValue",       (Func<object, bool>)EvaluatorHelpers.IsDDLHasValue)
-            .SetFunction("IsChecBoxkHasValue",  (Func<object, bool>)EvaluatorHelpers.IsChecBoxkHasValue);
+            .SetFunction("IsChecBoxkHasValue",  (Func<object, bool>)EvaluatorHelpers.IsChecBoxkHasValue)
+            .SetFunction("DaysBetween",         (Func<object, object, int>)EvaluatorHelpers.DaysBetween)
+            .SetFunction("ConvertValueToDate",  (Func<object, DateTime?>)EvaluatorHelpers.ConvertValueToDate)
+            .SetFunction("ConvertValueToBoolean", (Func<object, bool?>)EvaluatorHelpers.ConvertValueToBoolean)
+            .SetFunction("ConvertValueToInt",   (Func<object, int?>)EvaluatorHelpers.ConvertValueToInt)
+            .SetFunction("ConvertValueToDecimal", (Func<object, decimal?>)EvaluatorHelpers.ConvertValueToDecimal);
 
         public static readonly string GetJsonNodeValueByPathFunction = "GetJsonNodeValueByPath";
         public static readonly string FindOneItemFromJsonArrayFunction = "FindOneItemFromJsonArray";
@@ -848,31 +853,9 @@ namespace App.BL
             //ConditionFieldId from Root, need to check Filed Leval
             if (formula.IsConditionalAssignMent && formula.ConditionFieldId.HasValue)
             {
-                // Condition Dcu in current Tab
-                bool? dcuControlValue = null;
-                if (dictOneRowFiedIdValue.ContainsKey(formula.ConditionFieldId.Value))
+                if (IsConditionalAssignmentSatisfied(formula, dictOneRowFiedIdValue))
                 {
-                    dcuControlValue = ControlTypeValueConverter.ConvertValueToBoolean(dictOneRowFiedIdValue[formula.ConditionFieldId.Value]);
-                }
-
-
-                if (dcuControlValue.HasValue && formula.SwitchTrueFalseType.HasValue)
-                {
-                    // true condition assignment
-                    if (formula.SwitchTrueFalseType == true)
-                    {
-                        if (dcuControlValue.Value)
-                        {
-                            //  DoSimpleDcuFormulaAssignment(blockEntity, formula, dictRootFiedIdValue, dictBlockSubitenControlType);
-                        }
-                    }
-                    else // false condition assignment
-                    {
-                        if (dcuControlValue.Value == false)
-                        {
-                            // DoSimpleDcuFormulaAssignment(blockEntity, formula, dictRootFiedIdValue, dictBlockSubitenControlType);
-                        }
-                    }
+                    DoOneFormulaCalculation(dictAllTransactionField, formula, dictOneRowFiedIdValue, null, null, null);
                 }
             }// end condition DCU
             else //
@@ -1457,6 +1440,26 @@ namespace App.BL
             }
         }
 
+        /// <summary>
+        /// Condition Toggle true: run when the condition checkbox is checked. Toggle false: run when it is
+        /// unchecked or blank. A formula with no toggle value never runs.
+        /// </summary>
+        internal static bool IsConditionalAssignmentSatisfied(AppTransactionUnitFormulaExDto formula, Dictionary<int, object> dictOneRowFiedIdValue)
+        {
+            if (!formula.ConditionFieldId.HasValue || !formula.SwitchTrueFalseType.HasValue)
+            {
+                return false;
+            }
+
+            bool conditionValue = false;
+            if (dictOneRowFiedIdValue.TryGetValue(formula.ConditionFieldId.Value, out object rawValue))
+            {
+                conditionValue = ControlTypeValueConverter.ConvertValueToBoolean(rawValue) ?? false;
+            }
+
+            return conditionValue == formula.SwitchTrueFalseType.Value;
+        }
+
         private static bool CaculateOneUnitOneFormula(Dictionary<int, object> dictOneRowFiedIdValue, AppTransactionUnitFormulaExDto formula, AppTransactionExDto appTransactionExDto, Dictionary<int, List<string>> dictFormulaTypeAndWarningMessage, Dictionary<int, int> dictTransFieldIdAndWarningHighlightStyleId)
         {
             bool isRemoveRow = false;
@@ -1464,31 +1467,9 @@ namespace App.BL
             //ConditionFieldId from Root, need to check Filed Leval
             if (formula.IsConditionalAssignMent && formula.ConditionFieldId.HasValue)
             {
-                // Condition Dcu in current Tab
-                bool? dcuControlValue = null;
-                if (dictOneRowFiedIdValue.ContainsKey(formula.ConditionFieldId.Value))
+                if (IsConditionalAssignmentSatisfied(formula, dictOneRowFiedIdValue))
                 {
-                    dcuControlValue = ControlTypeValueConverter.ConvertValueToBoolean(dictOneRowFiedIdValue[formula.ConditionFieldId.Value]);
-                }
-
-
-                if (dcuControlValue.HasValue && formula.SwitchTrueFalseType.HasValue)
-                {
-                    // true condition assignment
-                    if (formula.SwitchTrueFalseType == true)
-                    {
-                        if (dcuControlValue.Value)
-                        {
-                            //  DoSimpleDcuFormulaAssignment(blockEntity, formula, dictRootFiedIdValue, dictBlockSubitenControlType);
-                        }
-                    }
-                    else // false condition assignment
-                    {
-                        if (dcuControlValue.Value == false)
-                        {
-                            // DoSimpleDcuFormulaAssignment(blockEntity, formula, dictRootFiedIdValue, dictBlockSubitenControlType);
-                        }
-                    }
+                    isRemoveRow = DoTransactionOneFormulaCalculation(appTransactionExDto, formula, dictOneRowFiedIdValue, dictFormulaTypeAndWarningMessage, dictTransFieldIdAndWarningHighlightStyleId);
                 }
             }// end condition DCU
             else //
@@ -1657,7 +1638,7 @@ namespace App.BL
                     }
                     else if (transactionUnitFormula.OperationType.Value == (int)EmAppFormularType.BooleanExpressionError)
                     {
-                        string warningMessage = DoOneFormulaCalculation_ProcessBooleanExpressionMessage(dictAllTransactionField, transactionUnitFormula, dictFieldValue);
+                        string warningMessage = DoOneFormulaCalculation_ProcessBooleanExpressionMessage(dictAllTransactionField, transactionUnitFormula, dictFieldValue, true);
                         if (!string.IsNullOrWhiteSpace(warningMessage) && dictFormulaTypeAndWarningMessage != null)
                         {
                             if (dictFormulaTypeAndWarningMessage.ContainsKey((int)EmAppFormularType.BooleanExpressionError))
@@ -1705,7 +1686,7 @@ namespace App.BL
                     DoTwoDateDiffCaculation(dictAllTransactionField, transactionUnitFormula, dictFiedIdValue, leftSideKey);
 
                 }
-                if (transactionUnitFormula.FunctionType.HasValue && transactionUnitFormula.FunctionType.Value == (int)EmAppFormularFunctionType.Encrypt)
+                else if (transactionUnitFormula.FunctionType.HasValue && transactionUnitFormula.FunctionType.Value == (int)EmAppFormularFunctionType.Encrypt)
                 {
 
                     DoStrigEncryptCaculation(dictAllTransactionField, transactionUnitFormula, dictFiedIdValue, leftSideKey);
@@ -1725,14 +1706,15 @@ namespace App.BL
 
                     try
                     {
-                        object exResult = ParseAndEvaluteExpress(rightSideDateimEXpress);
+                        object exResult = EvaluateByEngineMode(dictAllTransactionField, transactionUnitFormula.FormulaExpression,
+                            transactionUnitFormula.RightSideExpression, dictFiedIdValue, true, () => ParseAndEvaluteExpress(rightSideDateimEXpress));
 
                         dictFiedIdValue[leftSideKey] = exResult;
 
                     }
                     catch (Exception ex)
                     {
-
+                        NLog.LogManager.GetCurrentClassLogger().Error(ex, "Datetime formula failed: {0}", transactionUnitFormula.FormulaExpression);
                     }
 
 
@@ -1803,7 +1785,8 @@ namespace App.BL
                         }
                         else
                         {
-                            object exResult = ParseAndEvaluteExpress(rightSideEXpress);
+                            object exResult = EvaluateByEngineMode(dictAllTransactionField, transactionUnitFormula.FormulaExpression,
+                                transactionUnitFormula.RightSideExpression, dictFiedIdValue, false, () => ParseAndEvaluteExpress(rightSideEXpress));
 
 
                             if (transactionUnitFormula.FunctionType.HasValue)
@@ -1853,7 +1836,7 @@ namespace App.BL
                     }
                     catch (Exception ex)
                     {
-                        string eexms = ex.ToString();
+                        NLog.LogManager.GetCurrentClassLogger().Error(ex, "Formula assignment failed: {0}", transactionUnitFormula.FormulaExpression);
                     }
 
                     #endregion
@@ -1909,7 +1892,7 @@ namespace App.BL
                 }
                 catch (Exception ex)
                 {
-                    string eexms = ex.ToString();
+                    NLog.LogManager.GetCurrentClassLogger().Error(ex, "Formula evaluation failed: {0}", transactionUnitFormula.FormulaExpression);
                 }
 
 
@@ -1948,7 +1931,7 @@ namespace App.BL
             }
             catch (Exception ex)
             {
-
+                NLog.LogManager.GetCurrentClassLogger().Error(ex, "GetClientIpAddress failed");
             }
 #endif
 
@@ -1974,7 +1957,7 @@ namespace App.BL
             }
             catch (Exception ex)
             {
-                // Handle exception, if necessary
+                NLog.LogManager.GetCurrentClassLogger().Error(ex, "GetServerIpAddress failed");
             }
 
             return "";
@@ -2012,7 +1995,9 @@ namespace App.BL
 
             return exResult;
         }
-        private static string DoOneFormulaCalculation_ProcessBooleanExpressionMessage(Dictionary<int, AppTransactionFieldExDto> dictAllTransactionField, AppTransactionUnitFormulaExDto transactionUnitFormula, Dictionary<int, object> dictChangeBlockSubitemValue)
+        // isErrorRule: an Error rule that no engine can evaluate blocks the save, but only in Typed mode (decision 3 of the plan);
+        // in Legacy and Shadow it still passes and logs, as it always did.
+        internal static string DoOneFormulaCalculation_ProcessBooleanExpressionMessage(Dictionary<int, AppTransactionFieldExDto> dictAllTransactionField, AppTransactionUnitFormulaExDto transactionUnitFormula, Dictionary<int, object> dictChangeBlockSubitemValue, bool isErrorRule = false)
         {
             string rightSideEXpress = RightSideAssignmentEXpressWithRealValue(dictAllTransactionField, transactionUnitFormula.FormulaExpression, dictChangeBlockSubitemValue);
 
@@ -2028,7 +2013,8 @@ namespace App.BL
                 //  aExpressionEval.Expression = rightSideEXpress;
                 //  object exResult = aExpressionEval.Evaluate();
 
-                object exResult = ParseAndEvaluteExpress(rightSideEXpress);
+                object exResult = EvaluateByEngineMode(dictAllTransactionField, transactionUnitFormula.FormulaExpression,
+                    transactionUnitFormula.FormulaExpression, dictChangeBlockSubitemValue, false, () => ParseAndEvaluteExpress(rightSideEXpress));
 
                 bool? booleanResult = ControlTypeValueConverter.ConvertValueToBoolean(exResult);
 
@@ -2041,7 +2027,12 @@ namespace App.BL
             }
             catch (Exception ex)
             {
-                string eexms = ex.ToString();
+                NLog.LogManager.GetCurrentClassLogger().Error(ex, "Validation rule evaluation failed: {0}", transactionUnitFormula.FormulaExpression);
+
+                if (isErrorRule && FormulaEngineMode.Current == FormulaEngineModeKind.Typed)
+                {
+                    return RuleCouldNotBeEvaluatedMessage(transactionUnitFormula);
+                }
             }
 
             return string.Empty;
@@ -2064,7 +2055,8 @@ namespace App.BL
                 //  aExpressionEval.Expression = rightSideEXpress;
                 //  object exResult = aExpressionEval.Evaluate();
 
-                object exResult = ParseAndEvaluteExpress(rightSideEXpress);
+                object exResult = EvaluateByEngineMode(dictAllTransactionField, transactionUnitFormula.FormulaExpression,
+                    transactionUnitFormula.FormulaExpression, dictChangeBlockSubitemValue, false, () => ParseAndEvaluteExpress(rightSideEXpress));
 
                 bool? booleanResult = ControlTypeValueConverter.ConvertValueToBoolean(exResult);
 
@@ -2076,6 +2068,7 @@ namespace App.BL
             }
             catch (Exception ex)
             {
+                NLog.LogManager.GetCurrentClassLogger().Error(ex, "Delete-row rule evaluation failed: {0}", transactionUnitFormula.FormulaExpression);
                 return false;
             }
 
@@ -2165,7 +2158,7 @@ namespace App.BL
 
         private static string SetupDateTimeControlUnitRightSideExpress(string rightSideExpression, string transactionFieldToken, object controlValue, int controlType)
         {
-            if (rightSideExpression.ToLower().Contains(transactionFieldToken))
+            if (Regex.IsMatch(rightSideExpression, @"\b" + Regex.Escape(transactionFieldToken) + @"\b", RegexOptions.IgnoreCase))
             {
                 bool isDataControlUnitEmpty = (controlValue == null || string.IsNullOrEmpty(controlValue.ToString()));
 
@@ -2213,8 +2206,9 @@ namespace App.BL
                                     int totalMinuts = (int.Parse(hoursMinues[0]) * 60) + int.Parse(hoursMinues[1]);
                                     aRepalceString = totalMinuts.ToString();
                                 }
-                                catch
+                                catch (Exception ex)
                                 {
+                                    NLog.LogManager.GetCurrentClassLogger().Error(ex, "Time value could not be converted: {0}", aRepalceString);
                                 }
 
                             }
@@ -2224,7 +2218,7 @@ namespace App.BL
                 }
 
 
-                rightSideExpression = rightSideExpression.Replace(transactionFieldToken, aRepalceString);
+                rightSideExpression = ReplaceFieldToken(rightSideExpression, transactionFieldToken, aRepalceString);
             }
 
             return rightSideExpression;
@@ -2313,7 +2307,7 @@ namespace App.BL
                             }
                             catch (Exception ex)
                             {
-
+                                NLog.LogManager.GetCurrentClassLogger().Error(ex, "GetJsonNodeValueByPath failed: {0}", jsonFunctionSection);
                             }
 
                         }
@@ -2386,7 +2380,7 @@ namespace App.BL
                             }
                             catch (Exception ex)
                             {
-
+                                NLog.LogManager.GetCurrentClassLogger().Error(ex, "FindOneItemFromJsonArray failed: {0}", jsonFunctionSection);
                             }
 
                         }
@@ -2455,7 +2449,7 @@ namespace App.BL
                             }
                             catch (Exception ex)
                             {
-
+                                NLog.LogManager.GetCurrentClassLogger().Error(ex, "GetOneItemFromJsonArrayByIndex failed: {0}", jsonFunctionSection);
                             }
 
                         }
@@ -2490,6 +2484,7 @@ namespace App.BL
             }
             catch (Exception ex)
             {
+                NLog.LogManager.GetCurrentClassLogger().Error(ex, "GetJsonStringNodeValueByPath failed: {0}", nodePath);
                 return "";
             }
         }
@@ -2620,8 +2615,13 @@ namespace App.BL
             }
 
 
-            rightSideExpression = rightSideExpression.Replace(controlToken, aRepalceString);
-            return rightSideExpression;
+            return ReplaceFieldToken(rightSideExpression, controlToken, aRepalceString);
+        }
+
+        // Whole-token replace: a plain string Replace of transactionfieldid_1 would also corrupt transactionfieldid_12.
+        private static string ReplaceFieldToken(string expression, string fieldToken, string replacement)
+        {
+            return Regex.Replace(expression, @"\b" + Regex.Escape(fieldToken) + @"\b", _ => replacement, RegexOptions.IgnoreCase);
         }
 
 

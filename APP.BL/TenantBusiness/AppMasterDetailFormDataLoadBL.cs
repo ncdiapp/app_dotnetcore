@@ -1560,7 +1560,8 @@ namespace App.BL
 
                                 //object exResult = Evaluator.EvaluateToObject(rightSideEXpress);
 
-                                object exResult = AppTransactionFormulaBL.ParseAndEvaluteExpress(rightSideEXpress);
+                                object exResult = AppTransactionFormulaBL.EvaluateByEngineMode(appTransactionExDto.DictAllTransactionField, conditionFormula,
+                                    conditionFormula, dictRootLevelFieldIdAndValue, false, () => AppTransactionFormulaBL.ParseAndEvaluteExpress(rightSideEXpress));
 
                                 isConditionTrue = ControlTypeValueConverter.ConvertValueToBoolean(exResult);
 
@@ -1570,7 +1571,7 @@ namespace App.BL
                             }
                             catch (Exception ex)
                             {
-                                string eexms = ex.ToString();
+                                NLog.LogManager.GetCurrentClassLogger().Error(ex, "Conditional lock/hide formula failed: {0}", conditionFormula);
                             }
                         }                      
 

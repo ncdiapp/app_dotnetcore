@@ -448,6 +448,20 @@ namespace ExpressionEval
       return false;
     }
 
+    /// <summary>
+    /// Whole calendar days from startDate to endDate (end minus start, time of day ignored).
+    /// Returns 0 when either date is empty or unparseable so validation rules such as
+    /// DaysBetween(end, start) >= 0 do not fire on a blank date.
+    /// </summary>
+    public static int DaysBetween(object endDate, object startDate)
+    {
+      DateTime? end = ConvertValueToDate(endDate);
+      DateTime? start = ConvertValueToDate(startDate);
+      if (!end.HasValue || !start.HasValue) return 0;
+
+      return (end.Value.Date - start.Value.Date).Days;
+    }
+
     public static DateTime? ConvertValueToDate(object sourceValue)
     {
       if (sourceValue == null) return null;

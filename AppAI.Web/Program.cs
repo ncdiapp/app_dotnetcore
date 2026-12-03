@@ -139,6 +139,9 @@ try
         });
     }
 
+    // Formula engine: Legacy (default) | Shadow | Typed. See Document/FormulaEngine/Typed-Parameter-Evaluation-Plan.md.
+    App.BL.FormulaEngineMode.Configure(builder.Configuration["FormulaEngine:Mode"]);
+
     // ── McpGateway (always on) ──
     builder.Services.AddMcpGateway(builder.Configuration);
 

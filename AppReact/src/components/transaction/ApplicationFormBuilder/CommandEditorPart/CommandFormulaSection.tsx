@@ -31,6 +31,7 @@ const ASSIGNMENT_FUNCTION_TOKENS = [
   'IsNumericHasValue()',
   'IsDDLHasValue()',
   'IsDateHasValue()',
+  'DaysBetween()',
   'ConvertValueToDate()',
   'ConvertValueToBoolean()',
   'ConvertValueToInt()',

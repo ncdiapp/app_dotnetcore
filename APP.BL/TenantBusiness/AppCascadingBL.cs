@@ -410,7 +410,8 @@ namespace App.BL
 
                     string rightSideEXpress = AppTransactionFormulaBL.RightSideAssignmentEXpressWithRealValue(hierarchyTransactionExDto.DictAllTransactionField, formula, unitFiledValue);
 
-                    object exResult = AppTransactionFormulaBL.ParseAndEvaluteExpress(rightSideEXpress);
+                    object exResult = AppTransactionFormulaBL.EvaluateByEngineMode(hierarchyTransactionExDto.DictAllTransactionField, formula,
+                        formula, unitFiledValue, false, () => AppTransactionFormulaBL.ParseAndEvaluteExpress(rightSideEXpress));
 
                     Boolean? result = ControlTypeValueConverter.ConvertValueToBoolean(exResult);
 
