@@ -380,13 +380,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("workflow_save_as",
             "Copy a SAVED Workflow into a NEW Workflow with a new name (same as the editor's Save As). The PLATFORM asks the user to confirm; " +
-            "the source Workflow is not changed and unsaved editor changes are not copied. Refused when the name already exists in the target Application. " +
+            "the source Workflow is not changed and unsaved editor changes are not copied. The copy stays under Workflow Management with no Application " +
+            "(Add To App Menu / publish_to_menu assigns Application later). Refused when the name already exists among unassigned Workflows. " +
             "Returns the new workflowTransactionId. Does not run the Workflow and does not add it to a menu.")]
         public async Task<string> SaveAs(
             AgentToolContext context = null,
             [AgentParam("Source Workflow TransactionId; omitted = the Workflow open in the editor.")] int? workflowTransactionId = null,
-            [AgentParam("Name of the NEW Workflow (ask the user; never invent it).", isRequired: true)] string newName = null,
-            [AgentParam("Target Application id; omitted = the source Workflow's Application.")] int? applicationId = null)
+            [AgentParam("Name of the NEW Workflow (ask the user; never invent it).", isRequired: true)] string newName = null)
         {
             try
             {
@@ -396,19 +396,16 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var name = (newName ?? "").Trim();
                 if (name.Length == 0) return ApiIntegrationConfigBL.Fail("newName is required: ask the user for the name of the new Workflow.");
                 if (name.Length > WorkflowChangeApplier.MaxNameChars) return ApiIntegrationConfigBL.Fail($"newName is longer than {WorkflowChangeApplier.MaxNameChars} characters.");
-                int? targetApp = applicationId ?? (dto.SaasApplicationId.HasValue ? Convert.ToInt32(dto.SaasApplicationId) : (int?)null);
-                // Like the editor's Save As dialog, the platform needs a target Application.
-                if (!targetApp.HasValue)
-                    return ApiIntegrationConfigBL.Fail("applicationId is required: this Workflow has no Application of its own. Ask the user which Application the copy belongs to (list_tenant_saas_applications shows the choices).");
-                var problem = CheckTargetApplicationAndName(name, targetApp);
+                // Save As does not assign an Application — same as creating a Workflow under Workflow Management.
+                var problem = CheckTargetApplicationAndName(name, null);
                 if (problem != null) return ApiIntegrationConfigBL.Fail(problem);
 
                 var onAsk = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnAskUser;
                 if (onAsk == null) return ApiIntegrationConfigBL.Fail("No interactive confirmation channel is available in this chat. Nothing was copied.");
                 var evt = new AgentAskUserEvent
                 {
-                    Prompt = $"Save Workflow {tid} '{dto.TransactionName}' as a NEW Workflow '{name}' in Application {targetApp}" +
-                             "?\nThe saved definition is copied; the original is not changed.",
+                    Prompt = $"Save Workflow {tid} '{dto.TransactionName}' as a NEW Workflow '{name}'" +
+                             "?\nThe saved definition is copied under Workflow Management (no Application). The original is not changed.",
                     Mode = "single_choice", Ui = "button_group", Layout = "horizontal",
                     Options = new List<LookupItemDto>
                     {
@@ -423,29 +420,37 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (resp == null || resp.Cancelled || !(sel.Count == 1 && string.Equals(sel[0], "apply", StringComparison.OrdinalIgnoreCase)))
                     return ApiIntegrationConfigBL.Ok(new { copied = false, message = "The user did not confirm. Nothing was copied." });
 
-                var res = App.BL.AppApplicationImportBL.SaveAsOneWorkflowAutomation(tid, "", name, targetApp);
+                var res = App.BL.AppApplicationImportBL.SaveAsOneWorkflowAutomation(tid, "", name, null);
                 if (res == null || res.ValidationResult.HasErrors)
                     return ApiIntegrationConfigBL.Fail("Save As failed: " + FirstErrors(res?.ValidationResult));
 
-                // The platform does not return the new Workflow; find it by name in the target Application.
                 int newId = 0;
-                try
+                if (res.Object?.Id != null)
                 {
-                    var created = (App.BL.AppTransactionBL.RetrieveSaasApplicationWorkflowAutomationList(targetApp) ?? new List<AppTransactionDto>())
-                        .Where(t => t?.Id != null && string.Equals((t.TransactionName ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase))
-                        .Select(t => Convert.ToInt32(t.Id)).OrderByDescending(x => x).FirstOrDefault();
-                    newId = created;
+                    newId = Convert.ToInt32(res.Object.Id);
                 }
-                catch { /* reported below as unknown id */ }
+                else
+                {
+                    // Fallback: find by name among unassigned Workflows if Object was not populated.
+                    try
+                    {
+                        var created = (App.BL.AppTransactionBL.RetrieveSaasApplicationWorkflowAutomationList(null) ?? new List<AppTransactionDto>())
+                            .Where(t => t?.Id != null && string.Equals((t.TransactionName ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase)
+                                        && t.SaasApplicationId == null)
+                            .Select(t => Convert.ToInt32(t.Id)).OrderByDescending(x => x).FirstOrDefault();
+                        newId = created;
+                    }
+                    catch { /* reported below as unknown id */ }
+                }
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     copied = true,
                     sourceWorkflowTransactionId = tid,
                     newWorkflowTransactionId = newId > 0 ? (int?)newId : null,
-                    idNote = newId > 0 ? null : "The copy was created but its id could not be looked up; tell the user to find it by name in the Application.",
+                    idNote = newId > 0 ? null : "The copy was created but its id could not be looked up; tell the user to find it by name under Workflow Management.",
                     name,
-                    applicationId = targetApp,
-                    NextStep = "Tell the user the new Workflow id. Use workflow_get_tasks_hierarchy / workflow_validate on it if asked. The editor stays on the original Workflow."
+                    applicationId = (int?)null,
+                    NextStep = "Tell the user the new Workflow id. Use workflow_get_tasks_hierarchy / workflow_validate on it if asked. Use publish_to_menu later to assign an Application. The editor stays on the original Workflow."
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }

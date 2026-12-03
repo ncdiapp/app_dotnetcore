@@ -150,10 +150,23 @@ namespace App.BL
 
             if (!validationResult.HasErrors)
             {
-                // aOperationCallResult.Object = true;
                 validationResult.Items.Clear();
                 validationResult.Items.Add(new ValidationItem(typeof(AppSecurityUserExDto), "app_querysuccess_Message", ValidationItemType.Message, "Save As Successful. \n"));
 
+                // Return the new Workflow so the editor can open it (and agents can report the new id).
+                int? newWorkflowTransactionId = null;
+                if (importSettingDto?.DictSystemTableOrgIdAndNewId != null
+                    && importSettingDto.DictSystemTableOrgIdAndNewId.TryGetValue("AppTransaction", out var dictOrgAndNew)
+                    && dictOrgAndNew != null
+                    && dictOrgAndNew.TryGetValue(workflowTransactionId, out var mappedNewId))
+                {
+                    newWorkflowTransactionId = mappedNewId;
+                }
+
+                if (newWorkflowTransactionId.HasValue)
+                {
+                    aOperationCallResult.Object = AppTransactionBL.GetHierarchyTranscationFromDatabase(newWorkflowTransactionId.Value);
+                }
             }
 
 
@@ -439,6 +452,8 @@ namespace App.BL
             }
 
 
+            // Save As belongs under Workflow Management only until Add To App Menu.
+            // Always clear inherited SaasApplicationID unless an explicit applicationId is passed.
             if (applicationId.HasValue)
             {
                 query += @"                
@@ -449,11 +464,35 @@ namespace App.BL
 
             ";
             }
+            else
+            {
+                query += @"                
+                UPDATE targetTable set 
+			                SaasApplicationID = NULL
+                FROM [AppTransaction] as targetTable 
+		                WHERE targetTable.Org_TransactionID is not null;
+
+            ";
+            }
+
+            // Save As is a raw SQL copy (bypasses EntityConverter / AssignDbTrackFieldValue).
+            // Stamp Created/Modified on the new AppTransaction rows explicitly.
+            query += @"                
+                UPDATE targetTable set 
+			                AppCreatedDate = GETUTCDATE(),
+                            AppModifiedDate = GETUTCDATE()
+                FROM [AppTransaction] as targetTable 
+		                WHERE targetTable.Org_TransactionID is not null;
+
+            ";
 
 
             query = query.Replace("{workflowTransactionId}", workflowTransactionId.ToString())
-                .Replace("{newWorkflowName}", newWorkflowName)
-                .Replace("{applicationId}", applicationId.Value.ToString());
+                .Replace("{newWorkflowName}", newWorkflowName ?? "");
+            if (applicationId.HasValue)
+            {
+                query = query.Replace("{applicationId}", applicationId.Value.ToString());
+            }
 
             return query;
         }
