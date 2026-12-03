@@ -22,13 +22,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("workflow_get_module_and_task_config_guide",
             "START HERE. Versioned, SECTIONED guide to the Workflow Automation module and every Operation type (results are size-capped, so read it in parts). " +
-            "section: overview (default; lists the 27 supported Operation types, unsupported ones, implemented tools) | traps (known contract traps) | " +
-            "tools (implemented vs planned tool inventory) | edges (edge/condition/identifier semantics) | iteration (shell KEY→External RID preferred; legacy peer-DM reload) | " +
-            "types (needs category: composition|data|messaging|api|importFile) | " +
-            "type (needs actionType; config fields and behaviour of one Operation). Call overview, traps, tools and iteration first; trust them over memory.")]
+            "section: overview (default) | importPaths (Path A Call API on any Transaction/Form vs Path B ApiTableImport — choose BEFORE building tasks) | traps | " +
+            "tools | edges | iteration (shell KEY→External RID preferred; legacy peer-DM reload) | " +
+            "types (needs category) | type (needs actionType). Call overview + importPaths before API import/enrich work; then traps, tools, iteration.")]
         public string GetModuleAndTaskConfigGuide(
             AgentToolContext context = null,
-            [AgentParam("overview | traps | tools | edges | iteration | types | type (default overview).")] string section = null,
+            [AgentParam("overview | importPaths | traps | tools | edges | iteration | types | type (default overview).")] string section = null,
             [AgentParam("Required for section=type, e.g. 42.")] int? actionType = null,
             [AgentParam("Required for section=types: composition | data | messaging | api | importFile.")] string category = null)
         {
@@ -370,6 +369,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return Convert.ToInt32(d.TransferTypeId);
             }
             catch { return null; }
+        }
+
+        /// <summary>True when SettingParameterId is an ApiTableImportSetting (Path B / Type 71).</summary>
+        internal static bool ApiTableImportSettingExists(int settingParameterId)
+        {
+            try
+            {
+                if (settingParameterId <= 0) return false;
+                var dto = App.BL.AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(settingParameterId);
+                if (dto?.Id == null || Convert.ToInt32(dto.Id) != settingParameterId) return false;
+                return string.Equals(
+                    dto.MappingInternalCode,
+                    EmAppIntergrationSettingParameterUsageType.ApiTableImportSetting.ToString(),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
         }
 
         internal static int? ReadHostWorkflowId(AgentToolContext context)

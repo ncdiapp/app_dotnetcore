@@ -20,7 +20,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public const int SchemaVersion = 1;
 
         /// <summary>Bump when the catalog changes so the Agent / UI / tests see a new revision.</summary>
-        public const string ContractRevision = "wf-contract-3";
+        public const string ContractRevision = "wf-contract-4";
 
         public const int CompositionActionType = 200;
         public const int ExecuteSqlActionType = 42;
@@ -165,7 +165,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             ("workflow_get_tasks_hierarchy", "implemented", "Full task tree, edges, parameters of one Workflow."),
             ("workflow_validate", "implemented", "Structural / binding validation of one saved Workflow."),
             ("workflow_get_where_used_by_other_workflows", "implemented", "Which OTHER Workflows run a command of this Workflow through an external Transaction edge (checked automatically before remove_task)."),
-            ("workflow_plan_configuration", "implemented", "Server-built, immutable plan (planRef + planHash + base revision) for ONE Workflow (existing, or a NEW one when the first op is create_workflow): create_workflow, add_task (types 200, 42, 49, 50, 205, 44, 45, 43, 59; 43/59 need dataTransferSettingId — create it first with upsert_data_transfer on the command-owner Transaction), attach_task, attach_external / detach_external (run a command of ANOTHER Transaction), detach, remove_task, reorder, set_edge, set_sql, rename_task, set_binding (existing 43/59 command to an existing Data Transfer setting), add_param / set_param / remove_param (temp parameters; remove refused while this Workflow's commands use it). Writes nothing."),
+            ("workflow_plan_configuration", "implemented", "Server-built, immutable plan for ONE Workflow: create_workflow, add_task (200, 42, 49, 50, 205, 44, 45, 43, 59, 71; 43/59 need dataTransferSettingId; 71 needs restApiDbImportSettingId), attach_task, attach_external / detach_external, detach, remove_task, reorder, set_edge, set_sql, rename_task, set_binding (43/59), add_param / set_param / remove_param. Writes nothing."),
             ("workflow_save_as", "implemented", "Save As: copies a SAVED Workflow into a NEW Workflow with a new name (platform confirmation). The source is not changed."),
             ("workflow_get_configuration_plan", "implemented", "Plan status, preview, created ids, stored result."),
             ("workflow_apply_configuration_plan", "implemented", "Apply a plan; the platform asks the user once (the model cannot approve); verifies hash and unchanged revision; resumable; reads back and validates."),
@@ -180,11 +180,16 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             ("workflow_start_run", "planned", "Show scope and impact, then start after confirmation. Not built."),
             ("workflow_list_run_work_items", "planned", "Work items inside one run. Not built."),
             ("workflow_change_run", "planned", "cancel, resume, retry_failed_items, or resolve_unknown on one run. Not built."),
-            ("integration_*", "planned", "Pipelines, mapping, ID map, resource import."),
+            ("import_cfg_list_api_table_settings", "implemented", "List ApiTableImportSetting rows (Path B)."),
+            ("import_cfg_get_api_table_setting", "implemented", "Get one ApiTableImportSetting (tables, parent API, mapping summary)."),
+            ("import_cfg_create_from_api", "implemented", "Create ApiTableImportSetting from an API Operation sample + generate staging tables (confirm)."),
+            ("import_cfg_ensure_tables", "implemented", "Generate runtime schema + create/alter staging tables for an existing Import Setting (confirm)."),
+            ("import_cfg_test_import", "implemented", "Live-test Import Setting (optional query/path overrides; confirm)."),
+            ("integration_*", "planned", "Broader pipelines, ID map, resource connectors beyond ApiTableImport."),
             ("model_plan_from_api / model_plan_from_query", "planned", "Schema-to-model planning."),
         };
 
-        public static readonly string[] Sections = { "overview", "types", "type", "edges", "traps", "tools", "iteration" };
+        public static readonly string[] Sections = { "overview", "types", "type", "edges", "traps", "tools", "iteration", "importPaths" };
         public static readonly string[] Categories = { "composition", "data", "messaging", "api", "importFile" };
 
         /// <summary>
@@ -212,7 +217,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     head["notOfferedInWorkflow"] = new JArray(NotOfferedInWorkflow.OrderBy(k => k.Key).Select(k => k.Key));
                     head["unsupported"] = UnsupportedNote;
                     head["implementedTools"] = new JArray(ToolInventory.Where(t => t.Status == "implemented").Select(t => t.Tool));
-                    head["hint"] = "Call section=traps, section=tools, and section=iteration before advising on loops; section=type&actionType=N for one operation; section=types&category=... for a group.";
+                    head["hint"] = "Call section=importPaths before choosing API Call vs Import Setting; then traps, tools, iteration; section=type&actionType=N for one operation.";
                     return head;
 
                 case "types":
@@ -307,6 +312,74 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     );
                     return head;
 
+                case "importpaths":
+                    head["title"] = "API data paths — Path A (Call API on any Transaction) vs Path B (ApiTableImport)";
+                    head["decisionGate"] = "Before writing tasks, ask_user which path (or accept an explicit user choice). Recommend using the criteria below; never assume Import.";
+                    head["pathA"] = new JObject
+                    {
+                        ["id"] = "form-callapi-save",
+                        ["name"] = "Path A — Call API on a Transaction Form (then optional Save)",
+                        ["engine"] = "Peer Transaction commands: Call API Operation (59) + Data Transfer mapping (type 4 DM→API with response IsBlankTargetField) + usually Save (49). Workflow often shell-Iterates and attach_external those peer commands.",
+                        ["whatItIs"] = "Use the live Form/Data Model as the working surface. API request params come from Form fields; API response maps back into Form fields; Save persists when the business needs durable rows.",
+                        ["notOnlyImport"] = "Path A is NOT limited to 'build tables from one API and dump data'. Any existing Transaction can Call API to enrich, price, validate, or refresh fields.",
+                        ["examples"] = new JArray(
+                            "Order Form: loop open Orders, Call FX-rate API, write Rate onto each Order, recalculate amounts, Save.",
+                            "Style/Product Form: Call PLM getMaterial with ReferenceId from the Form, map response onto Form units, Save (classic import-shaped use of Path A).",
+                            "Quote Form: Call tax/shipping API with Form address fields; map fees back; leave Save to the user or automate it.",
+                            "Batch refresh: Iteration KEY = existing record PK → External RID loads that record → Call API → Save updates in place."
+                        ),
+                        ["preferWhen"] = new JArray(
+                            "Target is an existing business Transaction/Form (Order, Quote, Style, …), not a greenfield staging dump.",
+                            "Need Form formulas, validation, UI edit, or Save semantics after the API call.",
+                            "Need curated field mapping (subset) rather than full JSON→table staging.",
+                            "API is used to compute/enrich parameters on records that already live in APP."
+                        ),
+                        ["configure"] = new JArray(
+                            "1) Confirm Provider API Operation (api_cfg_*).",
+                            "2) Ensure destination Transaction/Form/fields exist (reuse or propose_schema FULL response when creating a warehouse DM).",
+                            "3) upsert_data_transfer type 4 on the peer TX: query/path/body from fields; response rows IsBlankTargetField=true.",
+                            "4) Peer Composition: optional Assign/Formula → Call API 59 → Save 49; set BatchLoopKeyMapToTransFieldId when KEY is not the root PK.",
+                            "5) Workflow: Iteration Composition + attach_external peer command; workflow_config_one_task IsBatchCommand + real source."
+                        )
+                    };
+                    head["pathB"] = new JObject
+                    {
+                        ["id"] = "api-table-import-setting",
+                        ["name"] = "Path B — ApiTableImportSetting (Type 71) — pure IMPORT",
+                        ["engine"] = "ApiTableImportSetting (MappingInternalCode=ApiTableImportSetting) + Workflow task Import Rest setting (71). Live API → staging tables via SchemaDataSetMapping. TX/Form optional and view-only.",
+                        ["whatItIs"] = "Dedicated import pipeline: design tables from API response nodes, map JSON→columns, Test Import, then loop Type 71 with query/path params (Iteration KEY = field id -1).",
+                        ["examples"] = new JArray(
+                            "Bulk load PLM material headers into PLM___* staging tables for analytics or later sync.",
+                            "Nightly dump of an external catalog API into APP staging with full nested collections."
+                        ),
+                        ["preferWhen"] = new JArray(
+                            "Goal is IMPORT into tables shaped like the API (full or near-full response), not Form business logic.",
+                            "Want Import Setting editor Test Import before Workflow.",
+                            "Nested JSON → multiple tables; avoid hand-building DT field maps for every property.",
+                            "Transaction/Form is only needed later to browse imported rows."
+                        ),
+                        ["configure"] = new JArray(
+                            "1) Confirm Provider API Operation with sample JSON.",
+                            "2) import_cfg_create_from_api → Import Setting + staging tables; import_cfg_test_import with one param.",
+                            "3) Optional create_transaction_from_table + Form/Search for viewing only.",
+                            "4) Workflow: Iteration + Composition + add_task 71 with restApiDbImportSettingId; QueryParamMappingList value -1 = current Iteration KEY (or a Level-1 field id).",
+                            "5) workflow_validate; request_workflow_reload."
+                        )
+                    };
+                    head["recommend"] = new JObject
+                    {
+                        ["defaultImportBulkStaging"] = "pathB",
+                        ["defaultEnrichExistingForms"] = "pathA",
+                        ["ambiguous"] = "ask_user with both options and one-line pros; do not start building tasks until chosen."
+                    };
+                    head["shared"] = new JArray(
+                        "Both need a configured Provider API Operation.",
+                        "Both can use Workflow shell Iteration over a KEY list (DataSet/Search).",
+                        "Do not fake Iteration with Type 42 VALUES.",
+                        "Do not tell users Type 71 only replays sample JSON — it calls the live API."
+                    );
+                    return head;
+
                 default:
                     head["error"] = $"Unknown section '{section}'.";
                     head["sections"] = new JArray(Sections);
@@ -321,12 +394,13 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         {
             "Execute SQL (42) reads NotificationMessage; the legacy builder wrote ActionAttribute.SqlStatement, so such tasks run with empty SQL.",
             "Call API (59) needs DataTransferSettingId: that setting is the API payload/response mapping for the same task. Execute Data Transfer (43) is a different task type (run a setting alone, often DM↔DM). Do not add Type 43 after Type 59 for the same API import. Read bindings back after any save.",
-            "Import Rest setting (71) runs on saved sample JSON, not live data.",
+            "Import Rest setting (71) runs LIVE ApiTableImportSetting (FromAPIToDatabase). Bind ActionAttribute.RestApiDbImportSettingId; map query/path via QueryParamMappingList/PathParamMappingList (field id, or -1 = current Iteration KEY). Do not claim it only replays sample JSON.",
+            "API path choice: Path A = Call API (59) on any Transaction Form (enrich/FX/tax/import-shaped Save). Path B = ApiTableImportSetting + Type 71 (pure staging IMPORT). Read section=importPaths; ask_user when ambiguous.",
             "Composition order is ChildActionList.Sort, not ActionFlowOrder.",
             "Edges with empty CommandDisplay are skipped by the executor.",
             "A Command defined in the workflow but not referenced by any reachable Composition never runs (orphan); do not describe it as a child of the root.",
             "Configuration writes are ONLY workflow_plan_configuration then workflow_apply_configuration_plan. The plan is immutable and bound to planRef, planHash, the user and the Workflow revision; the platform asks the user once at apply time. Never pass or claim a confirmed flag, and never say a change was made before workflow_apply_configuration_plan returned applied=true.",
-            "A plan can create tasks of types 200, 42, 49, 50, 205, 44, 45, 43 and 59, but only Composition (200) and Execute SQL (42) are configured by the plan (SQL); types 43 (Execute Data Transfer) and 59 (Call API Operation) additionally need an EXISTING dataTransferSettingId (add_task or set_binding); every other type is created with defaults, and its detailed settings are then set with workflow_config_one_task (one confirmed change per command, option rules as in the Operation editor); anything workflow_config_one_task cannot express must be completed by the user in the Workflow editor. Parameters: add_param (new temp text parameter), set_param (display name, default value, batch log description) and remove_param (temp or UserDefined* parameters only; refused while this Workflow's own commands still use it; other Workflows, Data Transfer mappings and Scheduler are not checked) are supported on an existing Workflow; changing types and adding built-in columns are not. workflow_save_as copies a saved Workflow to a new name. A NEW Workflow is created by a plan whose FIRST op is create_workflow {name, applicationId?} (workflowTransactionId omitted); the same plan can then add tasks under its root. Creating needs the same single platform confirmation and is refused when a Workflow with that name already exists or the chat is bound to an open Workflow.",
+            "A plan can create tasks of types 200, 42, 49, 50, 205, 44, 45, 43, 59 and 71. Composition (200) and Execute SQL (42) get SQL from the plan; 43/59 need an EXISTING dataTransferSettingId; 71 (Import Rest setting) needs an EXISTING restApiDbImportSettingId (ApiTableImportSetting). Other defaults are finished with workflow_config_one_task (e.g. QueryParamMappingList for 71, Iteration flags). Parameters: add_param / set_param / remove_param as before. workflow_save_as copies a saved Workflow. create_workflow as first plan op creates a new Workflow under one confirmation.",
             "attach_external {transaction, task} runs a command of ANOTHER Transaction (the command must exist there); it runs in a new-record context with an empty record key. detach_external only removes the edge. reorder is not supported on a parent that has external edges.",
             "remove_task permanently deletes the command. Plans refuse it while another Workflow runs the command through an external Transaction edge (workflow_get_where_used_by_other_workflows shows them) or when that check cannot run; Scheduler tasks and menus are not checked. Prefer detach unless the user asked to delete.",
             "Iteration dual path: (1) PREFERRED shell — IsBatchCommand on Workflow Composition; DataSet/Search yields KEYs; each tick keeps Workflow form context and passes KEY as TransactionRId to External children (BatchCommandIterationRecordKey). Style/Product commands must NOT query the whole KEY list. (2) LEGACY peer-DM — IsBatchCommand on Style/Product Composition still reloads that DM by KEY then runs internal children (unchanged).",

@@ -1620,6 +1620,28 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             if (dtSettingId.HasValue)
                 cmd.DataTransferSettingId = dtSettingId.Value > 0 ? dtSettingId : null;
 
+            // Import Rest setting (71): RestApiDbImportSettingId + optional query/path maps (agents often pass top-level).
+            var restImportId = FirstNullableInt(jo,
+                "restApiDbImportSettingId", "RestApiDbImportSettingId",
+                "apiTableImportSettingId", "ApiTableImportSettingId");
+            if (restImportId.HasValue)
+                attr.RestApiDbImportSettingId = restImportId.Value > 0 ? restImportId : null;
+
+            if (TryGetTokenIgnoreCase(jo, "queryParamMappings", out var qMapTok)
+                || TryGetTokenIgnoreCase(jo, "queryParamMappingList", out qMapTok)
+                || TryGetTokenIgnoreCase(jo, "QueryParamMappingList", out qMapTok))
+            {
+                if (TryCoerceParamMappingList(qMapTok, out var qList))
+                    attr.QueryParamMappingList = qList;
+            }
+            if (TryGetTokenIgnoreCase(jo, "pathParamMappings", out var pMapTok)
+                || TryGetTokenIgnoreCase(jo, "pathParamMappingList", out pMapTok)
+                || TryGetTokenIgnoreCase(jo, "PathParamMappingList", out pMapTok))
+            {
+                if (TryCoerceParamMappingList(pMapTok, out var pList))
+                    attr.PathParamMappingList = pList;
+            }
+
             // UI: Need To Open Form (Execute Data Transfer / related) → ActionAttribute.IsNeedToOpenNewForm
             var openNewForm = FirstNullableBool(jo,
                 "isNeedToOpenNewForm", "IsNeedToOpenNewForm",
@@ -1733,6 +1755,45 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (int.TryParse(tok.ToString(), out var v)) return v;
             }
             return null;
+        }
+
+        /// <summary>
+        /// Accepts {"referenceid":-1} object or [{key,value}] / [{Key,Value}] arrays into Query/Path mapping lists.
+        /// </summary>
+        static bool TryCoerceParamMappingList(JToken tok, out List<KeyValuePair<string, int?>> list)
+        {
+            list = null;
+            if (tok == null || tok.Type == JTokenType.Null) return false;
+            list = new List<KeyValuePair<string, int?>>();
+            if (tok is JObject jo)
+            {
+                foreach (var p in jo.Properties())
+                {
+                    if (string.IsNullOrWhiteSpace(p.Name)) continue;
+                    int? fid = null;
+                    if (p.Value != null && p.Value.Type != JTokenType.Null
+                        && int.TryParse(p.Value.ToString(), out var v))
+                        fid = v;
+                    list.Add(new KeyValuePair<string, int?>(p.Name, fid));
+                }
+                return true;
+            }
+            if (tok is JArray arr)
+            {
+                foreach (var item in arr.OfType<JObject>())
+                {
+                    var name = (item["key"] ?? item["Key"] ?? item["name"] ?? item["Name"])?.ToString();
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    int? fid = null;
+                    var valTok = item["value"] ?? item["Value"] ?? item["fieldId"] ?? item["FieldId"];
+                    if (valTok != null && valTok.Type != JTokenType.Null && int.TryParse(valTok.ToString(), out var v))
+                        fid = v;
+                    list.Add(new KeyValuePair<string, int?>(name, fid));
+                }
+                return true;
+            }
+            list = null;
+            return false;
         }
 
         static bool? FirstNullableBool(JObject jo, params string[] keys)

@@ -45,6 +45,12 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         [JsonProperty("defaultValue", NullValueHandling = NullValueHandling.Ignore)] public string DefaultValue { get; set; }
         /// <summary>add_task (types 43 / 59) and set_binding: the Data Transfer setting the command executes.</summary>
         [JsonProperty("dataTransferSettingId", NullValueHandling = NullValueHandling.Ignore)] public int? DataTransferSettingId { get; set; }
+        /// <summary>add_task type 71: ApiTableImportSetting SettingParameterId (RestApiDbImportSettingId).</summary>
+        [JsonProperty("restApiDbImportSettingId", NullValueHandling = NullValueHandling.Ignore)] public int? RestApiDbImportSettingId { get; set; }
+        /// <summary>add_task type 71 optional: JSON object of API query param name → transaction field id (or -1 = Iteration KEY).</summary>
+        [JsonProperty("queryParamMappingsJson", NullValueHandling = NullValueHandling.Ignore)] public string QueryParamMappingsJson { get; set; }
+        /// <summary>add_task type 71 optional: JSON object of API path param name → transaction field id (or -1 = Iteration KEY).</summary>
+        [JsonProperty("pathParamMappingsJson", NullValueHandling = NullValueHandling.Ignore)] public string PathParamMappingsJson { get; set; }
         /// <summary>add_param / set_param: "Mapping To Batch Log Description" (the value is part of the batch description).</summary>
         [JsonProperty("batchLogDescription", NullValueHandling = NullValueHandling.Ignore)] public bool? BatchLogDescription { get; set; }
         /// <summary>upsert_start_trigger: HH:mm. The platform creates a Windows scheduled task; it does not accept an arbitrary command.</summary>
@@ -81,6 +87,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public Func<int, bool> DataTransferSettingExists { get; set; }
         /// <summary>Optional: return TransferTypeId of a Data Transfer setting (for Call API vs Api→DM checks).</summary>
         public Func<int, int?> DataTransferSettingTransferType { get; set; }
+        /// <summary>True when SettingParameterId is an ApiTableImportSetting (required for add_task 71).</summary>
+        public Func<int, bool> ApiTableImportSettingExists { get; set; }
         /// <summary>Application the Workflow already belongs to. publish_to_menu cannot move it to a different one.</summary>
         public int? CurrentApplicationId { get; set; }
     }
@@ -113,6 +121,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             public string Description { get; set; }
             public string Sql { get; set; }
             public int? DataTransferSettingId { get; set; }
+            public int? RestApiDbImportSettingId { get; set; }
+            public string QueryParamMappingsJson { get; set; }
+            public string PathParamMappingsJson { get; set; }
         }
     }
 
@@ -136,7 +147,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             // no configuration of their own (they act on the Workflow's own data / model settings)
             49, 50, 205, 44, 45,
             // need a Data Transfer setting (dataTransferSettingId)
-            WorkflowContractCatalog.ExecuteDataTransferActionType, WorkflowContractCatalog.CallApiOperationActionType
+            WorkflowContractCatalog.ExecuteDataTransferActionType, WorkflowContractCatalog.CallApiOperationActionType,
+            // need RestApiDbImportSettingId (ApiTableImportSetting)
+            WorkflowContractCatalog.RestApiImportActionType
         };
 
         /// <summary>Types that run a Data Transfer setting and therefore need dataTransferSettingId.</summary>
@@ -307,6 +320,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 return "sql is only valid for Execute SQL (42).";
             if (op.Sql != null && op.Sql.Length > MaxSqlChars) return $"sql is longer than {MaxSqlChars} characters.";
             var isBinding = BindingActionTypes.Contains(op.ActionType.Value);
+            var isRestImport = op.ActionType.Value == WorkflowContractCatalog.RestApiImportActionType;
             if (isBinding)
             {
                 var bindErr = CheckBinding(op.DataTransferSettingId, options, op.ActionType);
@@ -314,6 +328,25 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             }
             else if (op.DataTransferSettingId.HasValue)
                 return "dataTransferSettingId is only valid for Execute Data Transfer (43) and Call API Operation (59).";
+            if (isRestImport)
+            {
+                var importErr = CheckRestApiImportBinding(op.RestApiDbImportSettingId, options);
+                if (importErr != null) return importErr;
+            }
+            else if (op.RestApiDbImportSettingId.HasValue
+                     || !string.IsNullOrWhiteSpace(op.QueryParamMappingsJson)
+                     || !string.IsNullOrWhiteSpace(op.PathParamMappingsJson))
+                return "restApiDbImportSettingId / queryParamMappingsJson / pathParamMappingsJson are only valid for Import Rest setting (71).";
+
+            List<KeyValuePair<string, int?>> queryMaps = null;
+            List<KeyValuePair<string, int?>> pathMaps = null;
+            if (isRestImport)
+            {
+                if (!TryParseParamMappings(op.QueryParamMappingsJson, "queryParamMappingsJson", out queryMaps, out var qErr))
+                    return qErr;
+                if (!TryParseParamMappings(op.PathParamMappingsJson, "pathParamMappingsJson", out pathMaps, out var pErr))
+                    return pErr;
+            }
 
             var parent = ResolveComposition(cmds, op.Parent, res, out var parentErr);
             if (parent == null) return parentErr;
@@ -348,19 +381,30 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             cmd.Description = op.Description;
             if (op.ActionType == WorkflowContractCatalog.ExecuteSqlActionType) cmd.NotificationMessage = op.Sql ?? "";
             if (isBinding) cmd.DataTransferSettingId = op.DataTransferSettingId;
+            cmd.ActionAttribute ??= new AppActionAttributeDto();
+            if (isRestImport)
+            {
+                cmd.ActionAttribute.RestApiDbImportSettingId = op.RestApiDbImportSettingId;
+                if (queryMaps != null) cmd.ActionAttribute.QueryParamMappingList = queryMaps;
+                if (pathMaps != null) cmd.ActionAttribute.PathParamMappingList = pathMaps;
+            }
             int cid = IdOf(cmd);
             res.KeyToId[op.Key] = cid;
             res.NewTasks.Add(new WorkflowChangeResult.NewTask
             {
                 Key = op.Key, TempId = cid, Name = cmd.Name, ActionType = op.ActionType.Value, Description = op.Description, Sql = op.Sql,
-                DataTransferSettingId = isBinding ? op.DataTransferSettingId : null
+                DataTransferSettingId = isBinding ? op.DataTransferSettingId : null,
+                RestApiDbImportSettingId = isRestImport ? op.RestApiDbImportSettingId : null,
+                QueryParamMappingsJson = isRestImport ? op.QueryParamMappingsJson : null,
+                PathParamMappingsJson = isRestImport ? op.PathParamMappingsJson : null
             });
 
             var edge = InsertEdge(parent, cmd, op.Position, op);
             cmd.ActionFlowOrder = edge.Sort;
             summary = $"{(created ? "Create" : "Reuse created")} task '{cmd.Name}' ({WorkflowContractCatalog.NameOf(op.ActionType.Value)}, key {op.Key}) under {Describe(parent)} at Sort {edge.Sort}" +
                       FlagText(edge) + (op.Sql != null ? $"; SQL: {SqlPreview(op.Sql)}" : "") +
-                      (isBinding ? $"; runs Data Transfer setting {op.DataTransferSettingId}" : "") + ".";
+                      (isBinding ? $"; runs Data Transfer setting {op.DataTransferSettingId}" : "") +
+                      (isRestImport ? $"; Import Setting {op.RestApiDbImportSettingId}" : "") + ".";
             return null;
         }
 
@@ -700,6 +744,56 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     return $"Call API Operation (59) requires Data Transfer transferTypeId=4 (DataModel→Api / After Publish = response→current form). Setting {dataTransferSettingId.Value} is transferTypeId={tt?.ToString() ?? "unknown"}. Type 3 Api→DM cannot be bound to Call API (empty mapping UI).";
             }
             return null;
+        }
+
+        private static string CheckRestApiImportBinding(int? restApiDbImportSettingId, WorkflowChangeOptions options)
+        {
+            if (!restApiDbImportSettingId.HasValue || restApiDbImportSettingId.Value <= 0)
+                return "restApiDbImportSettingId is required for Import Rest setting (71): create the ApiTableImportSetting with import_cfg_create_from_api first, then pass its SettingParameterId.";
+            if (options?.ApiTableImportSettingExists == null)
+                return "the ApiTableImportSetting cannot be verified in this context.";
+            if (!options.ApiTableImportSettingExists(restApiDbImportSettingId.Value))
+                return $"SettingParameterId {restApiDbImportSettingId.Value} is not an ApiTableImportSetting (MappingInternalCode=ApiTableImportSetting). Use import_cfg_list_api_table_settings / import_cfg_create_from_api.";
+            return null;
+        }
+
+        /// <summary>
+        /// Parses {"referenceid":-1,"tab":4375} into Query/Path param mappings.
+        /// Field id -1 = current Iteration KEY (AppTransactionCommandBL.IterationLoopKeyMappingFieldId).
+        /// </summary>
+        internal static bool TryParseParamMappings(string json, string fieldName, out List<KeyValuePair<string, int?>> maps, out string error)
+        {
+            maps = null;
+            error = null;
+            if (string.IsNullOrWhiteSpace(json)) return true;
+            try
+            {
+                var jo = Newtonsoft.Json.Linq.JObject.Parse(json);
+                maps = new List<KeyValuePair<string, int?>>();
+                foreach (var p in jo.Properties())
+                {
+                    if (string.IsNullOrWhiteSpace(p.Name)) continue;
+                    if (p.Value == null || p.Value.Type == Newtonsoft.Json.Linq.JTokenType.Null)
+                    {
+                        maps.Add(new KeyValuePair<string, int?>(p.Name, null));
+                        continue;
+                    }
+                    if (!int.TryParse(p.Value.ToString(), out var fid))
+                    {
+                        error = $"{fieldName}.{p.Name} must be an integer field id (or -1 for Iteration KEY).";
+                        maps = null;
+                        return false;
+                    }
+                    maps.Add(new KeyValuePair<string, int?>(p.Name, fid));
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = $"{fieldName} must be a JSON object of paramName→fieldId: " + ex.Message;
+                maps = null;
+                return false;
+            }
         }
 
         private static string SetBinding(List<AppProjectWorkFlowActionExDto> cmds, WorkflowChangeOp op, WorkflowChangeResult res, WorkflowChangeOptions options, out string summary)
