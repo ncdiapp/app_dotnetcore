@@ -392,28 +392,25 @@ export function BatchCommandSettingSection(props: {
     <>
       <div className="flex flex-col gap-2 min-w-0">
           <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
-            <label className={`text-xs ${theme.label}`}>Is Iteration Task</label>
-            <label className="flex items-center gap-2 text-xs">
-              <input
-                type="checkbox"
-                checked={!!action.ActionAttribute?.IsBatchCommand}
-                onChange={(e) => {
-                  action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
-                  action.ActionAttribute.IsBatchCommand = e.target.checked;
-                  if (e.target.checked && !action.ActionAttribute.BatchCommandSourceFromType) {
-                    action.ActionAttribute.BatchCommandSourceFromType = 1;
-                  }
-                  onMarkChange();
-                }}
-              />
-              <span className={theme.label}>Enable</span>
-            </label>
+            <label className={`text-xs ${theme.label}`}>Is Iteration Main Loop Task</label>
+            <input
+              type="checkbox"
+              checked={!!action.ActionAttribute?.IsBatchCommand}
+              onChange={(e) => {
+                action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
+                action.ActionAttribute.IsBatchCommand = e.target.checked;
+                if (e.target.checked && !action.ActionAttribute.BatchCommandSourceFromType) {
+                  action.ActionAttribute.BatchCommandSourceFromType = 1;
+                }
+                onMarkChange();
+              }}
+            />
           </div>
 
           {action.ActionAttribute?.IsBatchCommand ? (
             <div className="flex flex-col gap-2">
               <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
-                <label className={`text-xs ${theme.label}`}>Iteration Task Source Type</label>
+                <label className={`text-xs ${theme.label}`}>Iteration Source Type</label>
                 <select
                   className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
                   value={Number(action.ActionAttribute?.BatchCommandSourceFromType ?? 1)}
@@ -435,10 +432,12 @@ export function BatchCommandSettingSection(props: {
                 </select>
               </div>
 
+             
+
               {Number(action.ActionAttribute?.BatchCommandSourceFromType ?? 1) === Number(batchSourceFromEnum?.DataSet ?? 1) ? (
                 <>
                   <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
-                    <label className={`text-xs ${theme.label}`}>Iteration Task DataSet</label>
+                    <label className={`text-xs ${theme.label}`}>Iteration DataSet</label>
                     <div className="flex items-center gap-2 min-w-0">
                       <button
                         type="button"
@@ -489,7 +488,7 @@ export function BatchCommandSettingSection(props: {
 
                   {!!action.ActionAttribute?.BatchCommandDataSetId ? (
                     <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
-                      <label className={`text-xs ${theme.label}`}>Iteration Task TransactionRId DataSet Field</label>
+                      <label className={`text-xs ${theme.label}`}>Iteration Loop Key DataSet Field</label>
                       <select
                         className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
                         value={action.ActionAttribute?.BatchCommandSourceDataSetFieldName ?? ''}
@@ -516,7 +515,7 @@ export function BatchCommandSettingSection(props: {
               {Number(action.ActionAttribute?.BatchCommandSourceFromType ?? 1) === Number(batchSourceFromEnum?.Search ?? 2) ? (
                 <>
                   <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
-                    <label className={`text-xs ${theme.label}`}>Iteration Task Search</label>
+                    <label className={`text-xs ${theme.label}`}>Iteration Search</label>
                     <div className="w-full max-w-72 min-w-0">
                       <div className="flex items-stretch w-full">
                         <div
@@ -581,7 +580,7 @@ export function BatchCommandSettingSection(props: {
 
                   {!!action.ActionAttribute?.BatchCommandSearchId ? (
                     <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
-                      <label className={`text-xs ${theme.label}`}>Iteration Task TransactionRId View Field</label>
+                      <label className={`text-xs ${theme.label}`}>Iteration Loop Key View Field</label>
                       <select
                         className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
                         value={action.ActionAttribute?.BatchCommandSourceViewFieldId ?? ''}
@@ -610,7 +609,7 @@ export function BatchCommandSettingSection(props: {
 
               {Number(action.ActionAttribute?.BatchCommandSourceFromType ?? 1) === Number(batchSourceFromEnum?.ChildUnit ?? 3) ? (
                 <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-center gap-2 py-1">
-                  <label className={`text-xs ${theme.label}`}>Iteration Task Source Unit</label>
+                  <label className={`text-xs ${theme.label}`}>Iteration Source Unit</label>
                   <select
                     className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
                     value={action.ActionAttribute?.ForeachLoopSourceUnitId ?? ''}
@@ -630,6 +629,7 @@ export function BatchCommandSettingSection(props: {
                   </select>
                 </div>
               ) : null}
+
             </div>
           ) : null}
       </div>

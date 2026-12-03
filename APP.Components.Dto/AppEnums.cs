@@ -53,9 +53,6 @@ namespace APP.Components.Dto
         ApiUploadFtpPassword = 33,
 
         CurrentUserIPAddress = 34,
-
-        /// <summary>Current Iteration / Batch loop KEY (shell or peer-DM). Formula/SQL token: [IterationKey].</summary>
-        IterationKey = 35,
     }
 
     public enum EmAppMessagePlaceHolderToken
@@ -84,11 +81,6 @@ namespace APP.Components.Dto
         CurrentUserId = 201,
         CurrentPartnerId = 202,
         Today = 301,
-
-        /// <summary>Current Iteration / Batch loop KEY. SQL/message token: [IterationKey].</summary>
-        IterationKey = 203,
-
-
     }
 
     public enum EmAppTransactionCommandSystemParameterToken
@@ -97,7 +89,6 @@ namespace APP.Components.Dto
         CurrentUserName = 2,
         TF = 9,//TransactionField
         GlobalTF = 10,//GlobalTransactionField
-        IterationKey = 11,
     }
 
 

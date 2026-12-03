@@ -7,6 +7,7 @@ using APP.Framework.Communication;
 using ExchangeBL;
 using Microsoft.AspNetCore.Mvc;
 using AppAI.Web.Controllers.Base;
+using AppAI.Web.Models;
 
 namespace AppAI.Web.Controllers;
 
@@ -406,6 +407,25 @@ public class IntegrationController : SecureBaseController
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Live API table import with optional query/path/header overrides (ApiTableImportSetting).
+    /// JsonFileTableImportSetting ignores runtime params and still imports JsonSampleData.
+    /// </summary>
+    [HttpPost]
+    public OperationCallResult<bool> ExecuteApiTableImportSettingWithParameters([FromBody] ExecuteApiTableImportRequest request)
+    {
+        if (request?.ImportSettingId == null)
+        {
+            return null;
+        }
+
+        return AppIntergrationSettingBL.ExecuteDataImportOnJsonFileTableImportSetting(
+            request.ImportSettingId,
+            request.QueryParams,
+            request.PathParams,
+            request.Headers);
     }
 
     [HttpGet]

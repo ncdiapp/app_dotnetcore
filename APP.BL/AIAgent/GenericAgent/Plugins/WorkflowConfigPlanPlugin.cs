@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -35,7 +35,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "To CREATE a new Workflow make the FIRST operation create_workflow {name,applicationId?} and omit workflowTransactionId: the new Workflow gets the " +
             "default parameters and a root Composition, and the following operations (add_task with parent omitted = root, ...) configure it in the same plan. " +
             "Tasks are referenced by command id or by the key of an earlier add_task. Operations: " +
-            "create_workflow {name,applicationId?} (first op only) | attach_external {transaction,task,parent?,position?,skip?,continueOnError?,predictValue?} (run a command of ANOTHER Transaction; task = its command id) | detach_external {transaction,task,parent?} | add_task {key,name,actionType(200|42|49|50|205|44|45|43|59),parent?,position?,sql?(42),dataTransferSettingId?(required for 43/59),skip?,continueOnError?,predictValue?,description?} | " +
+            "create_workflow {name,applicationId?} (first op only) | attach_external {transaction,task,parent?,position?,skip?,continueOnError?,predictValue?} (run a command of ANOTHER Transaction; task = its command id) | detach_external {transaction,task,parent?} | add_task {key,name,actionType(200|42|49|50|205|44|45|43|59|71),parent?,position?,sql?(42),dataTransferSettingId?(required for 43/59),restApiDbImportSettingId?(required for 71),queryParamMappingsJson?/pathParamMappingsJson? (71; {\"referenceid\":-1}=Iteration KEY),skip?,continueOnError?,predictValue?,description?} | " +
             "attach_task {task,parent?,position?,skip?,continueOnError?,predictValue?} (re-attach an existing/orphan command) | " +
             "detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | " +
             "set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name} | " +
@@ -88,7 +88,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
 
                 var simulated = WorkflowChangeApplier.Clone(commands);
-                var change = WorkflowChangeApplier.Apply(simulated, ops, new WorkflowChangeOptions { ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
+                var change = WorkflowChangeApplier.Apply(simulated, ops, new WorkflowChangeOptions { ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, ApiTableImportSettingExists = WorkflowConfigPlugin.ApiTableImportSettingExists, Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
                 if (!change.Ok) return ApiIntegrationConfigBL.Fail(change.Error);
 
                 var removalErr = CheckRemovalReferences(context, tid, change.RemovedCommandIds);
@@ -221,12 +221,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         [AgentTool("workflow_config_one_task",
             "Configure the DETAILS of ONE existing command (task) of the Workflow with the same option rules as the Operation editor: " +
             "SQL (42, notificationMessage), Command Formula (57, optionsJson.executionFormulaUI), Execute Data Transfer / Call API (43 / 59, optionsJson.dataTransferSettingId of a setting that belongs to THIS Workflow), " +
+            "Import Rest setting (71): optionsJson.restApiDbImportSettingId + queryParamMappings/pathParamMappings ({paramName:fieldId}; -1 = Iteration KEY), " +
             "Send Message / SMS (60-63: notificationSubject, notificationMessage, destination field ids, messageTemplateId), Navigate To Search (53, linkedSearchId), Print From Message Template (74, messageTemplateId), " +
             "flags linkToUI / isShowOnTopMenu / isAutoExecuteOnFormOpen / isNeedToOpenNewForm, and actionAttribute{...}. " +
             "Iteration (batch) via actionAttribute: IsBatchCommand, BatchCommandSourceFromType (1 DataSet / 2 Search / 3 ChildUnit), " +
             "BatchCommandDataSetId + BatchCommandSourceDataSetFieldName (KEY column; preferred on Workflow shell Composition → External RID), " +
             "or BatchCommandSearchId + BatchCommandSourceViewFieldId, or ForeachLoopSourceUnitId. " +
             "Preferred: shell Iteration on Workflow + attach_external peer commands (KEY→External RID). Legacy: peer-DM Iteration reloads that DM by KEY. Read section=iteration. " +
+            "API path choice: section=importPaths — Path A Call API on any Form vs Path B ApiTableImport Type 71. " +
             "It never creates or deletes a command and never changes type, name, order or children: use workflow_plan_configuration for structure. " +
             "Read the current values first with workflow_get_one_task_config. The PLATFORM shows the user the before/after changes and asks to confirm. " +
             "Never invent field ids, setting ids or template ids; resolve them from the definition / parameters or ask the user. Does not run the command.")]
@@ -380,13 +382,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("workflow_save_as",
             "Copy a SAVED Workflow into a NEW Workflow with a new name (same as the editor's Save As). The PLATFORM asks the user to confirm; " +
-            "the source Workflow is not changed and unsaved editor changes are not copied. Refused when the name already exists in the target Application. " +
+            "the source Workflow is not changed and unsaved editor changes are not copied. The copy stays under Workflow Management with no Application " +
+            "(Add To App Menu / publish_to_menu assigns Application later). Refused when the name already exists among unassigned Workflows. " +
             "Returns the new workflowTransactionId. Does not run the Workflow and does not add it to a menu.")]
         public async Task<string> SaveAs(
             AgentToolContext context = null,
             [AgentParam("Source Workflow TransactionId; omitted = the Workflow open in the editor.")] int? workflowTransactionId = null,
-            [AgentParam("Name of the NEW Workflow (ask the user; never invent it).", isRequired: true)] string newName = null,
-            [AgentParam("Target Application id; omitted = the source Workflow's Application.")] int? applicationId = null)
+            [AgentParam("Name of the NEW Workflow (ask the user; never invent it).", isRequired: true)] string newName = null)
         {
             try
             {
@@ -396,19 +398,16 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var name = (newName ?? "").Trim();
                 if (name.Length == 0) return ApiIntegrationConfigBL.Fail("newName is required: ask the user for the name of the new Workflow.");
                 if (name.Length > WorkflowChangeApplier.MaxNameChars) return ApiIntegrationConfigBL.Fail($"newName is longer than {WorkflowChangeApplier.MaxNameChars} characters.");
-                int? targetApp = applicationId ?? (dto.SaasApplicationId.HasValue ? Convert.ToInt32(dto.SaasApplicationId) : (int?)null);
-                // Like the editor's Save As dialog, the platform needs a target Application.
-                if (!targetApp.HasValue)
-                    return ApiIntegrationConfigBL.Fail("applicationId is required: this Workflow has no Application of its own. Ask the user which Application the copy belongs to (list_tenant_saas_applications shows the choices).");
-                var problem = CheckTargetApplicationAndName(name, targetApp);
+                // Save As does not assign an Application — same as creating a Workflow under Workflow Management.
+                var problem = CheckTargetApplicationAndName(name, null);
                 if (problem != null) return ApiIntegrationConfigBL.Fail(problem);
 
                 var onAsk = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnAskUser;
                 if (onAsk == null) return ApiIntegrationConfigBL.Fail("No interactive confirmation channel is available in this chat. Nothing was copied.");
                 var evt = new AgentAskUserEvent
                 {
-                    Prompt = $"Save Workflow {tid} '{dto.TransactionName}' as a NEW Workflow '{name}' in Application {targetApp}" +
-                             "?\nThe saved definition is copied; the original is not changed.",
+                    Prompt = $"Save Workflow {tid} '{dto.TransactionName}' as a NEW Workflow '{name}'" +
+                             "?\nThe saved definition is copied under Workflow Management (no Application). The original is not changed.",
                     Mode = "single_choice", Ui = "button_group", Layout = "horizontal",
                     Options = new List<LookupItemDto>
                     {
@@ -423,29 +422,37 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (resp == null || resp.Cancelled || !(sel.Count == 1 && string.Equals(sel[0], "apply", StringComparison.OrdinalIgnoreCase)))
                     return ApiIntegrationConfigBL.Ok(new { copied = false, message = "The user did not confirm. Nothing was copied." });
 
-                var res = App.BL.AppApplicationImportBL.SaveAsOneWorkflowAutomation(tid, "", name, targetApp);
+                var res = App.BL.AppApplicationImportBL.SaveAsOneWorkflowAutomation(tid, "", name, null);
                 if (res == null || res.ValidationResult.HasErrors)
                     return ApiIntegrationConfigBL.Fail("Save As failed: " + FirstErrors(res?.ValidationResult));
 
-                // The platform does not return the new Workflow; find it by name in the target Application.
                 int newId = 0;
-                try
+                if (res.Object?.Id != null)
                 {
-                    var created = (App.BL.AppTransactionBL.RetrieveSaasApplicationWorkflowAutomationList(targetApp) ?? new List<AppTransactionDto>())
-                        .Where(t => t?.Id != null && string.Equals((t.TransactionName ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase))
-                        .Select(t => Convert.ToInt32(t.Id)).OrderByDescending(x => x).FirstOrDefault();
-                    newId = created;
+                    newId = Convert.ToInt32(res.Object.Id);
                 }
-                catch { /* reported below as unknown id */ }
+                else
+                {
+                    // Fallback: find by name among unassigned Workflows if Object was not populated.
+                    try
+                    {
+                        var created = (App.BL.AppTransactionBL.RetrieveSaasApplicationWorkflowAutomationList(null) ?? new List<AppTransactionDto>())
+                            .Where(t => t?.Id != null && string.Equals((t.TransactionName ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase)
+                                        && t.SaasApplicationId == null)
+                            .Select(t => Convert.ToInt32(t.Id)).OrderByDescending(x => x).FirstOrDefault();
+                        newId = created;
+                    }
+                    catch { /* reported below as unknown id */ }
+                }
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     copied = true,
                     sourceWorkflowTransactionId = tid,
                     newWorkflowTransactionId = newId > 0 ? (int?)newId : null,
-                    idNote = newId > 0 ? null : "The copy was created but its id could not be looked up; tell the user to find it by name in the Application.",
+                    idNote = newId > 0 ? null : "The copy was created but its id could not be looked up; tell the user to find it by name under Workflow Management.",
                     name,
-                    applicationId = targetApp,
-                    NextStep = "Tell the user the new Workflow id. Use workflow_get_tasks_hierarchy / workflow_validate on it if asked. The editor stays on the original Workflow."
+                    applicationId = (int?)null,
+                    NextStep = "Tell the user the new Workflow id. Use workflow_get_tasks_hierarchy / workflow_validate on it if asked. Use publish_to_menu later to assign an Application. The editor stays on the original Workflow."
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
@@ -554,7 +561,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 // Dry run on a clone: the real application below runs the identical code.
                 var sim = WorkflowChangeApplier.Clone(commands);
-                var simResult = WorkflowChangeApplier.Apply(sim, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
+                var simResult = WorkflowChangeApplier.Apply(sim, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, ApiTableImportSettingExists = WorkflowConfigPlugin.ApiTableImportSettingExists, Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
                 if (!simResult.Ok) return ApiIntegrationConfigBL.Fail("The plan no longer applies cleanly: " + simResult.Error);
 
                 // Callers in other Workflows may have been added since the plan was built: check again before anything is written.
@@ -657,7 +664,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var publishOp = ops.FirstOrDefault(o => string.Equals(o.Op, "publish_to_menu", StringComparison.OrdinalIgnoreCase));
                 if (publishOp?.ApplicationId != null && fresh.SaasApplicationId == null)
                     fresh.SaasApplicationId = publishOp.ApplicationId;
-                var real = WorkflowChangeApplier.Apply(freshCommands, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, Parameters = freshParams });
+                var real = WorkflowChangeApplier.Apply(freshCommands, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, ApiTableImportSettingExists = WorkflowConfigPlugin.ApiTableImportSettingExists, Parameters = freshParams });
                 if (!real.Ok) return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial, "Applying the operations failed: " + real.Error);
                 var paramsWritten = freshParams == null ? 0 : WorkflowParameterModel.WriteBack(fresh, freshParams);
 
@@ -973,6 +980,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             };
             if (nt.ActionType == WorkflowContractCatalog.ExecuteSqlActionType) cmd.NotificationMessage = nt.Sql ?? "";
             if (nt.DataTransferSettingId.HasValue) cmd.DataTransferSettingId = nt.DataTransferSettingId;
+            if (nt.ActionType == WorkflowContractCatalog.RestApiImportActionType && nt.RestApiDbImportSettingId.HasValue)
+            {
+                cmd.ActionAttribute ??= new AppActionAttributeDto();
+                cmd.ActionAttribute.RestApiDbImportSettingId = nt.RestApiDbImportSettingId;
+                if (WorkflowChangeApplier.TryParseParamMappings(nt.QueryParamMappingsJson, "queryParamMappingsJson", out var qMaps, out _)
+                    && qMaps != null)
+                    cmd.ActionAttribute.QueryParamMappingList = qMaps;
+                if (WorkflowChangeApplier.TryParseParamMappings(nt.PathParamMappingsJson, "pathParamMappingsJson", out var pMaps, out _)
+                    && pMaps != null)
+                    cmd.ActionAttribute.PathParamMappingList = pMaps;
+            }
             return cmd;
         }
 

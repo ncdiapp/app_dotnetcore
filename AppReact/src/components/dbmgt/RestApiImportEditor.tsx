@@ -98,6 +98,11 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
   const [previewTablesOpen, setPreviewTablesOpen] = useState(false);
   /** Incremented on each load so grids remount and bind to fresh server data, not cached refs */
   const [dataVersion, setDataVersion] = useState(0);
+  /** Live API test overrides; seeded from parent API QueryParams / PathParams defaults. */
+  const [testQueryParams, setTestQueryParams] = useState<Record<string, string>>({});
+  const [testPathParams, setTestPathParams] = useState<Record<string, string>>({});
+  /** Setting header + live test params; collapse to give mapping more space. */
+  const [settingsCollapsed, setSettingsCollapsed] = useState(false);
   const [resetImportDropdownOpen, setResetImportDropdownOpen] = useState(false);
   const [jsonEditorModalOpen, setJsonEditorModalOpen] = useState(false);
   const [jsonEditorDraft, setJsonEditorDraft] = useState('');
@@ -158,6 +163,19 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
       setSelectedNodeSetting(null);
       setSelectedNodeDisplayName(null);
       setDataVersion((v) => v + 1);
+      const apiCfg = freshSetting?.APIConfigParameters;
+      const q = apiCfg?.QueryParams && typeof apiCfg.QueryParams === 'object' ? apiCfg.QueryParams : {};
+      const p = apiCfg?.PathParams && typeof apiCfg.PathParams === 'object' ? apiCfg.PathParams : {};
+      const toStringMap = (src: Record<string, unknown>) => {
+        const out: Record<string, string> = {};
+        Object.keys(src || {}).forEach((k) => {
+          const v = (src as any)[k];
+          out[k] = v == null ? '' : String(v);
+        });
+        return out;
+      };
+      setTestQueryParams(toStringMap(q));
+      setTestPathParams(toStringMap(p));
       const list = Array.isArray(dsList) ? dsList : [];
       setDataSourceCV(new CollectionView(list));
     } catch (error: any) {
@@ -185,14 +203,14 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
   }, []);
 
   const handleFieldChange = (field: string, value: any) => {
-    setImportSetting((prev: any) => (prev ? { ...prev, [field]: value } : prev));
+    setImportSetting((prev: any) => (prev ? { ...prev, [field]: value, IsModified: true } : prev));
   };
 
   const handleOtherSettingsChange = (field: string, value: any) => {
     setImportSetting((prev: any) => {
       if (!prev) return prev;
       const other = prev.OtherSettingsDto || {};
-      return { ...prev, OtherSettingsDto: { ...other, [field]: value } };
+      return { ...prev, OtherSettingsDto: { ...other, [field]: value }, IsModified: true };
     });
   };
 
@@ -256,11 +274,24 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
 
   const handleSynchronizeTableStructure = useCallback(async () => {
     if (!importSetting?.Id) return;
+    const dataSourceId =
+      importSetting.DataSourceId == null || importSetting.DataSourceId === ''
+        ? null
+        : Number(importSetting.DataSourceId);
+    if (dataSourceId == null || Number.isNaN(dataSourceId)) {
+      showWarning('Select Staging Table Datasource before synchronizing table structure.');
+      return;
+    }
     setUpdateTablesDropdownOpen(false);
     setIsBusyLocal(true);
     dispatch(setIsBusy());
     try {
-      const result = await integrationService.generateTableAndScriptsFromSchemaDataSetMappingDto(importSetting);
+      const payload = normalizeIntegrationSettingParameterForSave({
+        ...importSetting,
+        DataSourceId: dataSourceId,
+        IsModified: true,
+      });
+      const result = await integrationService.generateTableAndScriptsFromSchemaDataSetMappingDto(payload);
       const messages = extractValidationMessages(result?.ValidationResult);
       if (result?.IsSuccessful) {
         const msg = result?.ValidationResult?.Items?.[0]?.LocalizedMessage ?? 'Table structure synchronized.';
@@ -285,10 +316,19 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
     setIsBusyLocal(true);
     dispatch(setIsBusy());
     try {
-      const result = await integrationService.executeDataImportOnJsonFileTableImportSetting(String(importSetting.Id));
+      const treatAsJsonFile =
+        jsonFileImportFromRoute || !importSetting?.OtherSettingsDto?.ParentOperationId;
+      const isApiImport = !treatAsJsonFile;
+      const result = isApiImport
+        ? await integrationService.executeApiTableImportSettingWithParameters({
+            ImportSettingId: Number(importSetting.Id),
+            QueryParams: testQueryParams,
+            PathParams: testPathParams,
+          })
+        : await integrationService.executeDataImportOnJsonFileTableImportSetting(String(importSetting.Id));
       const messages = extractValidationMessages(result?.ValidationResult);
       if (result?.IsSuccessful) {
-        showInfo('Data import executed.');
+        showInfo(isApiImport ? 'Live API import executed.' : 'Data import executed.');
         await loadData();
       } else if (messages.length > 0) {
         showWarning(messages.join('\n'));
@@ -301,7 +341,17 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
       dispatch(setIsNotBusy());
       setIsBusyLocal(false);
     }
-  }, [importSetting, dispatch, loadData, showError, showInfo, showWarning]);
+  }, [
+    importSetting,
+    jsonFileImportFromRoute,
+    testQueryParams,
+    testPathParams,
+    dispatch,
+    loadData,
+    showError,
+    showInfo,
+    showWarning,
+  ]);
 
   const handleDropAllStagingTables = useCallback(async () => {
     if (!importSetting?.Id) return;
@@ -496,6 +546,26 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
     (importSetting?.HttpMethd ?? '').toString().toLowerCase() === 'put';
   const mappingLabel = isPostOrPut ? 'API Payload' : 'API Response';
 
+  const settingsCollapsedSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (importSetting?.ActionCode) parts.push(String(importSetting.ActionCode));
+    if (!isJsonFileImportUi && importSetting?.ParentOperationName) {
+      parts.push(String(importSetting.ParentOperationName));
+    }
+    const paramBits = [
+      ...Object.entries(testQueryParams).map(([k, v]) => `${k}=${v || ''}`),
+      ...Object.entries(testPathParams).map(([k, v]) => `${k}=${v || ''}`),
+    ];
+    if (paramBits.length > 0) parts.push(paramBits.join(', '));
+    return parts.join(' · ');
+  }, [
+    importSetting?.ActionCode,
+    importSetting?.ParentOperationName,
+    isJsonFileImportUi,
+    testPathParams,
+    testQueryParams,
+  ]);
+
   const previewTablesList: TablePreviewItem[] = useMemo(() => {
     const dsId = importSetting?.DataSourceId ?? null;
     return generatedTableNames.map((tableName: string) => ({
@@ -615,7 +685,8 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
                   className={`w-full text-left px-4 py-2 flex items-center gap-2 ${theme.contextMenu} disabled:opacity-60`}
                   onClick={handleExecuteDataImport}
                 >
-                  <i className="fa-solid fa-floppy-disk" aria-hidden /> Execute Data Import
+                  <i className="fa-solid fa-floppy-disk" aria-hidden />{' '}
+                  {isJsonFileImportUi ? 'Execute Data Import' : 'Execute Live API Import'}
                 </button>
                 <div className="border-t my-1 border-gray-200" />
                 <button
@@ -649,100 +720,206 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
               : 'Select or create an API Operation Import Setting from the REST API Import Management page.'}
           </div>
         ) : (
-          <div className="flex flex-col h-full px-4 py-3 gap-4">
-            <div className="flex flex-wrap gap-6 flex-shrink-0">
-              <div className="flex flex-col gap-2 min-w-[260px]">
-                <div className="flex items-center">
-                  <label className={`w-[150px] text-xs ${theme.label} mr-2`}>Import Setting Name</label>
-                  <input
-                    type="text"
-                    autoComplete="off"
-                    value={importSetting.ActionCode || ''}
-                    onChange={(e) => handleFieldChange('ActionCode', e.target.value)}
-                    className={`w-[200px] h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
-                  />
+          <div className="flex flex-col h-full px-4 py-3 gap-3">
+            <div className={`flex-shrink-0 border rounded-[6px] overflow-hidden ${theme.mainContentSection}`}>
+              <button
+                type="button"
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left ${theme.mainContentSection}`}
+                onClick={() => setSettingsCollapsed((v) => !v)}
+                aria-expanded={!settingsCollapsed}
+              >
+                <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                  <span className={`text-xs font-semibold ${theme.title}`}>Import Setting</span>
+                  {settingsCollapsed ? (
+                    <span className="text-[11px] text-gray-500 truncate" title={settingsCollapsedSummary}>
+                      {settingsCollapsedSummary}
+                    </span>
+                  ) : null}
                 </div>
-                {isJsonFileImportUi ? (
-                  <div className="flex items-center">
-                    <label className={`w-[150px] text-xs ${theme.label} mr-2`}>Original File</label>
-                    <input
-                      type="text"
-                      autoComplete="off"
-                      value={importSetting.ExternalFieldName || ''}
-                      onChange={(e) => handleFieldChange('ExternalFieldName', e.target.value)}
-                      className={`w-[200px] h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
-                    />
-                  </div>
-                ) : (
-                  <div className="flex items-center">
-                    <label className={`w-[150px] text-xs ${theme.label} mr-2`}>From API Operation</label>
-                    <div className="w-[200px] h-7 px-2 text-xs border bg-white flex items-center justify-between overflow-hidden rounded-[4px]">
-                      <span className="truncate w-1 flex-auto min-w-0" title={importSetting.ParentOperationName}>
-                        {importSetting.ParentOperationName || '(Not linked)'}
-                      </span>
-                      {importSetting.OtherSettingsDto?.ParentOperationId && (
-                        <button
-                          type="button"
-                          onClick={handleOpenParentApi}
-                          className="ml-2 w-6 h-5 flex items-center justify-center rounded-[4px] text-[11px] bg-gray-200 hover:bg-gray-300 shrink-0"
-                          title="Open parent API operation"
-                        >
-                          <i className="fa-solid fa-pen-to-square" aria-hidden />
-                        </button>
+                <i
+                  className={`fa-solid fa-chevron-down text-[11px] ${theme.label} transition-transform flex-shrink-0 ${
+                    settingsCollapsed ? '-rotate-90' : 'rotate-0'
+                  }`}
+                  aria-hidden
+                />
+              </button>
+              {!settingsCollapsed ? (
+                <div className={`border-t px-3 py-3 flex flex-col gap-3 ${theme.mainContentSection}`}>
+                  <div className="flex flex-wrap gap-6">
+                    <div className="flex flex-col gap-2 min-w-[260px]">
+                      <div className="flex items-center">
+                        <label className={`w-[150px] text-xs ${theme.label} mr-2`}>Import Setting Name</label>
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          value={importSetting.ActionCode || ''}
+                          onChange={(e) => handleFieldChange('ActionCode', e.target.value)}
+                          className={`w-[200px] h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+                        />
+                      </div>
+                      {isJsonFileImportUi ? (
+                        <div className="flex items-center">
+                          <label className={`w-[150px] text-xs ${theme.label} mr-2`}>Original File</label>
+                          <input
+                            type="text"
+                            autoComplete="off"
+                            value={importSetting.ExternalFieldName || ''}
+                            onChange={(e) => handleFieldChange('ExternalFieldName', e.target.value)}
+                            className={`w-[200px] h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex items-center">
+                          <label className={`w-[150px] text-xs ${theme.label} mr-2`}>From API Operation</label>
+                          <div className="w-[200px] h-7 px-2 text-xs border bg-white flex items-center justify-between overflow-hidden rounded-[4px]">
+                            <span
+                              className="truncate w-1 flex-auto min-w-0"
+                              title={importSetting.ParentOperationName}
+                            >
+                              {importSetting.ParentOperationName || '(Not linked)'}
+                            </span>
+                            {importSetting.OtherSettingsDto?.ParentOperationId && (
+                              <button
+                                type="button"
+                                onClick={handleOpenParentApi}
+                                className="ml-2 w-6 h-5 flex items-center justify-center rounded-[4px] text-[11px] bg-gray-200 hover:bg-gray-300 shrink-0"
+                                title="Open parent API operation"
+                              >
+                                <i className="fa-solid fa-pen-to-square" aria-hidden />
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       )}
                     </div>
-                  </div>
-                )}
-              </div>
-              <div className="flex flex-col gap-2 min-w-[260px] w-1 flex-auto">
-                <div className="flex items-center">
-                  <label className={`w-[160px] text-xs ${theme.label} mr-2`}>
-                    {isJsonFileImportUi ? 'Description' : 'Import Description'}
-                  </label>
-                  <input
-                    type="text"
-                    autoComplete="off"
-                    value={importSetting.ActionDescription || ''}
-                    onChange={(e) => handleFieldChange('ActionDescription', e.target.value)}
-                    className={`w-1 flex-auto min-w-0 h-7 max-w-[460px] px-2 text-xs border ${theme.inputBox} focus:outline-none`}
-                  />
-                </div>
-                <div className="flex flex-wrap gap-4 items-center">
-                  <div className="flex items-center">
-                    <label className={`w-[160px] text-xs ${theme.label} mr-2`}>Staging Table Datasource</label>
-                    <div className="w-[200px] h-7">
-                      <ComboBox
-                        itemsSource={dataSourceCV ?? undefined}
-                        displayMemberPath="DataSourceName"
-                        selectedValuePath="Id"
-                        selectedValue={importSetting.DataSourceId ?? null}
-                        isRequired={false}
-                        isEditable={false}
-                        onSelectedIndexChanged={(cb: wjInput.ComboBox) => {
-                          const val = cb.selectedValue;
-                          handleFieldChange('DataSourceId', val != null ? val : undefined);
-                        }}
-                        className="w-full h-full"
-                      />
+                    <div className="flex flex-col gap-2 min-w-[260px] w-1 flex-auto">
+                      <div className="flex items-center">
+                        <label className={`w-[160px] text-xs ${theme.label} mr-2`}>
+                          {isJsonFileImportUi ? 'Description' : 'Import Description'}
+                        </label>
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          value={importSetting.ActionDescription || ''}
+                          onChange={(e) => handleFieldChange('ActionDescription', e.target.value)}
+                          className={`w-1 flex-auto min-w-0 h-7 max-w-[460px] px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-4 items-center">
+                        <div className="flex items-center">
+                          <label className={`w-[160px] text-xs ${theme.label} mr-2`}>Staging Table Datasource</label>
+                          <div className="w-[200px] h-7">
+                            <ComboBox
+                              itemsSource={dataSourceCV ?? undefined}
+                              displayMemberPath="DataSourceName"
+                              selectedValuePath="Id"
+                              selectedValue={importSetting.DataSourceId ?? null}
+                              isRequired={false}
+                              isEditable={false}
+                              onSelectedIndexChanged={(cb: wjInput.ComboBox) => {
+                                const val = cb.selectedValue;
+                                if (val == null || val === '') {
+                                  handleFieldChange('DataSourceId', undefined);
+                                  return;
+                                }
+                                const asNumber = Number(val);
+                                handleFieldChange('DataSourceId', Number.isNaN(asNumber) ? val : asNumber);
+                              }}
+                              className="w-full h-full"
+                            />
+                          </div>
+                        </div>
+                        {!isJsonFileImportUi && (
+                          <div className="flex items-center">
+                            <label className={`text-xs ${theme.label} mr-2`}>
+                              Force Drop & Re-create Staging Tables
+                            </label>
+                            <input
+                              type="checkbox"
+                              checked={!!importSetting.OtherSettingsDto?.IsForceRecreateStagingTables}
+                              onChange={(e) =>
+                                handleOtherSettingsChange('IsForceRecreateStagingTables', e.target.checked)
+                              }
+                            />
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
-                  {!isJsonFileImportUi && (
-                    <div className="flex items-center">
-                      <label className={`text-xs ${theme.label} mr-2`}>Force Drop & Re-create Staging Tables</label>
-                      <input
-                        type="checkbox"
-                        checked={!!importSetting.OtherSettingsDto?.IsForceRecreateStagingTables}
-                        onChange={(e) =>
-                          handleOtherSettingsChange('IsForceRecreateStagingTables', e.target.checked)
-                        }
-                      />
+
+                  {!isJsonFileImportUi ? (
+                    <div className="border border-dashed border-gray-300 rounded-[4px] px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-1.5">
+                        <span className={`text-xs font-semibold ${theme.title}`}>Live API Test Parameters</span>
+                        <span className="text-[11px] text-gray-500">
+                          Defaults from parent API · used by Update/Import Tables → Execute Live API Import
+                        </span>
+                      </div>
+                      {Object.keys(testQueryParams).length === 0 && Object.keys(testPathParams).length === 0 ? (
+                        <div className="text-xs text-gray-500">
+                          No query/path parameters on the parent API. Edit{' '}
+                          <span className="font-semibold">
+                            {importSetting.ParentOperationName || 'parent API'}
+                          </span>{' '}
+                          and add Query/Path Parameters, then Refresh.
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-x-4 gap-y-2">
+                          {Object.keys(testQueryParams).map((name) => (
+                            <div
+                              key={`q-${name}`}
+                              className="flex items-center gap-1.5 min-w-[220px] max-w-[360px] w-1 flex-auto"
+                            >
+                              <label
+                                className={`text-xs ${theme.label} flex-shrink-0 whitespace-nowrap`}
+                                title={`Query parameter: ${name}`}
+                              >
+                                <span className="text-gray-400 mr-1">Q</span>
+                                {name}
+                              </label>
+                              <input
+                                type="text"
+                                autoComplete="off"
+                                value={testQueryParams[name] ?? ''}
+                                onChange={(e) =>
+                                  setTestQueryParams((prev) => ({ ...prev, [name]: e.target.value }))
+                                }
+                                className={`w-1 flex-auto min-w-[100px] h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+                              />
+                            </div>
+                          ))}
+                          {Object.keys(testPathParams).map((name) => (
+                            <div
+                              key={`p-${name}`}
+                              className="flex items-center gap-1.5 min-w-[220px] max-w-[360px] w-1 flex-auto"
+                            >
+                              <label
+                                className={`text-xs ${theme.label} flex-shrink-0 whitespace-nowrap`}
+                                title={`Path parameter: ${name}`}
+                              >
+                                <span className="text-gray-400 mr-1">P</span>
+                                {name}
+                              </label>
+                              <input
+                                type="text"
+                                autoComplete="off"
+                                value={testPathParams[name] ?? ''}
+                                onChange={(e) =>
+                                  setTestPathParams((prev) => ({ ...prev, [name]: e.target.value }))
+                                }
+                                className={`w-1 flex-auto min-w-[100px] h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  )}
+                  ) : null}
                 </div>
-              </div>
+              ) : null}
             </div>
 
-            <div className="flex flex-col flex-1 min-h-0 border-t pt-3">
+            <div className="flex flex-col flex-1 min-h-0">
               <div className={`text-sm font-semibold mb-2 flex-shrink-0 ${theme.title}`}>
                 {isJsonFileImportUi ? (
                   <>Mapping JSON Data Schema To Database Tables</>

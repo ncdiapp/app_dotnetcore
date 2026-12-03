@@ -1,0 +1,47 @@
+﻿
+{%-   if TableName.size > 0 -%}
+    {%- assign isSql_properties = Properties | where: "IsSqlColumn" -%}
+    {%- assign last_property = isSql_properties.last -%}
+
+
+    
+
+    UPDATE `{{TableName}}` SET 
+    {%- for property in isSql_properties -%}
+        {%-   if property == last_property -%}
+         `{{ property.ColumnName }}` = @{{ property.ColumnName }}
+        {%- else -%}
+         `{{ property.ColumnName }}` = @{{ property.ColumnName }},
+        {%-   endif -%}
+    {%- endfor -%}
+    WHERE  {{WhereClauseFormat}};
+
+    
+   
+    INSERT INTO `{{TableName}}` (
+    {%- for property in isSql_properties -%}
+      {%-   if property == last_property -%}
+        `{{ property.ColumnName }}`
+        {%- else -%}
+        `{{ property.ColumnName }}`,
+      {%-   endif -%}
+    {%- endfor -%}
+    ) 
+    SELECT    
+    {%- for property in isSql_properties -%}
+      {%-   if property == last_property -%}
+        @{{ property.ColumnName }}
+        {%- else -%}
+        @{{ property.ColumnName }},
+      {%-   endif -%}
+    {%- endfor -%}
+    FROM dual WHERE (SELECT COUNT(*) FROM {{TableName}} WHERE {{WhereClauseFormat}}) = 0;
+
+    
+    SELECT InternalKeyId FROM `{{TableName}}` WHERE {{WhereClauseFormat}};
+    
+    
+    
+
+{%-   endif -%}
+

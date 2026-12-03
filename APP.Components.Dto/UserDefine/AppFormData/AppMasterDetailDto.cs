@@ -617,8 +617,8 @@ namespace APP.Components.EntityDto
         }
 
         /// <summary>
-        /// Runtime-only: when Iteration (IsBatchCommand) runs on a Workflow shell Composition,
-        /// each loop KEY is stored here and passed as TransactionRId to External children.
+        /// Runtime-only: when Iteration Main Loop (IsBatchCommand) runs on a Workflow shell Composition,
+        /// each loop KEY is stored here for child External RID resolution / field mapping.
         /// Peer-DM-owned Iteration (legacy) does not set this; it reloads that DM by KEY instead.
         /// </summary>
         [IgnoreDataMember]

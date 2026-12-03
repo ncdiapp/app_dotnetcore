@@ -37,6 +37,15 @@ export function normalizeIntegrationSettingParameterForSave(data: any): any {
   if (data == null || typeof data !== 'object') return data;
   const out = { ...data };
 
+  // EditableObject skips ProcessDirty when IsModified is false. JSON round-trips from
+  // React do not set change-tracking flags, so force the save path for existing rows.
+  out.IsModified = true;
+
+  if (out.DataSourceId != null && out.DataSourceId !== '') {
+    const dsId = Number(out.DataSourceId);
+    out.DataSourceId = Number.isNaN(dsId) ? out.DataSourceId : dsId;
+  }
+
   if (out.APIConfigParameters != null && typeof out.APIConfigParameters === 'object') {
     out.APIConfigParameters = {
       ...out.APIConfigParameters,

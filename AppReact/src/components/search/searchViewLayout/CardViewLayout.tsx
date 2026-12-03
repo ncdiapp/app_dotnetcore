@@ -208,31 +208,46 @@ export const CardViewLayout: React.FC<CardViewLayoutProps> = ({ viewDto, viewDat
 
   const linkTargets = useMemo(() => {
     const list = filterRowContextMenuFormLinkTargets(viewDto?.AppFormLinkTargetList);
-    const menuLinkTargets = list.filter(
-      (lt: any) =>
-        lt?.ActionType === EmAppLinkTargetActionType.Edit ||
-        lt?.ActionType === EmAppLinkTargetActionType.EditOnPopup ||
-        lt?.ActionType === EmAppLinkTargetActionType.Preview ||
-        lt?.ActionType === EmAppLinkTargetActionType.CreateFromExistingItem
-    );
+    const actionTypeOf = (lt: any) => Number(lt?.ActionType);
+    const nonDeleteMenuTargets = list.filter((lt: any) => {
+      const a = actionTypeOf(lt);
+      return (
+        a === EmAppLinkTargetActionType.Edit ||
+        a === EmAppLinkTargetActionType.EditOnPopup ||
+        a === EmAppLinkTargetActionType.Preview ||
+        a === EmAppLinkTargetActionType.CreateFromExistingItem
+      );
+    });
     const availableLinkToSearchList = filterRowContextMenuLinkedSearches(
       viewDto?.AppViewLinkedSeaechOrUrlDtoList?.filter((ls: any) => ls?.LinkTargetSearchId) || [],
     );
-    const menuItemCount = menuLinkTargets.length + availableLinkToSearchList.length;
+    const menuItemCount = nonDeleteMenuTargets.length + availableLinkToSearchList.length;
     const editLinkTarget =
       list
-        .filter(
-          (lt: any) =>
-            lt?.ActionType === EmAppLinkTargetActionType.Edit ||
-            lt?.ActionType === EmAppLinkTargetActionType.EditOnPopup ||
-            lt?.ActionType === EmAppLinkTargetActionType.Preview
-        )
+        .filter((lt: any) => {
+          const a = actionTypeOf(lt);
+          return (
+            a === EmAppLinkTargetActionType.Edit ||
+            a === EmAppLinkTargetActionType.EditOnPopup ||
+            a === EmAppLinkTargetActionType.Preview
+          );
+        })
         .sort((a: any, b: any) => (a?.Sort || 0) - (b?.Sort || 0))[0] || null;
     const deleteLinkTarget =
       list
-        .filter((lt: any) => lt?.ActionType === EmAppLinkTargetActionType.Delete)
+        .filter((lt: any) => actionTypeOf(lt) === EmAppLinkTargetActionType.Delete)
         .sort((a: any, b: any) => (a?.Sort || 0) - (b?.Sort || 0))[0] || null;
-    return { editLinkTarget, deleteLinkTarget, menuItemCount, menuLinkTargets, availableLinkToSearchList };
+    // Edit stays as card icon; Delete always goes in the hamburger menu.
+    const menuLinkTargets = deleteLinkTarget
+      ? [...nonDeleteMenuTargets, deleteLinkTarget]
+      : nonDeleteMenuTargets;
+    return {
+      editLinkTarget,
+      deleteLinkTarget,
+      menuItemCount,
+      menuLinkTargets,
+      availableLinkToSearchList,
+    };
   }, [viewDto?.AppFormLinkTargetList, viewDto?.AppViewLinkedSeaechOrUrlDtoList]);
 
   const isLinkTargetAllowed = (linkTarget: any, row: any): boolean => {
@@ -525,35 +540,10 @@ export const CardViewLayout: React.FC<CardViewLayoutProps> = ({ viewDto, viewDat
                             cursor: "pointer",
                           }}
                         >
-                          <i className="fa fa-pencil" aria-hidden="true" style={{ fontSize: "12px" }} />
+                          <i className="fa-solid fa-pencil" aria-hidden="true" style={{ fontSize: "12px" }} />
                         </button>
                       )}
-                      {linkTargets.deleteLinkTarget && linkTargets.menuItemCount === 1 && isLinkTargetAllowed(linkTargets.deleteLinkTarget, row) ? (
-                        <button
-                          type="button"
-                          className="btn-GridRowHeaderButton"
-                          title="Delete"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            executeLinkTarget(linkTargets.deleteLinkTarget, row);
-                          }}
-                          style={{
-                            width: "28px",
-                            height: "28px",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            padding: 0,
-                            border: "none",
-                            background: "transparent",
-                            cursor: "pointer",
-                          }}
-                        >
-                          <i className="fa fa-trash-o" aria-hidden="true" style={{ fontSize: "12px" }} />
-                        </button>
-                      ) : null}
-                      {(linkTargets.menuItemCount > 1 || (linkTargets.editLinkTarget && linkTargets.deleteLinkTarget && linkTargets.menuItemCount === 1)) && (
+                      {(linkTargets.menuItemCount > 1 || !!linkTargets.deleteLinkTarget) && (
                         <button
                           type="button"
                           className="btn-GridRowHeaderButton"
@@ -580,7 +570,7 @@ export const CardViewLayout: React.FC<CardViewLayoutProps> = ({ viewDto, viewDat
                             });
                           }}
                         >
-                          <i className="fa fa-navicon" aria-hidden="true" style={{ fontSize: "12px" }} />
+                          <i className="fa-solid fa-bars" aria-hidden="true" style={{ fontSize: "12px" }} />
                         </button>
                       )}
                     </div>
@@ -600,19 +590,23 @@ export const CardViewLayout: React.FC<CardViewLayoutProps> = ({ viewDto, viewDat
         >
           {linkTargets.menuLinkTargets
             .filter((lt: any) => isLinkTargetAllowed(lt, rowMenu.rowItem))
-            .map((lt: any, idx: number) => (
-              <button
-                key={`lt-${lt?.Id ?? idx}`}
-                type="button"
-                className={`w-full px-3 py-1.5 text-left text-xs ${theme.contextMenu}`}
-                onClick={() => {
-                  executeLinkTarget(lt, rowMenu.rowItem);
-                  setRowMenu((m) => ({ ...m, visible: false }));
-                }}
-              >
-                {lt?.NavigationActionName || "Menu"}
-              </button>
-            ))}
+            .map((lt: any, idx: number) => {
+              const isDelete = Number(lt?.ActionType) === EmAppLinkTargetActionType.Delete;
+              return (
+                <button
+                  key={`lt-${lt?.Id ?? idx}`}
+                  type="button"
+                  className={`w-full px-3 py-1.5 text-left text-xs ${theme.contextMenu}`}
+                  onClick={() => {
+                    executeLinkTarget(lt, rowMenu.rowItem);
+                    setRowMenu((m) => ({ ...m, visible: false }));
+                  }}
+                >
+                  {isDelete ? <i className="fa-solid fa-trash mr-1" aria-hidden="true" /> : null}
+                  {lt?.NavigationActionName || "Menu"}
+                </button>
+              );
+            })}
           {linkTargets.availableLinkToSearchList
             .filter((ls: any) => Boolean(ls?.LinkTargetSearchId))
             .map((ls: any, idx: number) => (

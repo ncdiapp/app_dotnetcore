@@ -2023,6 +2023,8 @@ namespace App.BL
                            ,[NotificationSetting]
                            ,[WebApiConfigID]
                             ,[GlobalGuid]
+                           ,[AppCreatedDate]
+                           ,[AppModifiedDate]
 		                   )
                 SELECT TransactionID
 		                ,[TransactionName] + '{newNameSurffix}'
@@ -2065,6 +2067,8 @@ namespace App.BL
                         ,[NotificationSetting]
                         ,NULL --[WebApiConfigID]
                         ,[GlobalGuid]
+                        ,GETUTCDATE() -- [AppCreatedDate] (new copy; do not inherit source timestamps)
+                        ,GETUTCDATE() -- [AppModifiedDate]
                   FROM [{srcDbName}].[dbo].[AppTransaction]
                   WHERE TransactionID in (select Org_TransactionId from [{targetDbName}].[dbo].[Temp_Import_Transaction]);
 

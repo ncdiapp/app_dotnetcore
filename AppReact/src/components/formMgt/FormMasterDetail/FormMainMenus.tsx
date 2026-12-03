@@ -670,13 +670,64 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
   }, [buildStandaloneFormUrl, showError]);
   
   const workflowStartTime = dataModel.currentFormData?.DictOneToOneFields?.StartTime;
-  const workflowHasStarted = workflowStartTime != null && workflowStartTime !== '';
-  const workflowProgressStatus = String(dataModel.currentFormData?.DictOneToOneFields?.WorkflowProgressStatus ?? '');
+  const formWorkflowProgressStatus = String(
+    dataModel.currentFormData?.DictOneToOneFields?.WorkflowProgressStatus ?? '',
+  );
+  const workflowHasRootPk =
+    controllerModel?.rootPrimaryKeyValue != null && String(controllerModel.rootPrimaryKeyValue).trim() !== '';
+
+  // AppBatchLog is authoritative for "already executed". Form StartTime/Progress can lag when
+  // sync missed the Save-As root table — still hide Start and show Completed from batch status.
+  const [runtimeBatchNumber, setRuntimeBatchNumber] = useState<string | null>(null);
+  const [runtimeProgressStatus, setRuntimeProgressStatus] = useState<string>('');
+  const healedFormReloadRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isWorkflowAutomation || !workflowHasRootPk || controllerModel?.transactionId == null) {
+      setRuntimeBatchNumber(null);
+      setRuntimeProgressStatus('');
+      return;
+    }
+    const rid = String(controllerModel.rootPrimaryKeyValue);
+    let cancelled = false;
+    appTransactionService
+      .getWorkflowAutomationRuntimeProgressData(String(controllerModel.transactionId), rid)
+      .then((progress) => {
+        if (cancelled) return;
+        setRuntimeBatchNumber(progress?.BatchNumber ? String(progress.BatchNumber) : null);
+        setRuntimeProgressStatus(String(progress?.WorkflowProgressStatus ?? ''));
+        // Progress API also heals the run row; reload once so StartTime / Progress Status paint.
+        const formStartEmpty = workflowStartTime == null || workflowStartTime === '';
+        if (progress?.BatchNumber && formStartEmpty && healedFormReloadRef.current !== rid) {
+          healedFormReloadRef.current = rid;
+          (onReloadCurrentForm ?? onRefresh)?.();
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRuntimeBatchNumber(null);
+          setRuntimeProgressStatus('');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isWorkflowAutomation,
+    workflowHasRootPk,
+    controllerModel?.transactionId,
+    controllerModel?.rootPrimaryKeyValue,
+    workflowStartTime,
+    formWorkflowProgressStatus,
+    onReloadCurrentForm,
+    onRefresh,
+  ]);
+
+  const workflowHasStarted =
+    (workflowStartTime != null && workflowStartTime !== '') || !!runtimeBatchNumber;
+  const workflowProgressStatus = formWorkflowProgressStatus || runtimeProgressStatus;
   /** Cancel is only meaningful while the batch is still running. */
   const workflowIsRunning = workflowProgressStatus === 'Started';
   const workflowIsFinished = workflowHasStarted && !workflowIsRunning;
-  const workflowHasRootPk =
-    controllerModel?.rootPrimaryKeyValue != null && String(controllerModel.rootPrimaryKeyValue).trim() !== '';
 
   const autoSavedNewWorkflowRef = useRef(false);
   useEffect(() => {

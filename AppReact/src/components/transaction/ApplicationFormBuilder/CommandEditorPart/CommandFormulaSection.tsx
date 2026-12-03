@@ -45,7 +45,7 @@ const JSON_FUNCTION_TOKENS = [
 ];
 
 // Angular: FormulaBuiltInTokenList
-const FORMULA_BUILT_IN_TOKENS = ['[CurrentUserId]', '[CurrentPartnerId]', '[CurrentUserIPAddress]', '[IterationKey]'];
+const FORMULA_BUILT_IN_TOKENS = ['[CurrentUserId]', '[CurrentPartnerId]', '[CurrentUserIPAddress]'];
 
 function insertTextAtTextareaCursor(textarea: HTMLTextAreaElement, text: string) {
   const start = textarea.selectionStart ?? textarea.value.length;

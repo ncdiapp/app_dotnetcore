@@ -1,0 +1,33 @@
+﻿{%-   if property.RenderStringLengthAttribute -%}
+    [System.ComponentModel.DataAnnotations.StringLength({{ property.StringLengthMaximumValue }}{% if property.StringLengthMinimumValue > 0 %}, MinimumLength = {{ property.StringLengthMinimumValue }}{% endif %})]
+{%-   endif -%}
+{%-   if property.RenderMinLengthAttribute -%}
+    [System.ComponentModel.DataAnnotations.MinLength({{ property.MinLengthAttribute }})]
+{%-   endif -%}
+{%-   if property.RenderMaxLengthAttribute -%}
+    [System.ComponentModel.DataAnnotations.MaxLength({{ property.MaxLengthAttribute }})]
+{%-   endif -%}
+
+{%-   if property.IsDate and UseDateFormatConverter -%}
+{%-   endif -%}
+
+
+
+{%-   if TableName.size > 0 -%}
+
+    {%- assign isSql_properties = Properties | where: "IsSqlColumn" -%}
+    {%- assign last_property = isSql_properties.last -%}
+
+    SELECT InternalKeyId,
+    {%- for property in isSql_properties -%}
+        {%-   if property == last_property -%}
+         [{{ property.ColumnName }}]
+        {%- else -%}
+         [{{ property.ColumnName }}],
+        {%-   endif -%}
+    {%- endfor -%}
+    From [dbo].[{{TableName}}]
+
+{%-   endif -%}
+
+

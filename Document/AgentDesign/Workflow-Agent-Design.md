@@ -1,6 +1,17 @@
 # App Workflow Agent — Design / 开发计划
 
-**状态：** Draft v0.25，供产品讨论和其它 AI 编程工具实施；**部分实现（Phase 1 基础切片 + Phase 2 整包计划与首批写工具，见下方“实施进度”）**，整体远未完成，不能按正式首版交付对待。
+**状态：** Draft v0.26，供产品讨论和其它 AI 编程工具实施；**部分实现（Phase 1 基础切片 + Phase 2 整包计划与首批写工具 + API 双路径 Path A/B，见下方“实施进度”）**，整体远未完成，不能按正式首版交付对待。
+
+**实施进度（2026-12-03，API 双路径 Path A / Path B）：**
+
+| 项 | 状态 | 实现位置 |
+|---|---|---|
+| 契约 `section=importPaths` + 修正 Type 71 为 live API；推荐标准：Path A=任意 Form 上 Call API（含汇率/计税 enrichment），Path B=纯 ApiTableImport | 已实现 | `WorkflowContractCatalog.cs` (wf-contract-4) |
+| `add_task` / `BuildNewCommand` 支持 Type **71** + `restApiDbImportSettingId` + query/path mappings（`-1`=Iteration KEY） | 已实现 | `WorkflowChangeSet.cs`, `WorkflowConfigPlanPlugin.cs` |
+| `workflow_config_one_task` / `ApplyCommandOptions` 接受 top-level `restApiDbImportSettingId` 与 param maps | 已实现 | `FormConfigCommandDataTransferService.cs` |
+| Import Setting 工具 `import_cfg_list/get/create_from_api/ensure_tables/test_import` + 库 `platform-data-integration-config` | 已实现 | `ApiTableImportConfigPlugin.cs`, 迁移 **V100** |
+| Agent 提示词决策门 + 种子 `api-import-paths.md` | 已实现（须跑 V100、重启、Reset Chat） | `V100__WorkflowAgent_DualPath_ApiTableImport_xhu.sql`, `AgentStarterSeeds/.../api-import-paths.md` |
+| 单元测试 | 94 通过（`WorkflowConfig` filter） | `APP.BL.Tests/WorkflowConfig/*` |
 
 **实施进度（2026-11-30，Phase 1 基础切片 + Phase 2 整包计划与首批写工具）：**
 
@@ -196,7 +207,7 @@ Agent 还必须掌握 Workflow 模块中全部受支持功能的用途、配置�
 | SQL 存储字段不一致 | 旧 `WorkflowTaskBuilderPlugin` 写 `ActionAttribute.SqlStatement`；执行器的 `ExcusteSqlStatmentActionWithRootValue` 读 `NotificationMessage` | 新工具统一走真实执行字段；必要时提供历史配置扫描和修复预览；不能只修改提示词 |
 | 无对应实现的 ActionType | 旧提示词和 Explorer 宣称 83～86 可调用集成；当前 `EmAppTransactionCommandType` 与执行分支没有对应实现 | 从实际支持列表生成契约；拒绝未知类型；第三方调用使用已配置 Provider API |
 | API 绑定缺失 | `ExecuteCommand_CallApiOperation` 依赖 `DataTransferSettingId`；旧 `create_task` 无该参数 | 配置和回读必须包含 Data Transfer、API Operation 及所属 Transaction |
-| REST Import 名称与路径不符 | 类型 71 → `ExecuteDataImportOnJsonFileTableImportSetting` → `FromJsonToDatabaseByParameters` → 保存的 `JsonSampleData` | 新实时 API 导入必须调用实时请求路径并传入工作项参数；保留 JSON 文件导入语义；检查历史调用方后确定兼容修复 |
+| REST Import 名称与路径不符 | ~~类型 71 → 样本 JSON~~ **已修复**：ApiTableImportSetting → `FromAPIToDatabaseByParametersAsync`；`QueryParamMappingList` / `PathParamMappingList`（字段 id 或 Iteration KEY=`-1`）写入运行时 query/path；JsonFileTableImportSetting 仍走 `FromJsonToDatabaseByParameters` | 配置 Type 71 + Import Setting + 参数映射；Iteration 下可绑 `(Current Iteration KEY)` 或 `BatchLoopKeyMapToTransFieldId` 字段 |
 | API 入库 GET 限制 | `FromAPIToDatabaseByParametersAsync` 在 Method=GET 时执行响应写入 | PLM 使用 POST 查询时不得静默跳过；通过新的明确导入契约处理读取响应，HTTP 方法与是否写入本地分开判断 |
 | API 参数注册约束 | 同方法仅覆盖已存在的 path/query 参数键 | 配置验证参数目录和动态绑定，不能让 Agent 以为新增参数已生效 |
 | 排序有多个字段 | 组合实际按 `ChildActionList.Sort` 执行；旧 update 只改 `ActionFlowOrder` | 新工具同步维护实际执行顺序，保存后验证重新读取顺序 |
@@ -1290,7 +1301,7 @@ Parameter 面板配置 Workflow 根 Unit 的 Transaction Field；不是 Provider
 | External Method MasterDetail `38` | 注册的方法 ID、MasterDetail DTO / 参数契约、目标程序集可用性；不接收模型编造的类名 |
 | Execute External Exe Process `68` | 已批准的可执行程序、参数、服务器路径、部署身份、退出状态 / 超时语义；使用注册资源与校验，工具不得变成任意 shell 入口 |
 | Import JSON `66`、Excel `67` | ImportSetting ID、源文件 / URL / FTP、目标及字段转换，凭据使用引用；不能只提供文件名 |
-| Import Rest setting `71` | 现路径消费设置中的样本 JSON，见第 4.4 节；应修复或明确限制，禁止假装实时 Call API |
+| Import Rest setting `71` | `RestApiDbImportSettingId` + 可选 `QueryParamMappingList` / `PathParamMappingList`（工作项字段或 Iteration KEY=`-1`）；实时 API → staging；Import Setting 编辑器支持 Live API Test Parameters |
 | Import DB-To-DB `72` | 实际源 / 目标数据源、ImportSetting、映射、类型及 ID 行为；不假定自动具备本文通用 Query 两方向全部语义 |
 | Multi JSON `76`、Multi Excel `77` | 文件夹、筛选规则、单文件导入设置、文件级失败和重复处理 |
 | Download File `73` | 源 URL / FTP、目标服务器文件夹、认证引用与下载结果；下载到文件夹不等于创建可用 AppFile 业务记录 |

@@ -8,6 +8,7 @@ import { CommandExecutionResultDisplay } from './CommandEditorPart/CommandExecut
 import { PrintFromMessageTemplateSection } from './CommandEditorPart/PrintFromMessageTemplateSection';
 import { OpenLinkedSearchSection } from './CommandEditorPart/OpenLinkedSearchSection';
 import { BatchCommandSettingSection } from './CommandEditorPart/BatchCommandSettingSection';
+import { IterationChildMappingSection } from './CommandEditorPart/IterationChildMappingSection';
 import { SqlStatementSection } from './CommandEditorPart/SqlStatementSection';
 import { NoteSection } from './CommandEditorPart/NoteSection';
 import { IntegrationConfigSection } from './CommandEditorPart/IntegrationConfigSection';
@@ -79,6 +80,8 @@ export function CommandEditor(props: {
   mappingReloadToken?: number | string | null;
   /** After child popup Apply — keep command edit cache aligned with the applied command. */
   onStashAppliedCommand?: (command: any) => void;
+  /** True when the parent composition task has IsBatchCommand (Iteration Main Loop). */
+  parentIsIterationMainLoop?: boolean;
 }) {
   const { theme } = useTheme();
   const { showError } = useErrorMessage();
@@ -110,6 +113,7 @@ export function CommandEditor(props: {
     onOpenTypeHelp,
     panelClassName = '',
     onStashAppliedCommand,
+    parentIsIterationMainLoop = false,
   } = props;
 
   const [localHelpOpen, setLocalHelpOpen] = useState(false);
@@ -226,9 +230,25 @@ export function CommandEditor(props: {
               />
             </CollapsibleSection>
 
+            {parentIsIterationMainLoop ? (
+              <CollapsibleSection
+                sectionId="iterationChildMapping"
+                title="Iteration Child Mapping"
+                collapsed={!!collapsedBySectionId['iterationChildMapping']}
+                onToggle={toggleSection}
+              >
+                <IterationChildMappingSection
+                  hierarchy={hierarchy}
+                  action={currentEditAction}
+                  rootLevelTransFieldLookUpList={rootLevelTransFieldLookUpList}
+                  onMarkChange={onMarkChange}
+                />
+              </CollapsibleSection>
+            ) : null}
+
             <CollapsibleSection
               sectionId="batch"
-              title="Iteration Task Setting"
+              title="Iteration Main Loop Setting"
               collapsed={!!collapsedBySectionId['batch']}
               onToggle={toggleSection}
             >
@@ -318,7 +338,12 @@ export function CommandEditor(props: {
                 collapsed={!!collapsedBySectionId['fileAndImport']}
                 onToggle={toggleSection}
               >
-                <OperationFileAndImportSection action={currentEditAction} onMarkChange={onMarkChange} />
+                <OperationFileAndImportSection
+                  action={currentEditAction}
+                  onMarkChange={onMarkChange}
+                  rootLevelTransFieldLookUpList={rootLevelTransFieldLookUpList}
+                  parentIsIterationMainLoop={parentIsIterationMainLoop}
+                />
               </CollapsibleSection>
             ) : null}
 

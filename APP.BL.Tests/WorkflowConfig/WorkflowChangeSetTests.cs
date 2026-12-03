@@ -472,4 +472,33 @@ public class WorkflowChangeSetTests
         var bad = WorkflowChangeApplier.Apply(Sample(), Ops(@"[{""op"":""upsert_start_trigger"",""name"":""a&b"",""scheduleType"":""DAILY"",""startTime"":""09:00""}]"));
         Assert.False(bad.Ok);
     }
+
+    [Fact]
+    public void Add_task_71_binds_RestApiDbImportSetting_and_Iteration_KEY_param_maps()
+    {
+        var opts = new WorkflowChangeOptions { ApiTableImportSettingExists = id => id == 57 };
+        var r = WorkflowChangeApplier.Apply(Sample(), Ops(@"[{""op"":""add_task"",""key"":""imp"",""name"":""execute import setting"",""actionType"":71,""restApiDbImportSettingId"":57,""queryParamMappingsJson"":""{\""referenceid\"":-1}""}]"), opts);
+        Assert.True(r.Ok, r.Error);
+        var cmd = r.Commands.First(c => WorkflowChangeApplier.IdOf(c) == r.KeyToId["imp"]);
+        Assert.Equal(71, cmd.ActionType);
+        Assert.Equal(57, cmd.ActionAttribute.RestApiDbImportSettingId);
+        Assert.Single(cmd.ActionAttribute.QueryParamMappingList);
+        Assert.Equal("referenceid", cmd.ActionAttribute.QueryParamMappingList[0].Key);
+        Assert.Equal(-1, cmd.ActionAttribute.QueryParamMappingList[0].Value);
+        Assert.Contains("Import Setting 57", r.Steps[0].Summary);
+    }
+
+    [Fact]
+    public void Add_task_71_refuses_missing_or_non_import_setting()
+    {
+        var missing = WorkflowChangeApplier.Apply(Sample(), Ops(@"[{""op"":""add_task"",""key"":""imp"",""name"":""x"",""actionType"":71}]"),
+            new WorkflowChangeOptions { ApiTableImportSettingExists = _ => true });
+        Assert.False(missing.Ok);
+        Assert.Contains("restApiDbImportSettingId", missing.Error);
+
+        var bad = WorkflowChangeApplier.Apply(Sample(), Ops(@"[{""op"":""add_task"",""key"":""imp"",""name"":""x"",""actionType"":71,""restApiDbImportSettingId"":99}]"),
+            new WorkflowChangeOptions { ApiTableImportSettingExists = id => false });
+        Assert.False(bad.Ok);
+        Assert.Contains("ApiTableImportSetting", bad.Error);
+    }
 }

@@ -134,7 +134,7 @@ export function CallApiOperationSection(props: {
                 onMarkChange();
               }}
             />
-            <span className={theme.label}>Log Request</span>
+            <span className={theme.label}>Log API Request</span>
           </label>
           <label className="flex items-center gap-2">
             <input

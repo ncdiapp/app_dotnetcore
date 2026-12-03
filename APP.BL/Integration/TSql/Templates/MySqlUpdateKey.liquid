@@ -1,0 +1,16 @@
+﻿{%-   if TableName.size > 0 -%}
+
+    {%- assign isKey_properties = Properties | where: "IsKeyColumn" -%}
+    {%- assign last_property = isKey_properties.last -%}
+
+        UPDATE `{{TableName}}` SET
+    {%- for property in isKey_properties -%}
+        {%-   if property == last_property -%}
+         `{{TableName}}`.`{{ property.KeyColumnName }}` = @{{ property.KeyColumnName }}
+        {%- else -%}
+         `{{TableName}}`.`{{ property.KeyColumnName }}` = @{{ property.KeyColumnName }},
+        {%-   endif -%}
+    {%- endfor -%}
+        WHERE InternalKeyId = @InternalKeyId
+
+{%-   endif -%}

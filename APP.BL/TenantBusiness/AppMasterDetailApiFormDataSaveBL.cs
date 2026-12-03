@@ -298,6 +298,7 @@ namespace App.BL
         {
 
             AppIntergrationSettingParameterExDto dataExchangeSettingDTO = null;
+            string payloadLogText = null;
 
             try
             {
@@ -329,11 +330,7 @@ namespace App.BL
                 if (payloadDataType == EmAppApiPayloadDataType.JSON)
                 {
                     string jsonData = Newtonsoft.Json.JsonConvert.SerializeObject(postDynamicData);
-
-                    if (commandDto != null && commandDto.ActionAttribute != null && commandDto.ActionAttribute.IsLogApiPayload)
-                    {
-                        aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "PublishConsumApiTransactionDataByDataTransfer_ViewJsonData", ValidationItemType.Message, "Payload Data:\n" + jsonData));
-                    }
+                    payloadLogText = jsonData;
 
                     listResponse = CallApiWithJsonDataByIntegrationSettingApiCallAsync(dataExchangeSettingDTO, headers, queryParams, pathParams, environmentVairables, jsonData).Result;
                 }
@@ -364,10 +361,7 @@ namespace App.BL
                                     EmailHelper.GetAppFileContentFromId(fileId.Value, ref fileByteArray, ref fileName, false);
                                     var payloadFile = new AppFileDto() { FileCode = fileName, FileContent = fileByteArray };
 
-                                    if (commandDto != null && commandDto.ActionAttribute != null && commandDto.ActionAttribute.IsLogApiPayload)
-                                    {
-                                        aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "PublishConsumApiTransactionDataByDataTransfer_ViewJsonData", ValidationItemType.Message, "Payload Data:\n" + "File Id: " + fileId.Value));
-                                    }
+                                    payloadLogText = "File Id: " + fileId.Value;
 
                                     listResponse = CallApiWithJsonDataByIntegrationSettingApiCallAsync(dataExchangeSettingDTO, headers, queryParams, pathParams, environmentVairables, payloadFile).Result;
                                 }
@@ -414,10 +408,7 @@ namespace App.BL
                                     }
                                 }
 
-                                if (commandDto != null && commandDto.ActionAttribute != null && commandDto.ActionAttribute.IsLogApiPayload)
-                                {
-                                    aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "PublishConsumApiTransactionDataByDataTransfer_ViewJsonData", ValidationItemType.Message, "Payload Data:\n" + "Server File Path: " + serverFilePath));
-                                }
+                                payloadLogText = "Server File Path: " + serverFilePath;
 
                                 listResponse = CallApiWithJsonDataByIntegrationSettingApiCallAsync(dataExchangeSettingDTO, headers, queryParams, pathParams, environmentVairables, appFilePathDto).Result;
                             }
@@ -430,36 +421,51 @@ namespace App.BL
                 if (listResponse.Count > 0)
                 {
                     formDataDto.ApiResponse = listResponse[0];
-
-                    if (commandDto != null && commandDto.ActionAttribute != null && commandDto.ActionAttribute.IsLogApiResponse)
-                    {
-                        aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "PublishConsumApiTransactionDataByDataTransfer_ViewJsonData", ValidationItemType.Message, "Response Data:\n" + formDataDto.ApiResponse));
-                    }
-
                     AppTransactionDataTransferBL.ProcessApiResponseDataTransfer_DataTransferFromMasterDetail(dataTransferSettingId, formDataDto.ApiResponse, formDataDto);
                 }
 
-
-                if (dataExchangeSettingDTO.APIConfigParameters != null && !string.IsNullOrWhiteSpace(dataExchangeSettingDTO.APIConfigParameters.RequestInfo))
-                {
-                    if (commandDto != null && commandDto.ActionAttribute != null && commandDto.ActionAttribute.IsLogApiRequest)
-                    {
-                        aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "PublishConsumApiTransactionDataByDataTransfer_ViewJsonData", ValidationItemType.Message, "Request Data:\n" + dataExchangeSettingDTO.APIConfigParameters.RequestInfo));
-                    }
-                }
+                // Log order: API Request → Payload Data → Response Data
+                AppendCallApiOperationLogItems(aValidationResult, commandDto, dataExchangeSettingDTO, payloadLogText, formDataDto.ApiResponse);
 
             }
             catch (Exception ex)
             {
-                if (dataExchangeSettingDTO != null && dataExchangeSettingDTO.APIConfigParameters != null && !string.IsNullOrWhiteSpace(dataExchangeSettingDTO.APIConfigParameters.RequestInfo))
-                {
-                    if (commandDto != null && commandDto.ActionAttribute != null && commandDto.ActionAttribute.IsLogApiRequest)
-                    {
-                        aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "PublishConsumApiTransactionDataByDataTransfer_ViewJsonData", ValidationItemType.Message, "Request Data:\n" + dataExchangeSettingDTO.APIConfigParameters.RequestInfo));
-                    }
-                }
+                AppendCallApiOperationLogItems(aValidationResult, commandDto, dataExchangeSettingDTO, payloadLogText, apiResponse: null);
 
                 aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Exception_Error", ValidationItemType.Error, ex.ToString()));
+            }
+        }
+
+        /// <summary>
+        /// Append Call API logs in fixed order: API Request → Payload Data → Response Data.
+        /// </summary>
+        private static void AppendCallApiOperationLogItems(
+            ValidationResult aValidationResult,
+            AppProjectWorkFlowActionExDto commandDto,
+            AppIntergrationSettingParameterExDto dataExchangeSettingDTO,
+            string payloadLogText,
+            string apiResponse)
+        {
+            if (commandDto?.ActionAttribute == null || aValidationResult == null)
+            {
+                return;
+            }
+
+            if (commandDto.ActionAttribute.IsLogApiRequest
+                && dataExchangeSettingDTO?.APIConfigParameters != null
+                && !string.IsNullOrWhiteSpace(dataExchangeSettingDTO.APIConfigParameters.RequestInfo))
+            {
+                aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "PublishConsumApiTransactionDataByDataTransfer_ViewJsonData", ValidationItemType.Message, "API Request:\n" + dataExchangeSettingDTO.APIConfigParameters.RequestInfo));
+            }
+
+            if (commandDto.ActionAttribute.IsLogApiPayload && !string.IsNullOrWhiteSpace(payloadLogText))
+            {
+                aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "PublishConsumApiTransactionDataByDataTransfer_ViewJsonData", ValidationItemType.Message, "Payload Data:\n" + payloadLogText));
+            }
+
+            if (commandDto.ActionAttribute.IsLogApiResponse && !string.IsNullOrWhiteSpace(apiResponse))
+            {
+                aValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "PublishConsumApiTransactionDataByDataTransfer_ViewJsonData", ValidationItemType.Message, "Response Data:\n" + apiResponse));
             }
         }
 

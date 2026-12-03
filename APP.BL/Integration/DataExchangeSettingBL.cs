@@ -373,6 +373,11 @@ namespace ExchangeBL
             ValidationResult validationResult = new ValidationResult();
             toReturn.ValidationResult = validationResult;
 
+            if (dto != null)
+            {
+                dto.IsModified = true;
+            }
+
             var saveresult1 = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto);
             if (saveresult1.IsSuccessfulWithResult)
             {
@@ -415,6 +420,11 @@ namespace ExchangeBL
             ValidationResult validationResult = new ValidationResult();
             toReturn.ValidationResult = validationResult;
 
+            // React JSON posts do not set EditableObject change-tracking; force persist of client fields (e.g. DataSourceId).
+            if (dto != null)
+            {
+                dto.IsModified = true;
+            }
 
             var saveresult1 = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto);
             if (saveresult1.IsSuccessfulWithResult)
@@ -428,6 +438,7 @@ namespace ExchangeBL
                     List<string> needToRemoveDefinitionNames = dto.SchemaDataSetMappingDto.NodeSettingDtoList.Where(o => o.IsRemoved).Select(o => o.NodeName).ToList();
 
                     dto.SchemaFromDataSetMapping = JsonSchemaBL.GenerateRuntimeSchemaFromDataSetMapping(mappingSchema, needToRemoveDefinitionNames).GetAwaiter().GetResult();
+                    dto.IsModified = true;
                     //validationResult.Merge(DataExchangeSettingBL.UpdateSchemaFromMapping((int)dto.Id, dto.SchemaFromDataSetMapping));
                     validationResult.Merge(AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto).ValidationResult);
                 }
@@ -457,7 +468,11 @@ namespace ExchangeBL
             OperationCallResult<AppIntergrationSettingParameterExDto> toReturn = new OperationCallResult<AppIntergrationSettingParameterExDto>();
             ValidationResult validationResult = new ValidationResult();
             toReturn.ValidationResult = validationResult;
-                       
+
+            if (dto != null)
+            {
+                dto.IsModified = true;
+            }
 
             var saveresult1 = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto);
 
@@ -505,6 +520,11 @@ namespace ExchangeBL
             ValidationResult validationResult = new ValidationResult();
             toReturn.ValidationResult = validationResult;
 
+            if (dto != null)
+            {
+                dto.IsModified = true;
+            }
+
             var saveresult1 = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto);
             if (saveresult1.IsSuccessfulWithResult)
             {
@@ -550,7 +570,10 @@ namespace ExchangeBL
             ValidationResult validationResult = new ValidationResult();
             toReturn.ValidationResult = validationResult;
 
-          
+            if (dto != null)
+            {
+                dto.IsModified = true;
+            }
 
             var generateRuntimeSchemaResult = GenerateRuntimeSchemaFromDataSetMapping(dto);
 

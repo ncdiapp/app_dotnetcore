@@ -1,0 +1,39 @@
+﻿{%-   if property.RenderStringLengthAttribute -%}
+    `System.ComponentModel.DataAnnotations.StringLength({{ property.StringLengthMaximumValue }}{% if property.StringLengthMinimumValue > 0 %}, MinimumLength = {{ property.StringLengthMinimumValue }}{% endif %})`
+{%-   endif -%}
+{%-   if property.RenderMinLengthAttribute -%}
+    `System.ComponentModel.DataAnnotations.MinLength({{ property.MinLengthAttribute }})`
+{%-   endif -%}
+{%-   if property.RenderMaxLengthAttribute -%}
+    `System.ComponentModel.DataAnnotations.MaxLength({{ property.MaxLengthAttribute }})`
+{%-   endif -%}
+
+{%-   if property.IsDate and UseDateFormatConverter -%}
+{%-   endif -%}
+
+{%-   if TableName.size > 0 -%}
+
+    {%- assign isSql_properties = Properties | where: "IsSqlColumn" -%}
+    {%- assign last_property = isSql_properties.last -%}
+
+    {%- if IsTableExist -%}
+        {%- for property in isSql_properties -%}
+           {%- if property.IsColumnExist == false -%}       
+                ALTER TABLE `{{TableName}}` ADD `{{ property.ColumnName }}` {{ property.Type }} {% if property.IsNullable %} NULL {% else %} NOT NULL {% endif %};
+           {%- else -%}     
+                ALTER TABLE `{{TableName}}` MODIFY COLUMN `{{ property.ColumnName }}` {{ property.Type }} {% if property.IsNullable %} NULL {% else %} NOT NULL {% endif %};
+           {%- endif -%}
+        {%- endfor -%}
+    {% else %}
+         CREATE TABLE `{{TableName}}` (
+            `InternalKeyId` int AUTO_INCREMENT PRIMARY KEY,
+            {%- for property in isSql_properties -%}
+            {%-   if property == last_property -%}
+            `{{ property.ColumnName }}` {{ property.Type }} {% if property.IsNullable %} NULL {% else %} NOT NULL {% endif %}
+            {%- else -%}
+            `{{ property.ColumnName }}` {{ property.Type }} {% if property.IsNullable %} NULL {% else %} NOT NULL {% endif %},
+            {%-   endif -%}
+            {%- endfor -%}
+        ) ENGINE=InnoDB;
+    {%- endif -%} 
+{%-   endif -%}

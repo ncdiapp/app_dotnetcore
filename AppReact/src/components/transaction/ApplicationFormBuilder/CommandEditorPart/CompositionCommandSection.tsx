@@ -657,6 +657,7 @@ export function CompositionCommandSection(props: {
           rootLevelSwitchConditionTransFieldLookUpList={rootLevelSwitchConditionTransFieldLookUpList}
           transactionFieldLookUpList={transactionFieldLookUpList}
           rootLevelAllFieldLookUpList={rootLevelAllFieldLookUpList}
+          parentIsIterationMainLoop={!!action?.ActionAttribute?.IsBatchCommand}
           onStashAppliedCommand={onStashAppliedCommand}
           onClose={() => setChildEditorCommandId(null)}
           onApplied={(updatedCommand) => {

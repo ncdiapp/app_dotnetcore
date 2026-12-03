@@ -1,0 +1,16 @@
+﻿{%-   if TableName.size > 0 -%}
+
+    {%- assign isKey_properties = Properties | where: "IsKeyColumn" -%}
+    {%- assign last_property = isKey_properties.last -%}
+
+        UPDATE [dbo].[{{TableName}}] SET
+    {%- for property in isKey_properties -%}
+        {%-   if property == last_property -%}
+         [{{ property.KeyColumnName }}] = @{{ property.KeyColumnName }}
+        {%- else -%}
+         [{{ property.KeyColumnName }}] = @{{ property.KeyColumnName }},
+        {%-   endif -%}
+    {%- endfor -%}
+        WHERE InternalKeyId = @InternalKeyId
+
+{%-   endif -%}

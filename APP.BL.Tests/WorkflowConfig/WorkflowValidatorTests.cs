@@ -162,7 +162,7 @@ public class WorkflowValidatorTests
     }
 
     [Fact]
-    public void Rest_import_always_warns_about_sample_semantics()
+    public void Rest_import_with_setting_id_is_valid_and_does_not_claim_sample_only()
     {
         var root = Cmd(1, 200, root: true);
         var imp = Cmd(2, 71);
@@ -170,7 +170,17 @@ public class WorkflowValidatorTests
         root.ActionAttribute.ChildActionList.Add(Edge(2, 1));
         var issues = WorkflowValidator.Validate(new[] { root, imp });
         Assert.Empty(Codes(issues));
-        Assert.Contains("REST_IMPORT_USES_SAMPLE", Codes(issues, "warning"));
+        Assert.DoesNotContain("REST_IMPORT_USES_SAMPLE", Codes(issues, "warning"));
+        Assert.DoesNotContain("REST_IMPORT_USES_SAMPLE", Codes(issues, "info"));
+    }
+
+    [Fact]
+    public void Rest_import_without_setting_id_is_an_error()
+    {
+        var root = Cmd(1, 200, root: true);
+        var imp = Cmd(2, 71);
+        root.ActionAttribute.ChildActionList.Add(Edge(2, 1));
+        Assert.Contains("IMPORT_SETTING_MISSING", Codes(WorkflowValidator.Validate(new[] { root, imp })));
     }
 
     [Fact]
@@ -217,14 +227,30 @@ public class WorkflowContractCatalogTests
         var jo = WorkflowContractCatalog.BuildFullContract();
         var tools = (Newtonsoft.Json.Linq.JArray)jo["toolInventory"]!;
         var implemented = tools.Where(t => (string?)t["status"] == "implemented").Select(t => (string)t["tool"]!).ToList();
-        // "implemented" must equal the tools the plugin classes really register, so the contract can never over- or under-claim.
+        // Workflow_* / request_workflow_* implemented tools must match WorkflowConfig* plugins.
+        // import_cfg_* are on ApiTableImportConfigPlugin (separate library) — checked below.
+        var workflowImplemented = implemented
+            .Where(t => t.StartsWith("workflow_", StringComparison.OrdinalIgnoreCase)
+                        || t.StartsWith("request_workflow_", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(x => x).ToArray();
         var registered = new[] { typeof(App.BL.AIAgent.GenericAgent.Plugins.WorkflowConfigPlugin), typeof(App.BL.AIAgent.GenericAgent.Plugins.WorkflowConfigPlanPlugin) }
             .SelectMany(t => t.GetMethods())
             .SelectMany(m => m.GetCustomAttributes(typeof(APP.Framework.Plugin.AgentToolAttribute), false).Cast<APP.Framework.Plugin.AgentToolAttribute>())
             .Select(a => a.Name)
             .OrderBy(x => x).ToArray();
-        Assert.Equal(registered, implemented.OrderBy(x => x).ToArray());
+        Assert.Equal(registered, workflowImplemented);
         Assert.Equal(15, registered.Length);
+
+        var importRegistered = typeof(App.BL.AIAgent.GenericAgent.Plugins.ApiTableImportConfigPlugin)
+            .GetMethods()
+            .SelectMany(m => m.GetCustomAttributes(typeof(APP.Framework.Plugin.AgentToolAttribute), false).Cast<APP.Framework.Plugin.AgentToolAttribute>())
+            .Select(a => a.Name)
+            .OrderBy(x => x).ToArray();
+        var importImplemented = implemented
+            .Where(t => t.StartsWith("import_cfg_", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(x => x).ToArray();
+        Assert.Equal(importRegistered, importImplemented);
+        Assert.Equal(5, importRegistered.Length);
     }
     [Fact]
     public void Every_agent_visible_section_fits_the_tool_result_cap()
@@ -237,6 +263,7 @@ public class WorkflowContractCatalogTests
             WorkflowContractCatalog.BuildContract("tools"),
             WorkflowContractCatalog.BuildContract("edges"),
             WorkflowContractCatalog.BuildContract("iteration"),
+            WorkflowContractCatalog.BuildContract("importPaths"),
         };
         foreach (var cat in WorkflowContractCatalog.Categories)
             calls.Add(WorkflowContractCatalog.BuildContract("types", null, cat));
@@ -279,6 +306,22 @@ public class WorkflowContractCatalogTests
         Assert.Contains("ExecuteShellBatchCommandOneInstance", text);
         Assert.Contains("legacyPeerDmPath", text);
         Assert.Contains("GetMasterDetailFormData", text);
+    }
+
+    [Fact]
+    public void ImportPaths_section_distinguishes_PathA_form_enrichment_from_PathB_pure_import()
+    {
+        var paths = WorkflowContractCatalog.BuildContract("importPaths");
+        Assert.Equal("importPaths", (string)paths["section"]!);
+        var text = paths.ToString();
+        Assert.Contains("form-callapi-save", text);
+        Assert.Contains("api-table-import-setting", text);
+        Assert.Contains("Order Form", text);
+        Assert.Contains("pure IMPORT", text);
+        Assert.Contains("ask_user", text);
+        var traps = WorkflowContractCatalog.BuildContract("traps")["knownContractTraps"]!.ToString();
+        Assert.DoesNotContain("runs on saved sample JSON, not live data", traps);
+        Assert.Contains("LIVE ApiTableImportSetting", traps);
     }
 }
 

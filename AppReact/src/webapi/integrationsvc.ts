@@ -229,6 +229,22 @@ class IntegrationService {
     return response.json();
   }
 
+  /** Live API → staging tables for ApiTableImportSetting, with optional runtime query/path/header overrides. */
+  async executeApiTableImportSettingWithParameters(payload: {
+    ImportSettingId: number;
+    QueryParams?: Record<string, string>;
+    PathParams?: Record<string, string>;
+    Headers?: Record<string, string>;
+  }): Promise<any> {
+    const response = await fetch(`${endpoints.BASE_URL}/webapi/Integration/ExecuteApiTableImportSettingWithParameters`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) throw new Error('Failed to execute API table import');
+    return response.json();
+  }
+
   async updateStagingTableDataFromJsonUpload(importSettingId: string, jsonFileId: string): Promise<any> {
     const response = await fetch(
       `${endpoints.BASE_URL}/webapi/Integration/UpdateStagingTableDataFromJsonUpload?importSettingId=${importSettingId}&jsonFileId=${jsonFileId}`,

@@ -15,7 +15,7 @@ import { CollectionView, SortDescription } from '@mescius/wijmo';
 import { CellRange, CellType } from '@mescius/wijmo.grid';
 import '@mescius/wijmo.styles/wijmo.css';
 import type { RootState } from '../../redux/store';
-import { closeTab, updateActiveTabPath, updateCurrentTabLabel } from '../../redux/features/ui/navigation/tabnavSlice';
+import { addTab, closeTab, updateActiveTabPath, updateCurrentTabLabel } from '../../redux/features/ui/navigation/tabnavSlice';
 import { setUserMenu } from '../../redux/features/admin/userSessionSlice';
 import { buildRoutePathFromParamObj, getReactPathForRouteCode } from '../../helper/navigationHelper';
 import appHelper from '../../helper/appHelper';
@@ -31,6 +31,8 @@ import { isAdminUserFromContext, isEnableConfigurationModeForUser } from '../../
 import WorkflowWindowsSchedulerTaskPopup, {
   type WorkflowSchedulerTaskDto,
 } from './WorkflowWindowsSchedulerTaskPopup';
+import WorkflowExecutionMonitor from './WorkflowExecutionMonitor';
+import { EmbeddedLinkedPopupFrame } from '../formMgt/EmbeddedLinkedPopupFrame';
 import { CommandEditor } from '../transaction/ApplicationFormBuilder/CommandEditor';
 import {
   clearCommandEditCache,
@@ -743,6 +745,13 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     item: null,
   });
   const commandTreeContextMenuRef = useRef<HTMLDivElement | null>(null);
+  /** Angular/Start Run: open monitor immediately while Test Run executes. */
+  const [workflowMonitorPopup, setWorkflowMonitorPopup] = useState<{
+    popupZIndex: number;
+    workflowTransactionId: number;
+    rootPrimaryKeyValue: string;
+    watchUntilComplete: boolean;
+  } | null>(null);
   const [childCommandParentAction, setChildCommandParentAction] = useState<any>(null);
   const emAppControlTypeEnum = useEnumValues('EmAppControlType');
   const emAppDataTypeEnum = useEnumValues('EmAppDataType');
@@ -765,10 +774,8 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
   );
   const [defaultDataSourceId, setDefaultDataSourceId] = useState<string | null>(null);
   const [isCollapseSessionVariables, setIsCollapseSessionVariables] = useState(true);
-  const [applicationCV, setApplicationCV] = useState<CollectionView | null>(null);
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [newWorkflowName, setNewWorkflowName] = useState('');
-  const [newApplicationId, setNewApplicationId] = useState<string | null>(null);
   const [addExistingDropdownOpen, setAddExistingDropdownOpen] = useState(false);
   const [addToAppMenuPopupOpen, setAddToAppMenuPopupOpen] = useState(false);
   const [windowsSchedulerMenuOpen, setWindowsSchedulerMenuOpen] = useState(false);
@@ -1957,23 +1964,65 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
   }, [resolveWorkflowId, save]);
 
   const handleSaveAs = useCallback(async () => {
-    if (!newWorkflowName || !newApplicationId || !currentTransaction?.Id) return;
+    if (!newWorkflowName || !currentTransaction?.Id) return;
     setSaveAsOpen(false);
     dispatch(setIsBusy());
     try {
-      await appTransactionService.saveAsOneWorkflowAutomation(
+      // Save As stays under Workflow Management only — Application is chosen later via Add To App Menu.
+      const result = await appTransactionService.saveAsOneWorkflowAutomation(
         currentTransaction.Id,
         '',
         newWorkflowName,
-        newApplicationId
+        '',
       );
-      refresh();
+
+      const errorItems = result?.ValidationResult?.Items?.filter((item: any) => item?.ItemType === 1) || [];
+      if (errorItems.length > 0) {
+        showError(errorItems.map((e: any) => e?.LocalizedMessage || e?.Message || e?.Key).join('\n'));
+        return;
+      }
+      if (result?.ValidationResult) {
+        showValidationMessages(result.ValidationResult);
+      }
+
+      const newId = result?.Object?.Id ?? result?.Object?.id ?? null;
+      const idNum = newId != null && newId !== '' && !Number.isNaN(Number(newId)) ? Number(newId) : null;
+      if (idNum != null && !isEmbedded) {
+        const modelName =
+          result?.Object?.TransactionName ??
+          result?.Object?.transactionName ??
+          newWorkflowName;
+        // Open a NEW tab (do not reuse/replace the current workflow-automation-editor tab).
+        const reactPath = getReactPathForRouteCode('workflow-automation-editor');
+        const tabPath = buildRoutePathFromParamObj(reactPath, {
+          id: null,
+          isCreateNewItem: false,
+          transactionId: idNum,
+          transactionType: null,
+          dataSourceRegisterId: null,
+          isCreateDtoDataModel: false,
+          isCreateApiDataModel: false,
+          isCreateDataModelView: false,
+          modelName,
+          isNavigatedFromTab: true,
+        });
+        dispatch(addTab({ tabPath, label: modelName, isClosable: true }));
+        navigate(tabPath);
+      }
     } catch (e: any) {
       showError(e?.message || 'Failed to save as new workflow');
     } finally {
       dispatch(setIsNotBusy());
     }
-  }, [currentTransaction?.Id, newWorkflowName, newApplicationId, refresh, dispatch, showError]);
+  }, [
+    currentTransaction?.Id,
+    newWorkflowName,
+    dispatch,
+    navigate,
+    showError,
+    showValidationMessages,
+    isEmbedded,
+  ]);
 
   /** Angular generateNavigation: save, then QuickGenerateTransactionDefaultSeachNavigation (menu warning from server). */
   const addToAppMenuForApplication = useCallback(
@@ -2514,15 +2563,56 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
       closeCommandTreeContextMenu();
       const parentCommandId = treeNode.ParentTreeNodeCommandId;
       const childCommandId = treeNode.Id;
-      const childMeta = treeNode.TreeNodeLogicId ? dictRootChildNodeLogicIdAndChildActionDto[treeNode.TreeNodeLogicId] : null;
       const parent = dictActionIdAndDto[parentCommandId] ?? dictActionIdAndDto[Number(parentCommandId)];
-      if (!parent?.ActionAttribute?.ChildActionList || childCommandId == null || !childMeta) return;
+      if (!parent?.ActionAttribute?.ChildActionList || childCommandId == null) return;
       const list = parent.ActionAttribute.ChildActionList;
-      const idx = list.findIndex(
-        (c: any) => Number(c.CommandId) === Number(childCommandId) && Number(c.Sort) === Number(childMeta.Sort),
-      );
+      // Nested Composition children are NOT in dictRootChildNodeLogicIdAndChildActionDto
+      // (that map is root-only). Match the ChildActionList edge from the tree row itself.
+      const externalTxId = treeNode.ExternalTransactionId;
+      const sort = treeNode.ActionFlowOrder;
+      const rootChildMeta = treeNode.TreeNodeLogicId
+        ? dictRootChildNodeLogicIdAndChildActionDto[treeNode.TreeNodeLogicId]
+        : null;
+      const matchSort = rootChildMeta?.Sort ?? sort;
+
+      let idx = list.findIndex((c: any) => {
+        if (Number(c.CommandId) !== Number(childCommandId)) return false;
+        if (externalTxId != null) {
+          if (Number(c.ExternalTransactionId) !== Number(externalTxId)) return false;
+        } else if (c.ExternalTransactionId != null) {
+          return false;
+        }
+        if (matchSort != null && matchSort !== '') {
+          return Number(c.Sort) === Number(matchSort);
+        }
+        return true;
+      });
+      if (idx < 0) {
+        idx = list.findIndex((c: any) => {
+          if (Number(c.CommandId) !== Number(childCommandId)) return false;
+          if (externalTxId != null) return Number(c.ExternalTransactionId) === Number(externalTxId);
+          return c.ExternalTransactionId == null;
+        });
+      }
       if (idx < 0) return;
       list.splice(idx, 1);
+      parent.isModified = true;
+      parent.IsModified = true;
+      if (Number(parentCommandId) === Number(rootCommand?.Id)) {
+        setDictRootChildNodeLogicIdAndChildActionDto((prev) => {
+          if (!treeNode.TreeNodeLogicId || !prev[treeNode.TreeNodeLogicId]) return prev;
+          const next = { ...prev };
+          delete next[treeNode.TreeNodeLogicId];
+          return next;
+        });
+      }
+      if (
+        currentEditActionRef.current &&
+        Number(currentEditActionRef.current.Id) === Number(parent.Id)
+      ) {
+        currentEditActionRef.current = parent;
+        setCurrentEditAction({ ...parent });
+      }
       if (treeNode.TreeNodeLogicId === activeCommandTreeNodeLogicId) {
         setActiveCommandTreeNodeLogicId(null);
         setCurrentEditAction(null);
@@ -2536,6 +2626,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
       dictActionIdAndDto,
       dictRootChildNodeLogicIdAndChildActionDto,
       activeCommandTreeNodeLogicId,
+      rootCommand?.Id,
       closeCommandTreeContextMenu,
       markChange,
       syncTreeAndSave,
@@ -2550,23 +2641,32 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
       rootCommand.ActionAttribute = rootCommand.ActionAttribute || { ChildActionList: [] };
       rootCommand.ActionAttribute.DebugKeyList = [debugKey];
       markChange();
-      await save();
-      dispatch(setIsBusy());
+      const saved = await save();
+      if (saved === false) return;
+
+      const workflowTransactionId = Number(currentTransaction.Id);
+      // Same as Start Run: open monitor first so progress/logs are visible while the request runs.
+      setWorkflowMonitorPopup({
+        popupZIndex: appHelper.getNextPopupZIndex(),
+        workflowTransactionId,
+        rootPrimaryKeyValue: debugKey,
+        watchUntilComplete: true,
+      });
+      showInfo(`Test Run started for "${treeNode.Name || treeNode.DisplayName || treeNode.Id}". Monitor shows live status.`);
+
       try {
         const data = await appTransactionService.deubgWorkflowOneRootChildCommand(
-          Number(currentTransaction.Id),
+          workflowTransactionId,
           Number(treeNode.Id),
           debugKey,
         );
         if (data?.ValidationResult) showValidationMessages(data.ValidationResult);
-        if (data?.IsSuccessful) refresh();
+        await refresh();
       } catch (e: any) {
         showError(e?.message || 'Failed to run test');
-      } finally {
-        dispatch(setIsNotBusy());
       }
     },
-    [currentTransaction, rootCommand, closeCommandTreeContextMenu, markChange, save, refresh, dispatch, showError, showValidationMessages],
+    [currentTransaction, rootCommand, closeCommandTreeContextMenu, markChange, save, refresh, showError, showInfo, showValidationMessages],
   );
 
   const editExternalDataModel = useCallback(
@@ -2707,14 +2807,6 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     navigate(newPath);
   }, [activeTabKey, previousActiveTabKey, tabs, dispatch, navigate, embedded]);
 
-  useEffect(() => {
-    if (saveAsOpen && !applicationCV) {
-      adminSvc.retrieveAllAppDataSourceRegisterExDto().then(() => {});
-      // Load applications for Save As dropdown – use a simple list if available
-      setApplicationCV(new CollectionView<any>([]));
-    }
-  }, [saveAsOpen]);
-
   if (!parsed) {
     return (
       <div className="p-4">
@@ -2746,7 +2838,15 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
             {currentTransaction?.isModified ? ' * ' : ''}
             <i className="fa-solid fa-floppy-disk mr-1" aria-hidden /> Save
           </button>
-          <button type="button" onClick={() => setSaveAsOpen(true)} className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}>
+          <button
+            type="button"
+            onClick={() => {
+              const currentName = String(currentTransaction?.TransactionName ?? '').trim();
+              setNewWorkflowName(currentName ? `${currentName} Copy` : '');
+              setSaveAsOpen(true);
+            }}
+            className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}
+          >
             <i className="fa-solid fa-copy mr-1" aria-hidden /> Save As
           </button>
           {!currentTransaction?.DefaultNavigationMenuId && (
@@ -3220,6 +3320,13 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
               rootLevelAllFieldLookUpList={fieldLookups?.rootLevelAllFieldLookUpList ?? []}
               globalTransFieldLookUpList={fieldLookups?.globalTransFieldLookUpList ?? []}
               rootWorkflowTransactionData={currentTransaction}
+              parentIsIterationMainLoop={(() => {
+                const parentId = selectedTreeRow?.ParentTreeNodeCommandId;
+                if (parentId == null) return false;
+                const parent =
+                  dictActionIdAndDto[parentId] ?? dictActionIdAndDto[Number(parentId)] ?? null;
+                return !!parent?.ActionAttribute?.IsBatchCommand;
+              })()}
               onMarkChange={() =>
                 markChange(selectedTreeRow?.ExternalTransactionId != null ? 'external' : 'workflow')
               }
@@ -3611,24 +3718,43 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                   className={`w-full min-w-0 max-w-full h-7 px-2 text-xs border box-border ${theme.inputBox}`}
                 />
               </div>
-              <div className="min-w-0">
-                <label className={`block text-xs mb-1 ${theme.label}`}>Target Application</label>
-                <input
-                  type="text"
-                  value={newApplicationId ?? ''}
-                  onChange={(e) => setNewApplicationId(e.target.value || null)}
-                  className={`w-full min-w-0 max-w-full h-7 px-2 text-xs border box-border ${theme.inputBox}`}
-                  placeholder="Application ID"
-                />
-              </div>
             </div>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setSaveAsOpen(false)} className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}>Cancel</button>
-              <button type="button" onClick={handleSaveAs} disabled={!newWorkflowName || !newApplicationId} className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}>Ok</button>
+              <button type="button" onClick={handleSaveAs} disabled={!newWorkflowName} className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}>Ok</button>
             </div>
           </div>
         </div>
       )}
+
+      {workflowMonitorPopup ? (
+        <EmbeddedLinkedPopupFrame
+          zIndex={workflowMonitorPopup.popupZIndex}
+          title="Workflow Execution Monitor (Test Run)"
+          frameInstanceKey={workflowMonitorPopup.popupZIndex}
+          defaultWidth="min(1100px, 95vw)"
+          defaultHeight="min(720px, 90vh)"
+          toolbarTrailing={
+            <button
+              type="button"
+              className={`rounded-[4px] p-1.5 ${theme.button_default}`}
+              onClick={() => setWorkflowMonitorPopup(null)}
+              title="Close"
+              aria-label="Close"
+            >
+              <i className="fa-solid fa-xmark" aria-hidden />
+            </button>
+          }
+        >
+          <WorkflowExecutionMonitor
+            embedded={{
+              workflowTransactionId: workflowMonitorPopup.workflowTransactionId,
+              rootPrimaryKeyValue: workflowMonitorPopup.rootPrimaryKeyValue,
+              watchUntilComplete: workflowMonitorPopup.watchUntilComplete,
+            }}
+          />
+        </EmbeddedLinkedPopupFrame>
+      ) : null}
     </div>
   );
 };

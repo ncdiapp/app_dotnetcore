@@ -153,6 +153,18 @@ namespace APP.Components.EntityDto
             get; set;
         }
 
+        /// <summary>
+        /// When this command is a child of an Iteration Main Loop task: Level-1 field on this
+        /// command's Transaction that receives the loop KEY.
+        /// Null / root primary key field → KEY is External RID (load existing).
+        /// Other field → External opens as new record and KEY is assigned to that field.
+        /// </summary>
+        [DataMember(EmitDefaultValue = false)]
+        public int? BatchLoopKeyMapToTransFieldId
+        {
+            get; set;
+        }
+
         [DataMember(EmitDefaultValue = false)]
         public string CommandSuccessMessage { get; set; }
 

@@ -29,7 +29,12 @@ export const EmAppTransactionCommandTypeConvertFromXmlToJson = 81;
 export const EmAppTransactionCommandTypeConvertBackFromJsonToXml = 82;
 export const EmAppTransactionCommandTypeExecuteExternalExeProcess = 68;
 
+/** Matches AppTransactionCommandBL.IterationLoopKeyMappingFieldId — use current Iteration KEY. */
+export const ITERATION_LOOP_KEY_MAPPING_FIELD_ID = -1;
+
 type PickerItem = { Id: number; Display: string };
+
+type ParamMappingRow = { Key: string; Value: number | null };
 
 /** Angular: TransactionCommandSingleEditorPopup.cshtml — ConvertFromXmlToJson source FilePath */
 const CONVERT_XML_TO_JSON_SOURCE_EXAMPLES = [
@@ -183,10 +188,17 @@ function SimplePicker(props: {
 export function OperationFileAndImportSection(props: {
   action: any;
   onMarkChange: () => void;
+  rootLevelTransFieldLookUpList?: any[];
+  parentIsIterationMainLoop?: boolean;
 }) {
   const { theme } = useTheme();
   const { showError, showWarning } = useErrorMessage();
-  const { action, onMarkChange } = props;
+  const {
+    action,
+    onMarkChange,
+    rootLevelTransFieldLookUpList = [],
+    parentIsIterationMainLoop = false,
+  } = props;
 
   const actionType = Number(action?.ActionType);
 
@@ -202,6 +214,8 @@ export function OperationFileAndImportSection(props: {
   const [excelEditorPopupId, setExcelEditorPopupId] = useState<number | null>(null);
   const [dbToDbEditorPopupId, setDbToDbEditorPopupId] = useState<number | null>(null);
   const [restApiEditorPopupId, setRestApiEditorPopupId] = useState<number | null>(null);
+  const [apiQueryParamNames, setApiQueryParamNames] = useState<string[]>([]);
+  const [apiPathParamNames, setApiPathParamNames] = useState<string[]>([]);
 
   const EM_IMPORT_STATUS_RELEASED = 2;
 
@@ -417,6 +431,88 @@ export function OperationFileAndImportSection(props: {
   const dbToDbSettingId = action?.ActionAttribute?.DbToDbImportSettingId != null ? Number(action.ActionAttribute.DbToDbImportSettingId) : null;
   const restApiSettingId = action?.ActionAttribute?.RestApiDbImportSettingId != null ? Number(action.ActionAttribute.RestApiDbImportSettingId) : null;
 
+  useEffect(() => {
+    if (!showRestApiImportSetting || restApiSettingId == null) {
+      setApiQueryParamNames([]);
+      setApiPathParamNames([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const dto = await integrationService.retrieveOneAppIntegrationSettingParameterExDto(
+          String(restApiSettingId),
+          false,
+        );
+        if (cancelled) return;
+        const q = dto?.APIConfigParameters?.QueryParams;
+        const p = dto?.APIConfigParameters?.PathParams;
+        setApiQueryParamNames(q && typeof q === 'object' ? Object.keys(q) : []);
+        setApiPathParamNames(p && typeof p === 'object' ? Object.keys(p) : []);
+      } catch {
+        if (!cancelled) {
+          setApiQueryParamNames([]);
+          setApiPathParamNames([]);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [showRestApiImportSetting, restApiSettingId]);
+
+  const fieldSourceOptions = useMemo(() => {
+    const list = Array.isArray(rootLevelTransFieldLookUpList) ? rootLevelTransFieldLookUpList : [];
+    const opts = list.map((f: any) => ({
+      Id: Number(f.Id),
+      Display: String(f.ShortDisplay || f.Display || f.Id),
+    }));
+    return [
+      { Id: ITERATION_LOOP_KEY_MAPPING_FIELD_ID, Display: '(Current Iteration KEY)' },
+      ...opts,
+    ];
+  }, [rootLevelTransFieldLookUpList]);
+
+  const ensureMappingList = useCallback(
+    (listProp: 'QueryParamMappingList' | 'PathParamMappingList'): ParamMappingRow[] => {
+      action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
+      const raw = action.ActionAttribute[listProp];
+      if (!Array.isArray(raw)) {
+        action.ActionAttribute[listProp] = [];
+      }
+      return action.ActionAttribute[listProp] as ParamMappingRow[];
+    },
+    [action],
+  );
+
+  const upsertParamMapping = useCallback(
+    (listProp: 'QueryParamMappingList' | 'PathParamMappingList', paramName: string, fieldId: number | null) => {
+      const list = ensureMappingList(listProp);
+      const idx = list.findIndex((x) => String(x?.Key || '') === paramName);
+      if (fieldId == null) {
+        if (idx >= 0) list.splice(idx, 1);
+      } else if (idx >= 0) {
+        list[idx] = { Key: paramName, Value: fieldId };
+      } else {
+        list.push({ Key: paramName, Value: fieldId });
+      }
+      action.ActionAttribute[listProp] = [...list];
+      onMarkChange();
+    },
+    [action, ensureMappingList, onMarkChange],
+  );
+
+  const getMappedFieldId = useCallback(
+    (listProp: 'QueryParamMappingList' | 'PathParamMappingList', paramName: string): number | null => {
+      const list = Array.isArray(action?.ActionAttribute?.[listProp])
+        ? (action.ActionAttribute[listProp] as ParamMappingRow[])
+        : [];
+      const hit = list.find((x) => String(x?.Key || '') === paramName);
+      return hit?.Value != null ? Number(hit.Value) : null;
+    },
+    [action],
+  );
+
   const jsonSettingDisplay = useMemo(() => jsonImportSettings.find((x) => x.Id === jsonSettingId)?.Display ?? '', [jsonImportSettings, jsonSettingId]);
   const excelSettingDisplay = useMemo(() => excelImportSettings.find((x) => x.Id === excelSettingId)?.Display ?? '', [excelImportSettings, excelSettingId]);
   const dbToDbSettingDisplay = useMemo(() => dbToDbImportSettings.find((x) => x.Id === dbToDbSettingId)?.Display ?? '', [dbToDbImportSettings, dbToDbSettingId]);
@@ -472,18 +568,100 @@ export function OperationFileAndImportSection(props: {
       ) : null}
 
       {showRestApiImportSetting ? (
-        <SimplePicker
-          label="Rest Api Table Import Setting"
-          valueId={restApiSettingId}
-          displayText={restApiSettingDisplay}
-          items={restApiImportSettings}
-          onPick={pickRestApiSetting}
-          onOpenSelector={() => setRestApiSelectorOpen(true)}
-          onEdit={() => {
-            if (restApiSettingId == null) return;
-            setRestApiEditorPopupId(restApiSettingId);
-          }}
-        />
+        <>
+          <SimplePicker
+            label="Rest Api Table Import Setting"
+            valueId={restApiSettingId}
+            displayText={restApiSettingDisplay}
+            items={restApiImportSettings}
+            onPick={pickRestApiSetting}
+            onOpenSelector={() => setRestApiSelectorOpen(true)}
+            onEdit={() => {
+              if (restApiSettingId == null) return;
+              setRestApiEditorPopupId(restApiSettingId);
+            }}
+          />
+          {restApiSettingId != null ? (
+            <div className="mt-2 border border-dashed border-gray-300 rounded-[4px] p-2">
+              <div className={`text-xs font-semibold mb-1 ${theme.title}`}>
+                API Parameter Mapping
+                <span className="font-normal text-gray-500 ml-2">
+                  Bind parent API query/path params to work-item fields
+                  {parentIsIterationMainLoop ? ' or Current Iteration KEY' : ''}.
+                </span>
+              </div>
+              {apiQueryParamNames.length === 0 && apiPathParamNames.length === 0 ? (
+                <div className="text-xs text-gray-500">
+                  No query/path parameters on the parent API of this import setting. Add them on the API
+                  Operation (e.g. referenceid), then re-open this task.
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {apiQueryParamNames.map((name) => (
+                    <div key={`map-q-${name}`} className="flex items-center gap-2">
+                      <label className={`w-[160px] text-xs ${theme.label} flex-shrink-0`}>
+                        Query: {name}
+                      </label>
+                      <select
+                        className={`w-1 flex-auto min-w-0 max-w-xl h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+                        value={
+                          getMappedFieldId('QueryParamMappingList', name) != null
+                            ? String(getMappedFieldId('QueryParamMappingList', name))
+                            : ''
+                        }
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          upsertParamMapping(
+                            'QueryParamMappingList',
+                            name,
+                            v === '' ? null : Number(v),
+                          );
+                        }}
+                      >
+                        <option value="">(Not mapped)</option>
+                        {fieldSourceOptions.map((f) => (
+                          <option key={`q-${name}-${f.Id}`} value={String(f.Id)}>
+                            {f.Display}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                  {apiPathParamNames.map((name) => (
+                    <div key={`map-p-${name}`} className="flex items-center gap-2">
+                      <label className={`w-[160px] text-xs ${theme.label} flex-shrink-0`}>
+                        Path: {name}
+                      </label>
+                      <select
+                        className={`w-1 flex-auto min-w-0 max-w-xl h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+                        value={
+                          getMappedFieldId('PathParamMappingList', name) != null
+                            ? String(getMappedFieldId('PathParamMappingList', name))
+                            : ''
+                        }
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          upsertParamMapping(
+                            'PathParamMappingList',
+                            name,
+                            v === '' ? null : Number(v),
+                          );
+                        }}
+                      >
+                        <option value="">(Not mapped)</option>
+                        {fieldSourceOptions.map((f) => (
+                          <option key={`p-${name}-${f.Id}`} value={String(f.Id)}>
+                            {f.Display}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : null}
+        </>
       ) : null}
 
       {showSingleFilePath ? (
