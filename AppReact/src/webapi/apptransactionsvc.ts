@@ -1,5 +1,5 @@
 import { endpoints } from './endpoints';
-import { getHeaders } from '../helper/apiServiceHelper';
+import { getHeaders, readResponseJson } from '../helper/apiServiceHelper';
 class AppTransactionService {
   
   async retrieveOneAppTransactionUnitExDto(unitId: string): Promise<any> {
@@ -694,8 +694,13 @@ class AppTransactionService {
       `${endpoints.BASE_URL}/webapi/AppTransaction/GetWorkflowAutomationRuntimeProgressData?transactionId=${transactionId ?? ''}&rootPrimaryKeyValue=${encodeURIComponent(String(rootPrimaryKeyValue ?? ''))}`,
       { headers: getHeaders() },
     );
-    if (!response.ok) throw new Error('Failed to load workflow execution progress');
-    return response.json();
+    if (!response.ok) {
+      throw new Error(
+        `Failed to load workflow execution progress [${response.status}] ${response.url || 'GetWorkflowAutomationRuntimeProgressData'}`,
+      );
+    }
+    // Server returns null when no batch yet → often 204 / empty body (not JSON).
+    return readResponseJson(response);
   }
 
   async getWorkflowCommandLogs(batchNumber: string, take = 100): Promise<any[]> {

@@ -9,6 +9,10 @@ import { store } from './redux/store';
 import './license';
 import './styles/dayPilotCustomeized.css';
 import { isResizeObserverLoopError } from './resizeObserverPatch';
+import { installResponseJsonDiagnostics } from './helper/apiServiceHelper';
+
+// Empty/invalid JSON from APIs: include request URL in the thrown Error (Messages popup).
+installResponseJsonDiagnostics();
 
 // Suppress React 18 warnings from third-party libraries (like Wijmo)
 const originalConsoleError = console.error;

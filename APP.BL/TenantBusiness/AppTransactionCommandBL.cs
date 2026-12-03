@@ -4418,6 +4418,19 @@ namespace App.BL
                 toReturn.TransactionId = workflowTransactionId;
                 toReturn.TransactionRId = transactionRId;
 
+                // Heal run-row StartTime/Progress when an older sync targeted the wrong Save-As table.
+                // Never fail progress load if heal SQL fails (wrong table / permissions / etc.).
+                try
+                {
+                    SynchonizeAppWorkflowAutomationWithAppBatchLog(
+                        ControlTypeValueConverter.ConvertValueToInt(transactionRId),
+                        workflowTransactionId);
+                }
+                catch
+                {
+                    // Progress DTO is still valid from AppBatchLog.
+                }
+
                 return toReturn;
             }
 
@@ -5977,7 +5990,7 @@ END";
 
             rootCommandDto.BatchNumber = batchNumber;
 
-            SynchonizeAppWorkflowAutomationWithAppBatchLog(ControlTypeValueConverter.ConvertValueToInt(transactionRId));
+            SynchonizeAppWorkflowAutomationWithAppBatchLog(ControlTypeValueConverter.ConvertValueToInt(transactionRId), transactionId);
         }
 
         private static void UpdateCurrentExecutingCommandAppBatchLogRuntimeData(string treeNodeLogicId, AppProjectWorkFlowActionExDto rootCommandDto)
@@ -6077,32 +6090,136 @@ END";
 
                 databaseFixtureInstance.ExecuteNonQueryResult(queryToExecute, paraList);
 
-                SynchonizeAppWorkflowAutomationWithAppBatchLog(workflowAutomationId);
+                SynchonizeAppWorkflowAutomationWithAppBatchLog(workflowAutomationId, TryParseTransactionIdFromBatchNumber(batchNumber));
             }
 
         }
 
-
-        private static void SynchonizeAppWorkflowAutomationWithAppBatchLog(int? WorkflowAutomationId)
+        /// <summary>
+        /// BatchNumber is "{transactionId}_{transactionRId}". transactionRId may contain underscores (Debug_...),
+        /// so only the segment before the first '_' is the transaction id.
+        /// </summary>
+        private static int? TryParseTransactionIdFromBatchNumber(string batchNumber)
         {
-            if (WorkflowAutomationId.HasValue)
+            if (string.IsNullOrWhiteSpace(batchNumber)) return null;
+            int idx = batchNumber.IndexOf('_');
+            if (idx <= 0) return null;
+            if (int.TryParse(batchNumber.Substring(0, idx), out int tid)) return tid;
+            return null;
+        }
+
+        private static bool IsSafeSqlIdentifier(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name) || name.Length > 128) return false;
+            char c0 = name[0];
+            if (!(char.IsLetter(c0) || c0 == '_')) return false;
+            for (int i = 1; i < name.Length; i++)
             {
-                DatabaseFixture databaseFixtureInstance = GetAppLogTrackDbFixtureFromCache();
+                char c = name[i];
+                if (!(char.IsLetterOrDigit(c) || c == '_')) return false;
+            }
+            return true;
+        }
 
-                List<DbParameter> paraList = new List<DbParameter>();
+        /// <summary>
+        /// Copy StartTime / EndTime / WorkflowProgressStatus / Notes from AppBatchLog onto the workflow run row.
+        /// Save As creates a dedicated root table (not always AppWorkflowAutomation); update that table on the
+        /// workflow's data source so the form shows Completed and Start Run hides after refresh.
+        /// </summary>
+        private static void SynchonizeAppWorkflowAutomationWithAppBatchLog(int? workflowAutomationId, int? workflowTransactionId = null)
+        {
+            if (!workflowAutomationId.HasValue) return;
 
-                string queryToExecute = $@"update AppWorkflowAutomation 
-	                    set Notes = AppBatchLog.Notes,
-		                    StartTime = AppBatchLog.StartTime,
-		                    EndTime = AppBatchLog.EndTime,
-		                    WorkflowProgressStatus = AppBatchLog.WorkflowProgressStatus
-                    FROM AppWorkflowAutomation inner join AppBatchLog 
-	                    on (CAST(AppWorkflowAutomation.WorkflowAutomationId as nvarchar(4000)) = AppBatchLog.TransactionRId and AppWorkflowAutomation.WorkflowTransactionId = AppBatchLog.TransactionId)
-                    WHERE WorkflowAutomationId = '{WorkflowAutomationId.Value}'";
+            DatabaseFixture logFixture = GetAppLogTrackDbFixtureFromCache();
 
-                databaseFixtureInstance.ExecuteNonQueryResult(queryToExecute, paraList);
+            int? tid = workflowTransactionId;
+            if (!tid.HasValue)
+            {
+                string findTid = $@"SELECT TOP 1 TransactionId FROM AppBatchLog
+                    WHERE TransactionRId = N'{workflowAutomationId.Value}'
+                    ORDER BY BatchLogId DESC";
+                DataTable tidDt = logFixture.RetriveDataTable(findTid, new List<DbParameter>());
+                if (tidDt?.Rows != null && tidDt.Rows.Count > 0 && tidDt.Rows[0]["TransactionId"] != DBNull.Value
+                    && tidDt.Rows[0]["TransactionId"] != null)
+                {
+                    tid = Convert.ToInt32(tidDt.Rows[0]["TransactionId"]);
+                }
             }
 
+            string tableName = WorkflowDefinitionFactory.RootUnitTableName;
+            int? formDataSourceId = AppDataSourceRegisterBL.GetDefaultDataSourceRegId();
+
+            if (tid.HasValue)
+            {
+                var tx = AppCacheManagerBL.GetOnetHierarchyTranscationFromCache(tid.Value);
+                if (!string.IsNullOrWhiteSpace(tx?.RootMasterUnit?.DataBaseTableName))
+                {
+                    tableName = tx.RootMasterUnit.DataBaseTableName.Trim();
+                }
+                if (tx?.DataSourceFrom.HasValue == true)
+                {
+                    formDataSourceId = tx.DataSourceFrom;
+                }
+            }
+
+            if (!IsSafeSqlIdentifier(tableName)) return;
+
+            string selectQuery = tid.HasValue
+                ? $@"SELECT TOP 1 Notes, StartTime, EndTime, WorkflowProgressStatus
+                     FROM AppBatchLog
+                     WHERE TransactionRId = N'{workflowAutomationId.Value}' AND TransactionId = {tid.Value}
+                     ORDER BY BatchLogId DESC"
+                : $@"SELECT TOP 1 Notes, StartTime, EndTime, WorkflowProgressStatus
+                     FROM AppBatchLog
+                     WHERE TransactionRId = N'{workflowAutomationId.Value}'
+                     ORDER BY BatchLogId DESC";
+
+            DataTable batchDt = logFixture.RetriveDataTable(selectQuery, new List<DbParameter>());
+            if (batchDt?.Rows == null || batchDt.Rows.Count == 0) return;
+
+            DataRow row = batchDt.Rows[0];
+
+            DatabaseFixture formFixture = formDataSourceId.HasValue
+                ? AppMetaDataBL.GetNewInstanceDatbaseFixtureWtihSchmaOwner(formDataSourceId, null)
+                : logFixture;
+
+            List<DbParameter> paraList = new List<DbParameter>();
+
+            DbParameter pNotes = formFixture.CreateParameter("@Notes");
+            pNotes.Value = row["Notes"] == DBNull.Value || row["Notes"] == null ? (object)DBNull.Value : row["Notes"];
+            paraList.Add(pNotes);
+
+            DbParameter pStartTime = formFixture.CreateParameter("@StartTime");
+            pStartTime.Value = row["StartTime"] == DBNull.Value || row["StartTime"] == null ? (object)DBNull.Value : row["StartTime"];
+            paraList.Add(pStartTime);
+
+            DbParameter pEndTime = formFixture.CreateParameter("@EndTime");
+            pEndTime.Value = row["EndTime"] == DBNull.Value || row["EndTime"] == null ? (object)DBNull.Value : row["EndTime"];
+            paraList.Add(pEndTime);
+
+            DbParameter pStatus = formFixture.CreateParameter("@WorkflowProgressStatus");
+            pStatus.Value = row["WorkflowProgressStatus"] == DBNull.Value || row["WorkflowProgressStatus"] == null
+                ? (object)DBNull.Value
+                : row["WorkflowProgressStatus"];
+            paraList.Add(pStatus);
+
+            // Match by PK; if WorkflowTransactionId is set, prefer that row, but still allow null for older records.
+            string updateQuery = tid.HasValue
+                ? $@"UPDATE [{tableName}] SET
+                        Notes = @Notes,
+                        StartTime = @StartTime,
+                        EndTime = @EndTime,
+                        WorkflowProgressStatus = @WorkflowProgressStatus
+                    WHERE WorkflowAutomationId = {workflowAutomationId.Value}
+                      AND (WorkflowTransactionId = {tid.Value} OR WorkflowTransactionId IS NULL)"
+                : $@"UPDATE [{tableName}] SET
+                        Notes = @Notes,
+                        StartTime = @StartTime,
+                        EndTime = @EndTime,
+                        WorkflowProgressStatus = @WorkflowProgressStatus
+                    WHERE WorkflowAutomationId = {workflowAutomationId.Value}";
+
+            formFixture.ExecuteNonQueryResult(updateQuery, paraList);
         }
 
 

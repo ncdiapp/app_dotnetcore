@@ -63,3 +63,45 @@ export const getHeadersWithAuth = (authValue?: string) => {
         };
     }
 }
+
+/**
+ * Parse a fetch Response as JSON.
+ * ASP.NET often returns 204 / empty body for null — response.json() then throws
+ * "Unexpected end of JSON input" with no URL. This returns null for empty bodies
+ * and includes status + URL on parse errors so Messages can show which API failed.
+ */
+export async function readResponseJson<T = any>(response: Response): Promise<T | null> {
+    if (response.status === 204) return null;
+    const text = await response.text();
+    if (!text || !text.trim()) return null;
+    try {
+        return JSON.parse(text) as T;
+    } catch (e) {
+        const url = response.url || '(unknown url)';
+        const snippet = text.length > 180 ? `${text.slice(0, 180)}…` : text;
+        throw new Error(
+            `Invalid JSON (${response.status}) from ${url}: ${(e as Error)?.message || String(e)}. Body: ${snippet}`,
+        );
+    }
+}
+
+/** Patch Response.json so empty/invalid JSON errors include the request URL (global diagnostics). */
+export function installResponseJsonDiagnostics(): void {
+    if (typeof Response === 'undefined') return;
+    const proto = Response.prototype as Response & { __appaiJsonPatched?: boolean };
+    if (proto.__appaiJsonPatched) return;
+    const originalJson = proto.json;
+    proto.json = async function appaiJson(this: Response) {
+        try {
+            return await originalJson.call(this);
+        } catch (e) {
+            const msg = (e as Error)?.message || String(e);
+            if (/Unexpected end of JSON|JSON\.parse|is not valid JSON/i.test(msg)) {
+                const url = this.url || '(unknown url)';
+                throw new Error(`${msg} [${this.status}] ${url}`);
+            }
+            throw e;
+        }
+    };
+    proto.__appaiJsonPatched = true;
+}

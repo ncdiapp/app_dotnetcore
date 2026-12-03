@@ -2456,14 +2456,16 @@ public class AppTransactionController : SecureBaseController
     }
 
     [HttpGet]
-    public WorkflowAutomationRuntimeDto GetWorkflowAutomationRuntimeProgressData(int? transactionId, string rootPrimaryKeyValue)
+    public IActionResult GetWorkflowAutomationRuntimeProgressData(int? transactionId, string rootPrimaryKeyValue)
     {
+        // JsonResult(null) → HTTP 200 body "null". A bare null return becomes 204 empty body,
+        // which makes the React client throw "Unexpected end of JSON input".
+        WorkflowAutomationRuntimeDto dto = null;
         if (transactionId.HasValue)
         {
-            return AppTransactionCommandBL.GetWorkflowAutomationRuntimeProgressData(transactionId.Value, rootPrimaryKeyValue);
+            dto = AppTransactionCommandBL.GetWorkflowAutomationRuntimeProgressData(transactionId.Value, rootPrimaryKeyValue);
         }
-
-        return null;
+        return new JsonResult(dto);
     }
 
     [HttpGet]
