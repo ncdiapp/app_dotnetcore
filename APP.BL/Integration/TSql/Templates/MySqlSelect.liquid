@@ -1,0 +1,18 @@
+﻿{%-   if TableName.size > 0 -%}
+
+    {%- assign isSql_properties = Properties | where: "IsSqlColumn" -%}
+    {%- assign last_property = isSql_properties.last -%}
+
+    SELECT InternalKeyId,
+    {%- for property in isSql_properties -%}
+        {%-   if property == last_property -%}
+         `{{ property.ColumnName }}`
+        {%- else -%}
+         `{{ property.ColumnName }}`,
+        {%-   endif -%}
+    {%- endfor -%}
+    From `{{TableName}}`
+
+{%-   endif -%}
+
+

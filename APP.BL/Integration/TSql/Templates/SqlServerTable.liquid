@@ -1,0 +1,41 @@
+﻿{%-   if property.RenderStringLengthAttribute -%}
+    [System.ComponentModel.DataAnnotations.StringLength({{ property.StringLengthMaximumValue }}{% if property.StringLengthMinimumValue > 0 %}, MinimumLength = {{ property.StringLengthMinimumValue }}{% endif %})]
+{%-   endif -%}
+{%-   if property.RenderMinLengthAttribute -%}
+    [System.ComponentModel.DataAnnotations.MinLength({{ property.MinLengthAttribute }})]
+{%-   endif -%}
+{%-   if property.RenderMaxLengthAttribute -%}
+    [System.ComponentModel.DataAnnotations.MaxLength({{ property.MaxLengthAttribute }})]
+{%-   endif -%}
+
+{%-   if property.IsDate and UseDateFormatConverter -%}
+{%-   endif -%}
+
+{%-   if TableName.size > 0 -%}
+
+    {%- assign isSql_properties = Properties | where: "IsSqlColumn" -%}
+    {%- assign last_property = isSql_properties.last -%}
+    IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[{{TableName}}]') AND type in (N'U'))
+    BEGIN
+        {%- for property in isSql_properties -%}
+            IF COL_LENGTH ('{{TableName}}', '{{ property.ColumnName }}') IS NULL 
+                ALTER TABLE [{{TableName}}] ADD [{{ property.ColumnName }}] {{ property.Type }} {% if property.IsNullable %} NULL {% else %} NOT NULL {% endif %}
+            ELSE
+                ALTER TABLE [{{TableName}}] ALTER COLUMN [{{ property.ColumnName }}] {{ property.Type }} {% if property.IsNullable %} NULL {% else %} NOT NULL {% endif %}
+        {%- endfor -%}
+    END
+    ELSE
+    BEGIN
+        CREATE TABLE [dbo].[{{TableName}}] (
+            [InternalKeyId] [int] IDENTITY(1,1) NOT NULL,
+            {%- for property in isSql_properties -%}
+            {%-   if property == last_property -%}
+            [{{ property.ColumnName }}] {{ property.Type }} {% if property.IsNullable %} NULL {% else %} NOT NULL {% endif %}
+            {%- else -%}
+            [{{ property.ColumnName }}] {{ property.Type }} {% if property.IsNullable %} NULL {% else %} NOT NULL {% endif %},
+            {%-   endif -%}
+            {%- endfor -%}
+        ) ON [PRIMARY]
+    END
+
+{%-   endif -%}

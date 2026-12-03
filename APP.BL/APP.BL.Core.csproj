@@ -153,6 +153,13 @@
     <PackageReference Include="System.DirectoryServices.AccountManagement" Version="9.0.0" />
   </ItemGroup>
 
+  <!-- SQL generation templates migrated from the original customized CSharp generator. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Integration\TSql\Templates\*.liquid">
+      <LogicalName>APP.BL.Integration.TSql.Templates.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
   <!-- Project references — all *.Core siblings -->
   <ItemGroup>
     <ProjectReference Include="..\LLBL\DatabaseGeneric\APP.LBL.csproj" />

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using NJsonSchema;
 using NJsonSchema.CodeGeneration;
 
@@ -41,10 +40,7 @@ namespace ExchangeBL
 
             ValueGenerator = new TSqlValueGenerator(this);
             PropertyNameGenerator = new TSqlPropertyNameGenerator();
-            TemplateFactory = new DefaultTemplateFactory(this, new Assembly[]
-            {
-                typeof(TSqlGeneratorSettings).GetTypeInfo().Assembly
-            });
+            TemplateFactory = new TSqlTemplateFactory(this);
 
             MappingPrefix = "Mapping___";
             MappingKeyPrefix = "Mapping___Key___";
