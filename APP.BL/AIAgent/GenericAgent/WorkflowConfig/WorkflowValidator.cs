@@ -289,8 +289,6 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 case WorkflowContractCatalog.RestApiImportActionType:
                     if (attr?.RestApiDbImportSettingId == null)
                         issues.Add(Issue("error", "IMPORT_SETTING_MISSING", $"Command {id} '{c.Name}' (Import Rest setting) has no RestApiDbImportSettingId.", owner, id, null));
-                    issues.Add(Issue("warning", "REST_IMPORT_USES_SAMPLE",
-                        $"Command {id} '{c.Name}' (Import Rest setting) imports the setting's saved JsonSampleData, not a live API response.", owner, id, null));
                     break;
                 case 72:
                     if (attr?.DbToDbImportSettingId == null)

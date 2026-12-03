@@ -3958,14 +3958,56 @@ namespace App.BL
 
         }
 
+        /// <summary>
+        /// Sentinel TransactionFieldId in QueryParamMappingList / PathParamMappingList:
+        /// use FormData.BatchCommandIterationRecordKey (current Iteration KEY).
+        /// </summary>
+        public const int IterationLoopKeyMappingFieldId = -1;
+
         private static void ExecuteCommand_ImportToDatabaseTableFromRestApiImportSetting(OperationCallResult<TransactionCommandActionResultDto> toReturn, AppProjectWorkFlowActionExDto action)
         {
             if (action.ActionAttribute != null && action.ActionAttribute.RestApiDbImportSettingId.HasValue)
             {
                 int importSettingId = action.ActionAttribute.RestApiDbImportSettingId.Value;
 
+                Dictionary<string, string> queryParams = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, string> pathParams = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-                var importResult = AppIntergrationSettingBL.ExecuteDataImportOnJsonFileTableImportSetting(importSettingId);
+                if (toReturn?.Object?.FormData != null)
+                {
+                    var formData = toReturn.Object.FormData;
+                    var transactionExDto = AppCacheManagerBL.GetOnetHierarchyTranscationFromCache(formData.TransactionId);
+
+                    if (formData.DictRootAndSiblingFieldValue == null && transactionExDto != null)
+                    {
+                        formData.DictRootAndSiblingFieldValue = AppTransactionFormulaBL.MergeSiblingUnitValueToRootUnit(formData, transactionExDto);
+                    }
+
+                    // Ensure Iteration KEY mapped onto the configured Level-1 field is visible by field id.
+                    if (!string.IsNullOrWhiteSpace(formData.BatchCommandIterationRecordKey)
+                        && action.ActionAttribute.BatchLoopKeyMapToTransFieldId.HasValue
+                        && formData.DictRootAndSiblingFieldValue != null)
+                    {
+                        int mapFieldId = action.ActionAttribute.BatchLoopKeyMapToTransFieldId.Value;
+                        formData.DictRootAndSiblingFieldValue[mapFieldId] = formData.BatchCommandIterationRecordKey;
+                    }
+
+                    BuildApiParamDictionaryFromFieldMappings(
+                        action.ActionAttribute.QueryParamMappingList,
+                        formData,
+                        queryParams);
+
+                    BuildApiParamDictionaryFromFieldMappings(
+                        action.ActionAttribute.PathParamMappingList,
+                        formData,
+                        pathParams);
+                }
+
+                var importResult = AppIntergrationSettingBL.ExecuteDataImportOnJsonFileTableImportSetting(
+                    importSettingId,
+                    queryParams.Count > 0 ? queryParams : null,
+                    pathParams.Count > 0 ? pathParams : null,
+                    null);
 
                 if (!importResult.IsSuccessful)
                 {
@@ -3973,6 +4015,43 @@ namespace App.BL
                 }
             }
 
+        }
+
+        private static void BuildApiParamDictionaryFromFieldMappings(
+            List<KeyValuePair<string, int?>> mappingList,
+            AppMasterDetailDto formData,
+            Dictionary<string, string> target)
+        {
+            if (mappingList == null || mappingList.Count == 0 || formData == null || target == null)
+            {
+                return;
+            }
+
+            foreach (var keyValuePair in mappingList)
+            {
+                if (string.IsNullOrWhiteSpace(keyValuePair.Key))
+                {
+                    continue;
+                }
+
+                string fieldValue = null;
+                if (keyValuePair.Value == IterationLoopKeyMappingFieldId)
+                {
+                    fieldValue = formData.BatchCommandIterationRecordKey;
+                }
+                else if (keyValuePair.Value.HasValue
+                    && formData.DictRootAndSiblingFieldValue != null
+                    && formData.DictRootAndSiblingFieldValue.ContainsKey(keyValuePair.Value.Value))
+                {
+                    fieldValue = ControlTypeValueConverter.ConvertValueToStringWithDefaultEmptyString(
+                        formData.DictRootAndSiblingFieldValue[keyValuePair.Value.Value]);
+                }
+
+                if (fieldValue != null)
+                {
+                    target[keyValuePair.Key] = fieldValue;
+                }
+            }
         }
 
         private static void ExecuteCommand_ExecuteExternalExeProcess(OperationCallResult<TransactionCommandActionResultDto> toReturn, AppProjectWorkFlowActionExDto action)

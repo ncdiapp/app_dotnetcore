@@ -92,8 +92,13 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             T(67, "Import Excel", "importFile", "Needs an Import Setting; credentials by reference.",
                 "ActionAttribute.ExcelImportSettingId", "ActionAttribute.FilePath"),
             T(71, "Import Rest setting", "importFile",
-                "LEGACY SEMANTICS: consumes the saved JsonSampleData of the setting, not a live API response. Do not use as a live Call API replacement.",
-                "ActionAttribute.RestApiDbImportSettingId"),
+                "Live API → staging tables via Rest Api Table Import Setting. " +
+                "Maps QueryParamMappingList / PathParamMappingList from work-item fields (or Iteration KEY via field id -1). " +
+                "Under Iteration Main Loop, map Loop KEY onto a Level-1 field (BatchLoopKeyMapToTransFieldId) then bind that field to the API query param (e.g. referenceid).",
+                "ActionAttribute.RestApiDbImportSettingId",
+                "ActionAttribute.QueryParamMappingList",
+                "ActionAttribute.PathParamMappingList",
+                "ActionAttribute.BatchLoopKeyMapToTransFieldId"),
             T(72, "Import DB-To-DB", "importFile", "Needs a DB-to-DB Import Setting (source/target data sources, mappings).",
                 "ActionAttribute.DbToDbImportSettingId"),
             T(76, "Import Multi JSON", "importFile", "Folder + extension filter, one Import Setting per file shape.",

@@ -338,7 +338,12 @@ export function CommandEditor(props: {
                 collapsed={!!collapsedBySectionId['fileAndImport']}
                 onToggle={toggleSection}
               >
-                <OperationFileAndImportSection action={currentEditAction} onMarkChange={onMarkChange} />
+                <OperationFileAndImportSection
+                  action={currentEditAction}
+                  onMarkChange={onMarkChange}
+                  rootLevelTransFieldLookUpList={rootLevelTransFieldLookUpList}
+                  parentIsIterationMainLoop={parentIsIterationMainLoop}
+                />
               </CollapsibleSection>
             ) : null}
 

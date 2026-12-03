@@ -1884,6 +1884,20 @@ END";
 
         public static OperationCallResult<bool> ExecuteDataImportOnJsonFileTableImportSetting(int? settingParameterId)
         {
+            return ExecuteDataImportOnJsonFileTableImportSetting(settingParameterId, null, null, null);
+        }
+
+        /// <summary>
+        /// Executes a table import setting.
+        /// ApiTableImportSetting: live API call → staging tables (optional runtime query/path/header overrides).
+        /// JsonFileTableImportSetting: import from saved JsonSampleData.
+        /// </summary>
+        public static OperationCallResult<bool> ExecuteDataImportOnJsonFileTableImportSetting(
+            int? settingParameterId,
+            Dictionary<string, string> queryParams,
+            Dictionary<string, string> pathParams = null,
+            Dictionary<string, string> headers = null)
+        {
             OperationCallResult<bool> toReturn = new OperationCallResult<bool>();
             ValidationResult aValidationResult = new ValidationResult();
             toReturn.ValidationResult = aValidationResult;
@@ -1894,9 +1908,22 @@ END";
 
                 try
                 {
-                    JsonSchemaBL.FromJsonToDatabaseByParameters(settingParameterId.Value);
-                    //  actionResult.Wait();
-                    // bool boolResult = actionResult.Result;
+                    bool isApiTableImport = operationDto.MappingInternalCode
+                        == EmAppIntergrationSettingParameterUsageType.ApiTableImportSetting.ToString();
+
+                    if (isApiTableImport)
+                    {
+                        JsonSchemaBL.FromAPIToDatabaseByParametersAsync(
+                            settingParameterId.Value,
+                            headers,
+                            queryParams,
+                            pathParams).Wait();
+                    }
+                    else
+                    {
+                        JsonSchemaBL.FromJsonToDatabaseByParameters(settingParameterId.Value);
+                    }
+
                     aValidationResult.Items.Add(new ValidationItem(typeof(AppIntergrationSettingEntity), "App_IntergrationSettingEntity_Save_OK", ValidationItemType.Message, "Execution Completed"));
                 }
                 catch (Exception ex)

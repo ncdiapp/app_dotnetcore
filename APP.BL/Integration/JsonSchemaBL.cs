@@ -332,19 +332,31 @@ namespace ExchangeBL
                 }
             }
 
+            if (dataExchangeSettingDTO.APIConfigParameters == null)
+            {
+                throw new Exception("API configuration is missing on the import setting / parent API operation.");
+            }
+
+            if (dataExchangeSettingDTO.APIConfigParameters.PathParams == null)
+            {
+                dataExchangeSettingDTO.APIConfigParameters.PathParams = new Dictionary<string, string>();
+            }
+
+            if (dataExchangeSettingDTO.APIConfigParameters.QueryParams == null)
+            {
+                dataExchangeSettingDTO.APIConfigParameters.QueryParams = new Dictionary<string, string>();
+            }
+
             if (pathParams != null && pathParams.Count > 0)
             {
                 foreach (KeyValuePair<string, string> oneKV in pathParams)
                 {
-                    if (dataExchangeSettingDTO.APIConfigParameters.PathParams.ContainsKey(oneKV.Key))
+                    if (string.IsNullOrWhiteSpace(oneKV.Key))
                     {
-                        dataExchangeSettingDTO.APIConfigParameters.PathParams[oneKV.Key] = oneKV.Value;
-                    }
-                    else
-                    {
-                        //dataExchangeSettingDTO.APIConfigParameters.PathParams.Add(oneKV.Key, oneKV.Value);
+                        continue;
                     }
 
+                    dataExchangeSettingDTO.APIConfigParameters.PathParams[oneKV.Key] = oneKV.Value ?? string.Empty;
                 }
             }
 
@@ -352,14 +364,12 @@ namespace ExchangeBL
             {
                 foreach (KeyValuePair<string, string> oneKV in queryParams)
                 {
-                    if (dataExchangeSettingDTO.APIConfigParameters.QueryParams.ContainsKey(oneKV.Key))
+                    if (string.IsNullOrWhiteSpace(oneKV.Key))
                     {
-                        dataExchangeSettingDTO.APIConfigParameters.QueryParams[oneKV.Key] = oneKV.Value;
+                        continue;
                     }
-                    else
-                    {
-                        //dataExchangeSettingDTO.APIConfigParameters.QueryParams.Add(oneKV.Key, oneKV.Value);
-                    }
+
+                    dataExchangeSettingDTO.APIConfigParameters.QueryParams[oneKV.Key] = oneKV.Value ?? string.Empty;
                 }
             }
 
