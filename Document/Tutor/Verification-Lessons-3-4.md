@@ -16,6 +16,8 @@ Walked in a running app (dev server, tenant acmeadmin3), on the test application
 | Saving a formula | Saved with "Formula Saved Successfully" and "Form saved successfully". |
 | Calculation Validation Flow | Empty table "Form Field Formula" with Add Formula and Delete Formula. Add Formula adds a row with Operation Type "Assignment" and an Assign To Field shown as `[Id_32525]`. Refresh discards the unsaved row. |
 
+> **Update 2026-12-03:** Finding 1 is resolved. Date minus date never produced a number, so the formula `[EndDate] - [StartDate] + 1` was the cause, not the Calculation button. With `DaysBetween([EndDate], [StartDate]) + 1` the Calculation button fills Days on the real entry form. See [Lesson-04-Formulas-and-Rules.md](./Lesson-04-Formulas-and-Rules.md). The findings below are kept as history.
+
 ## Findings
 1. **Days did not calculate (open, blocks Lesson 4).** After saving `[EndDate] - [StartDate] + 1` and entering 12/01/2026 to 12/05/2026 in Form Preview, Days stayed 0. Cause unknown (see Lesson 4, open question 1).
 2. **No required or read-only setting found in Field Setting (open).** Candidate screen: Conditional Lock or Hide, not opened.
