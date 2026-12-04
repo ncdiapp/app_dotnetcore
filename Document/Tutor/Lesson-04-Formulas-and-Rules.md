@@ -31,7 +31,7 @@ Make **Days** fill in by itself from the start and end dates, and block an end d
 7. **Save the form and preview.** Click **Run Test**. Choose **Save & Preview**. Messages appear: "Transaction Unit []: Formula Saved Successfully", "Form saved successfully".
 8. **Try it on the real entry form, not Form Preview.** Form Preview does not run formulas. Open the entry form (left menu, My Leave Tracker, Leave Request Management, + Create, or edit a row), enter a start date of 12/01/2026 and an end date of 12/05/2026, then click **Calculation**. Days shows 5. The button must be turned on first (see "Calculate button test" below).
    - A blank start or end date gives 1, because an empty date counts as no days.
-   - Re-checked 2026-12-03 in the browser: 12/01 to 12/05 gives 5 and 12/24 to 12/31 gives 8. Days only changes after you click **Calculation**, not while you type.
+   - Re-checked 2026-12-03 in the browser: 12/01 to 12/05 gives 5 and 12/24 to 12/31 gives 8. Days only changes after you click **Calculation** (or when you click **Save**, which also runs the formula; seen 2026-12-04), not while you type.
    - **An end date before the start date is not blocked yet:** 12/24 to 12/20 gives Days = -3 with no message. This is what Part C should stop.
 
 ### Part C: The date check (verified 2026-12-03, with one UI workaround)
