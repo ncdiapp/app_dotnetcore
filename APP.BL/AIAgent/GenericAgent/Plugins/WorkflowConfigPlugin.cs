@@ -161,6 +161,54 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 var commands = (dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
                 var issues = WorkflowValidator.Validate(commands, ResolveExternalCommands);
+                // DB-backed Iteration DataSet usability (pure validator cannot see empty stub DataSets).
+                foreach (var c in commands)
+                {
+                    if (c?.ActionAttribute?.IsBatchCommand != true) continue;
+                    var batchErr = FormConfigCommandDataTransferService.ValidateBatchDataSetUsable(c.ActionAttribute);
+                    if (string.IsNullOrEmpty(batchErr)) continue;
+                    issues.Add(new WorkflowIssue
+                    {
+                        Severity = "error",
+                        Code = "BATCH_DATASET_UNUSABLE",
+                        Message = batchErr,
+                        OwnerTransactionId = tid,
+                        CommandId = c.Id == null ? (int?)null : Convert.ToInt32(c.Id)
+                    });
+                }
+
+                // Path A peer DM: refuse EntityInfo_dbo_* table-scaffold Transactions as the Loop child Form.
+                foreach (var c in commands)
+                {
+                    var edges = c?.ActionAttribute?.ChildActionList;
+                    if (edges == null) continue;
+                    var parentId = c.Id == null ? (int?)null : Convert.ToInt32(c.Id);
+                    foreach (var edge in edges)
+                    {
+                        if (edge?.ExternalTransactionId == null || edge.ExternalTransactionId.Value <= 0) continue;
+                        var extTxId = edge.ExternalTransactionId.Value;
+                        string peerName = null;
+                        try
+                        {
+                            var peer = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(extTxId, null);
+                            peerName = peer?.TransactionName;
+                        }
+                        catch { /* ignore */ }
+                        if (string.IsNullOrWhiteSpace(peerName)) continue;
+                        if (PathAPeerDataModelGuard.IsEntityInfoScaffoldName(peerName))
+                        {
+                            issues.Add(new WorkflowIssue
+                            {
+                                Severity = "error",
+                                Code = "PEER_DM_ENTITYINFO_STUB",
+                                Message = PathAPeerDataModelGuard.RefusePeerMessage(extTxId, peerName, "Workflow peer"),
+                                OwnerTransactionId = tid,
+                                CommandId = parentId,
+                                ParentCommandId = null
+                            });
+                        }
+                    }
+                }
 
                 var errors = issues.Count(i => i.Severity == "error");
                 var warnings = issues.Count(i => i.Severity == "warning");

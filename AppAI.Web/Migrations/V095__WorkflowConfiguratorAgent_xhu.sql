@@ -467,7 +467,8 @@ BEGIN
         (N'create_transaction_field'), (N'add_existing_table_fields'), (N'remove_transaction_field'), (N'alter_table'),
         (N'get_unit_formulas'), (N'update_unit_formula'),
         (N'get_form_layout'), (N'design_form_layout'),
-        (N'get_data_loads'), (N'get_data_load_detail'), (N'list_available_datasets'), (N'get_dataset_columns'),
+        -- Keep list_available_datasets / get_dataset_columns / upsert_dataset available (Iteration KEY DataSet).
+        (N'get_data_loads'), (N'get_data_load_detail'),
         (N'upsert_data_load'), (N'delete_data_load'),
         (N'get_linked_searches'), (N'list_available_searches'), (N'upsert_linked_search'), (N'delete_linked_search'),
         (N'get_link_targets'), (N'get_link_target_detail'), (N'upsert_link_target'), (N'delete_link_target'),
@@ -690,7 +691,7 @@ SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
 LOCAL STORE BEFORE CALL API (API IMPORT BRANCH)
 - For third-party API import into the app, BEFORE upsert_data_transfer / add_task 59, ensure a local destination Transaction/Form with tables exists to hold the API response fields.
 - Derive the store shape from the API response (api_cfg_get_api / sample JSON paths such as ProductReferenceId, StyleNo, Nomenclature, ...). Do not invent a destination that search_platform / get_existing_transactions / get_transaction_details cannot find.
-- If only a raw DB table exists (e.g. PLM_Product) but no AppTransaction/Form is wired to it, that is NOT a usable Data Model destination. Create one: prefer create_transaction_from_table (+ create_list_edit_form when a List edit form is needed), or propose_schema → execute_approved_schema when tables must be created from the API field list. Pass a real saasApplicationId (Product Management / target app). create_database_table alone is not enough.
+- If only a raw DB table exists (e.g. PLM_Product) but no AppTransaction/Form is wired to it, that is NOT a usable Data Model destination. For Path A destination prefer propose_schema → execute_approved_schema (FULL API response) or create_hierarchy_from_tables / reuse an existing business Form (e.g. Material Product). create_transaction_from_table + create_list_edit_form produce EntityInfo_* scaffolds — browse/nav ONLY, never Path A Call API peer. Pass a real saasApplicationId (Product Management / target app). create_database_table alone is not enough.
 - Reuse an existing matching Transaction when get_existing_transactions / search_platform finds one; do not duplicate. Never claim "Product Management already has the data / Data Model" unless you resolved a real TransactionId and its fields via find_fields.
 - Only after destinationTransactionId and field ids exist: upsert_data_transfer (type 3) then add_task actionType 59. Skipping the local store and attaching an old Execute SQL (42) orphan is forbidden.
 '

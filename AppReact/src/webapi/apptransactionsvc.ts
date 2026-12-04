@@ -1,5 +1,9 @@
 import { endpoints } from './endpoints';
 import { getHeaders, readResponseJson } from '../helper/apiServiceHelper';
+
+/** Deduplicate concurrent GetWorkflowAutomationRuntimeProgressData for the same run record. */
+const workflowRuntimeProgressInflight = new Map<string, Promise<any>>();
+
 class AppTransactionService {
   
   async retrieveOneAppTransactionUnitExDto(unitId: string): Promise<any> {
@@ -685,22 +689,34 @@ class AppTransactionService {
 
   /**
    * Angular: appTransactionSvc.GetWorkflowAutomationRuntimeProgressData(transactionId, rootPrimaryKeyValue)
+   * Concurrent identical opens (toolbar + run panel + StrictMode) share one in-flight request.
    */
   async getWorkflowAutomationRuntimeProgressData(
     transactionId: string | number,
     rootPrimaryKeyValue: string | number,
   ): Promise<any> {
-    const response = await fetch(
-      `${endpoints.BASE_URL}/webapi/AppTransaction/GetWorkflowAutomationRuntimeProgressData?transactionId=${transactionId ?? ''}&rootPrimaryKeyValue=${encodeURIComponent(String(rootPrimaryKeyValue ?? ''))}`,
-      { headers: getHeaders() },
-    );
-    if (!response.ok) {
-      throw new Error(
-        `Failed to load workflow execution progress [${response.status}] ${response.url || 'GetWorkflowAutomationRuntimeProgressData'}`,
+    const key = `${transactionId ?? ''}::${rootPrimaryKeyValue ?? ''}`;
+    const existing = workflowRuntimeProgressInflight.get(key);
+    if (existing) return existing;
+
+    const pending = (async () => {
+      const response = await fetch(
+        `${endpoints.BASE_URL}/webapi/AppTransaction/GetWorkflowAutomationRuntimeProgressData?transactionId=${transactionId ?? ''}&rootPrimaryKeyValue=${encodeURIComponent(String(rootPrimaryKeyValue ?? ''))}`,
+        { headers: getHeaders() },
       );
-    }
-    // Server returns null when no batch yet → often 204 / empty body (not JSON).
-    return readResponseJson(response);
+      if (!response.ok) {
+        throw new Error(
+          `Failed to load workflow execution progress [${response.status}] ${response.url || 'GetWorkflowAutomationRuntimeProgressData'}`,
+        );
+      }
+      // Server returns null when no batch yet → often 204 / empty body (not JSON).
+      return readResponseJson(response);
+    })().finally(() => {
+      workflowRuntimeProgressInflight.delete(key);
+    });
+
+    workflowRuntimeProgressInflight.set(key, pending);
+    return pending;
   }
 
   async getWorkflowCommandLogs(batchNumber: string, take = 100): Promise<any[]> {

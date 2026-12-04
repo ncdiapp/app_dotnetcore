@@ -126,8 +126,11 @@ namespace App.BL.AppBuilderAgent.Plugins
 
         // Legacy: Generic Agent reads tool description from AppAgentToolRegister DB; this attribute is used by AppBuilderAgentBL only.
         [AgentTool("create_search_view",
-            "Generate a default search/list navigation view for an existing transaction. " +
-            "Call this after create_application for each main transaction.")]
+            "UI equivalent: Data Model Design toolbar button 'Add To App Menu' (MasterDetail type 1 and other main Transactions). " +
+            "ONE-CLICK: QuickGenerateTransactionDefaultSeachNavigation — default Form (if needed) + Search + View + Navigation + Menu. " +
+            "Pass the Material Product / peer Form transactionId after Path A DM exists. " +
+            "Do NOT use add_transaction_to_menu for MasterDetail — that tool only accepts List/FolderList and will fail. " +
+            "Call after create_application / propose_schema / create_hierarchy_from_tables when the Form should appear in the app sidebar.")]
         public string CreateSearchView(
             [AgentParam("The transaction ID to create the search view for", isRequired: true)]
             int transactionId)
@@ -153,6 +156,8 @@ namespace App.BL.AppBuilderAgent.Plugins
         // Legacy: Generic Agent reads tool description from AppAgentToolRegister DB; this attribute is used by AppBuilderAgentBL only.
         [AgentTool("create_transaction_from_table",
             "Create a single AppTransaction (data model + form) from a PRE-EXISTING database table. " +
+            "Produces EntityInfo_* List scaffolds — OK for browse/nav / Path B viewing ONLY. " +
+            "FORBIDDEN as Path A Call API peer destination (do not put Call API 59 / Data Transfer / Process Composition on it; use propose_schema FULL response or create_hierarchy_from_tables / existing business DM instead). " +
             "WARNING: ONLY use this for tables that existed BEFORE your current session (discovered via explore_platform). " +
             "NEVER call this after create_application — create_application already creates all transactions. " +
             "The table must already exist in the database.")]
@@ -193,7 +198,11 @@ namespace App.BL.AppBuilderAgent.Plugins
                     IsSuccess       = true,
                     TransactionId   = result.Object.Id,
                     TransactionName = result.Object.TransactionName,
-                    TableName       = tableName
+                    TableName       = tableName,
+                    pathAPeerForbidden = true,
+                    warning =
+                        "EntityInfo_* scaffold created. Do NOT use as Path A Loop child / Call API destination. " +
+                        "For Path A peer Form use propose_schema (FULL response fields) or create_hierarchy_from_tables / reuse Material Product (business name)."
                 }, Formatting.Indented);
             }
             catch (Exception ex)
@@ -451,6 +460,7 @@ namespace App.BL.AppBuilderAgent.Plugins
             "and adds the list transaction to the application's left navigation menu. " +
             "Call AFTER create_transaction_from_table or create_hierarchy_from_tables " +
             "when the resulting transaction is a List type. " +
+            "If the List is EntityInfo_*, the Edit form is ALSO pathAPeerForbidden — never put Call API / Data Transfer Path A on it. " +
             "Returns the new MasterDetail TransactionId and FormId on success. " +
             "NOTE: The nav menu entry is created automatically — do NOT call create_search_view separately for this transaction.")]
         public string CreateListEditForm(
@@ -490,6 +500,9 @@ namespace App.BL.AppBuilderAgent.Plugins
                     navNote = "Nav menu entry could not be created — call create_search_view manually if needed.";
                 }
 
+                var editName = result.Object.TransactionName ?? "";
+                var forbidden = editName.StartsWith("EntityInfo_", StringComparison.OrdinalIgnoreCase)
+                                || editName.IndexOf("EntityInfo_dbo_", StringComparison.OrdinalIgnoreCase) >= 0;
                 return JsonConvert.SerializeObject(new
                 {
                     IsSuccess            = true,
@@ -497,7 +510,11 @@ namespace App.BL.AppBuilderAgent.Plugins
                     EditTransactionName  = result.Object.TransactionName,
                     FormId               = result.Object.FormId,
                     ListTransactionId    = listTransactionId,
-                    NavMenuNote          = navNote
+                    NavMenuNote          = navNote,
+                    pathAPeerForbidden   = forbidden,
+                    warning = forbidden
+                        ? "EntityInfo_* Edit scaffold — browse/nav only. Path A peer must be a business Data Model (propose_schema / hierarchy / Material Product), not this Edit TX."
+                        : null
                 }, Formatting.Indented);
             }
             catch (Exception ex)

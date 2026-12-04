@@ -219,25 +219,19 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             { "name", "actiontype", "actionflowoforder", "flowoforder", "childactionlist", "commandtransactionid", "id", "commandid" };
 
         [AgentTool("workflow_config_one_task",
-            "Configure the DETAILS of ONE existing command (task) of the Workflow with the same option rules as the Operation editor: " +
-            "SQL (42, notificationMessage), Command Formula (57, optionsJson.executionFormulaUI), Execute Data Transfer / Call API (43 / 59, optionsJson.dataTransferSettingId of a setting that belongs to THIS Workflow), " +
-            "Import Rest setting (71): optionsJson.restApiDbImportSettingId + queryParamMappings/pathParamMappings ({paramName:fieldId}; -1 = Iteration KEY), " +
-            "Send Message / SMS (60-63: notificationSubject, notificationMessage, destination field ids, messageTemplateId), Navigate To Search (53, linkedSearchId), Print From Message Template (74, messageTemplateId), " +
-            "flags linkToUI / isShowOnTopMenu / isAutoExecuteOnFormOpen / isNeedToOpenNewForm, and actionAttribute{...}. " +
-            "Iteration (batch) via actionAttribute: IsBatchCommand, BatchCommandSourceFromType (1 DataSet / 2 Search / 3 ChildUnit), " +
-            "BatchCommandDataSetId + BatchCommandSourceDataSetFieldName (KEY column; preferred on Workflow shell Composition → External RID), " +
-            "or BatchCommandSearchId + BatchCommandSourceViewFieldId, or ForeachLoopSourceUnitId. " +
-            "Preferred: shell Iteration on Workflow + attach_external peer commands (KEY→External RID). Legacy: peer-DM Iteration reloads that DM by KEY. Read section=iteration. " +
-            "API path choice: section=importPaths — Path A Call API on any Form vs Path B ApiTableImport Type 71. " +
-            "It never creates or deletes a command and never changes type, name, order or children: use workflow_plan_configuration for structure. " +
-            "Read the current values first with workflow_get_one_task_config. The PLATFORM shows the user the before/after changes and asks to confirm. " +
-            "Never invent field ids, setting ids or template ids; resolve them from the definition / parameters or ask the user. Does not run the command.")]
+            "Configure DETAILS of Workflow/peer command(s). Prefer ONE call for Iteration + peer KEY map: " +
+            "commandId=<Loop Composition>, optionsJson={ iteration:{enabled:true,sourceType:'dataset',dataSetId,keyFieldName}, " +
+            "peerKeyMap:{commandId:<peer Composition id>, batchLoopKeyMapToFieldId:<fieldId>} }. " +
+            "Platform asks the user ONCE for both. Do not split Loop Iteration and peer KEY into two confirms. " +
+            "Also supports single-target: iteration{} on Loop, or batchLoopKeyMapToFieldId on peer commandId. " +
+            "Other options: dataTransferSettingId (43/59), restApiDbImportSettingId (71), messaging, Navigate Search, formulas, UI flags. " +
+            "Never creates/deletes/retypes commands — use workflow_plan_configuration for structure.")]
         public async Task<string> ConfigOneTask(
             AgentToolContext context = null,
             [AgentParam("Workflow TransactionId; omitted = the Workflow open in the editor.")] int? workflowTransactionId = null,
-            [AgentParam("Command id inside this Workflow (from workflow_get_tasks_hierarchy).", isRequired: true)] int? commandId = null,
+            [AgentParam("Command id: Workflow-owned Loop/task, or attach_external peer command.", isRequired: true)] int? commandId = null,
             [AgentParam("SQL body for type 42, or message body for messaging types. NOT for type 57.")] string notificationMessage = null,
-            [AgentParam("JSON object of options (see tool description). Structural keys (name, actionType, childActionList, actionFlowOrder) are refused.")] string optionsJson = null)
+            [AgentParam("JSON options. Prefer iteration{} + peerKeyMap{} together for Path A Loop setup.")] string optionsJson = null)
         {
             try
             {
@@ -248,14 +242,23 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (!WorkflowConfigPlugin.TryResolveWorkflow(context, workflowTransactionId, out var tid, out var dto, out var err))
                     return ApiIntegrationConfigBL.Fail(err);
 
+                var targetTxId = tid;
                 var own = (dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>())
                     .FirstOrDefault(c => c?.Id != null && Convert.ToInt32(c.Id) == commandId.Value);
+                var isExternalPeer = false;
                 if (own == null)
-                    return ApiIntegrationConfigBL.Fail($"Command {commandId} is not a command of Workflow {tid}. Commands of other Transactions cannot be changed here.");
+                {
+                    if (!TryResolveAttachedExternalCommand(dto, commandId.Value, out targetTxId, out own, out var extErr))
+                        return ApiIntegrationConfigBL.Fail(
+                            $"Command {commandId} is not a command of Workflow {tid} and is not attach_external'd under it. {extErr}");
+                    isExternalPeer = true;
+                }
                 if (own.ActionAttribute?.IsWorkflowRootCommand == true)
                     return ApiIntegrationConfigBL.Fail("The Workflow root command is managed by the platform; change its children with workflow_plan_configuration.");
 
                 JObject opts = null;
+                JObject peerKeyMap = null;
+                string primaryOptionsJson = optionsJson;
                 if (!string.IsNullOrWhiteSpace(optionsJson))
                 {
                     try { opts = JObject.Parse(optionsJson); }
@@ -267,29 +270,101 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         return ApiIntegrationConfigBL.Fail("actionAttribute.childActionList is structural. Use workflow_plan_configuration.");
                     var settingTok = opts["dataTransferSettingId"] ?? opts["DataTransferSettingId"] ?? opts["dataTransferId"] ?? opts["DataTransferId"];
                     if (settingTok != null && settingTok.Type != JTokenType.Null && int.TryParse(settingTok.ToString(), out var sid) && sid > 0
-                        && !WorkflowConfigPlugin.DataTransferSettingExists(sid, tid))
-                        return ApiIntegrationConfigBL.Fail($"Data Transfer setting {sid} does not exist for this Workflow (a setting belongs to the Transaction that owns the command).");
+                        && !WorkflowConfigPlugin.DataTransferSettingExists(sid, targetTxId))
+                        return ApiIntegrationConfigBL.Fail(
+                            $"Data Transfer setting {sid} does not exist for Transaction {targetTxId} (a setting belongs to the Transaction that owns the command).");
+
+                    // Path A: Iteration on Loop + peer KEY map in one confirm.
+                    peerKeyMap = opts["peerKeyMap"] as JObject ?? opts["PeerKeyMap"] as JObject;
+                    if (peerKeyMap != null)
+                    {
+                        opts.Remove("peerKeyMap");
+                        opts.Remove("PeerKeyMap");
+                        primaryOptionsJson = opts.ToString(Newtonsoft.Json.Formatting.None);
+                    }
                 }
 
                 // Before / after through the shared command service (preview = dryRun, nothing is written).
-                var before = JObject.Parse(FormConfigCommandDataTransferService.GetCommandDetail(tid, commandId.Value));
+                var before = JObject.Parse(FormConfigCommandDataTransferService.GetCommandDetail(targetTxId, commandId.Value));
                 if (before.Value<bool?>("ok") != true) return before.ToString();
-                var preview = JObject.Parse(FormConfigCommandDataTransferService.UpsertCommand(tid, commandId, null, null, notificationMessage, optionsJson, false, true));
+                var preview = JObject.Parse(FormConfigCommandDataTransferService.UpsertCommand(targetTxId, commandId, null, null, notificationMessage, primaryOptionsJson, false, true));
                 if (preview.Value<bool?>("ok") != true) return preview.ToString();
 
-                var diff = DiffCommand(before["command"] as JObject, preview["proposed"]?["command"] as JObject);
+                var diff = DiffCommandHuman(before["command"] as JObject, preview["proposed"]?["command"] as JObject);
                 var warnings = (preview["warnings"] as JArray)?.Select(w => w.ToString()).ToList() ?? new List<string>();
-                if (diff.Count == 0)
+
+                int? peerCmdId = null;
+                int peerTxId = 0;
+                AppProjectWorkFlowActionExDto peerCmd = null;
+                string peerOptionsJson = null;
+                JObject peerBefore = null;
+                JObject peerPreview = null;
+                List<string> peerDiff = new List<string>();
+                if (peerKeyMap != null)
+                {
+                    var peerIdTok = peerKeyMap["commandId"] ?? peerKeyMap["CommandId"] ?? peerKeyMap["peerCommandId"];
+                    if (peerIdTok == null || !int.TryParse(peerIdTok.ToString(), out var pid) || pid <= 0)
+                        return ApiIntegrationConfigBL.Fail("optionsJson.peerKeyMap.commandId must be the attach_external peer Composition command id.");
+                    peerCmdId = pid;
+                    if (!TryResolveAttachedExternalCommand(dto, pid, out peerTxId, out peerCmd, out var peerErr))
+                    {
+                        peerCmd = (dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>())
+                            .FirstOrDefault(c => c?.Id != null && Convert.ToInt32(c.Id) == pid);
+                        peerTxId = tid;
+                        if (peerCmd == null)
+                            return ApiIntegrationConfigBL.Fail(
+                                $"peerKeyMap.commandId {pid} is not attach_external'd under Workflow {tid} and is not a Workflow-owned command. {peerErr}");
+                    }
+
+                    var peerOpts = new JObject();
+                    var mapTok = peerKeyMap["batchLoopKeyMapToFieldId"] ?? peerKeyMap["BatchLoopKeyMapToFieldId"]
+                                 ?? peerKeyMap["batchLoopKeyMapToTransFieldId"];
+                    var mapNameTok = peerKeyMap["batchLoopKeyMapToFieldName"] ?? peerKeyMap["BatchLoopKeyMapToFieldName"];
+                    if (mapTok != null) peerOpts["batchLoopKeyMapToFieldId"] = mapTok.DeepClone();
+                    else if (mapNameTok != null) peerOpts["batchLoopKeyMapToFieldName"] = mapNameTok.DeepClone();
+                    else
+                        return ApiIntegrationConfigBL.Fail("optionsJson.peerKeyMap needs batchLoopKeyMapToFieldId or batchLoopKeyMapToFieldName.");
+                    peerOptionsJson = peerOpts.ToString(Newtonsoft.Json.Formatting.None);
+
+                    peerBefore = JObject.Parse(FormConfigCommandDataTransferService.GetCommandDetail(peerTxId, pid));
+                    if (peerBefore.Value<bool?>("ok") != true) return peerBefore.ToString();
+                    peerPreview = JObject.Parse(FormConfigCommandDataTransferService.UpsertCommand(peerTxId, pid, null, null, null, peerOptionsJson, false, true));
+                    if (peerPreview.Value<bool?>("ok") != true) return peerPreview.ToString();
+                    peerDiff = DiffCommandHuman(peerBefore["command"] as JObject, peerPreview["proposed"]?["command"] as JObject);
+                    var peerWarn = (peerPreview["warnings"] as JArray)?.Select(w => w.ToString()).ToList() ?? new List<string>();
+                    warnings.AddRange(peerWarn);
+                }
+
+                if (diff.Count == 0 && peerDiff.Count == 0)
                     return ApiIntegrationConfigBL.Ok(new { configured = false, message = "The command already has these values; nothing to change.", warnings });
 
                 var onAsk = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnAskUser;
                 if (onAsk == null) return ApiIntegrationConfigBL.Fail("No interactive confirmation channel is available in this chat. Nothing was changed.");
                 var sb = new StringBuilder();
-                sb.Append("Change command ").Append(commandId).Append(" '").Append(own.Name).Append("' (").Append(WorkflowContractCatalog.NameOf(own.ActionType)).Append(") in Workflow ").Append(tid).Append("?\n");
-                foreach (var d in diff.Take(12)) sb.Append("- ").Append(d).Append('\n');
-                if (diff.Count > 12) sb.Append("... and ").Append(diff.Count - 12).Append(" more change(s).\n");
-                if (warnings.Count > 0) sb.Append("Warnings: ").Append(Trunc(string.Join(" | ", warnings.Take(4)), 500)).Append('\n');
-                sb.Append("If this change is wrong, choose Revise and describe the correction.");
+                if (peerCmdId.HasValue)
+                    sb.Append("## Apply Loop + peer KEY settings\n");
+                else
+                {
+                    sb.Append("Update task '").Append(own.Name).Append("'");
+                    if (isExternalPeer)
+                        sb.Append(" (on Material/peer Form ").Append(targetTxId).Append(", linked from this Workflow)");
+                    else
+                        sb.Append(" in this Workflow");
+                    sb.Append("?\n");
+                }
+                if (diff.Count > 0)
+                {
+                    sb.Append("### Loop / task '").Append(own.Name).Append("'\n");
+                    foreach (var d in diff.Take(8)) sb.Append("- ").Append(d).Append('\n');
+                    if (diff.Count > 8) sb.Append("- … and ").Append(diff.Count - 8).Append(" more detail(s).\n");
+                }
+                if (peerDiff.Count > 0 && peerCmd != null)
+                {
+                    sb.Append("### Peer task '").Append(peerCmd.Name).Append("' (Form ").Append(peerTxId).Append(")\n");
+                    foreach (var d in peerDiff.Take(8)) sb.Append("- ").Append(d).Append('\n');
+                }
+                if (warnings.Count > 0) sb.Append("Note: ").Append(Trunc(string.Join(" | ", warnings.Take(2)), 280)).Append('\n');
+                sb.Append("Choose Apply to save, or Revise if this is wrong.");
                 var evt = new AgentAskUserEvent
                 {
                     Prompt = sb.ToString().TrimEnd(),
@@ -337,14 +412,28 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     });
                 }
 
-                var saved = JObject.Parse(FormConfigCommandDataTransferService.UpsertCommand(tid, commandId, null, null, notificationMessage, optionsJson, true, false));
-                if (saved.Value<bool?>("ok") != true) return saved.ToString();
+                var allChanges = new List<string>(diff);
+                if (diff.Count > 0 || !string.IsNullOrWhiteSpace(primaryOptionsJson) || notificationMessage != null)
+                {
+                    var saved = JObject.Parse(FormConfigCommandDataTransferService.UpsertCommand(targetTxId, commandId, null, null, notificationMessage, primaryOptionsJson, true, false));
+                    if (saved.Value<bool?>("ok") != true) return saved.ToString();
+                }
+                if (peerCmdId.HasValue && peerDiff.Count > 0)
+                {
+                    var peerSaved = JObject.Parse(FormConfigCommandDataTransferService.UpsertCommand(peerTxId, peerCmdId.Value, null, null, null, peerOptionsJson, true, false));
+                    if (peerSaved.Value<bool?>("ok") != true) return peerSaved.ToString();
+                    allChanges.AddRange(peerDiff);
+                }
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     configured = true,
                     workflowTransactionId = tid,
+                    commandTransactionId = targetTxId,
                     commandId,
-                    changes = diff,
+                    isExternalPeer,
+                    peerCommandId = peerCmdId,
+                    peerTransactionId = peerCmdId.HasValue ? (int?)peerTxId : null,
+                    changes = allChanges,
                     warnings,
                     NextStep = "Call request_workflow_reload once, then tell the user what changed. Use workflow_validate if asked."
                 });
@@ -352,7 +441,71 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
-        /// <summary>Human-readable list of changed fields between two DetailCommand objects (top level + actionAttribute).</summary>
+        /// <summary>
+        /// Finds a peer command that is attach_external'd under this Workflow (any Composition ChildActionList edge).
+        /// </summary>
+        internal static bool TryResolveAttachedExternalCommand(
+            AppTransactionExDto workflow,
+            int commandId,
+            out int ownerTransactionId,
+            out AppProjectWorkFlowActionExDto command,
+            out string error)
+        {
+            ownerTransactionId = 0;
+            command = null;
+            error = null;
+            if (workflow?.CommandActionList == null)
+            {
+                error = "Workflow has no commands.";
+                return false;
+            }
+
+            int? foundExtTx = null;
+            foreach (var parent in workflow.CommandActionList)
+            {
+                var edges = parent?.ActionAttribute?.ChildActionList;
+                if (edges == null) continue;
+                foreach (var edge in edges)
+                {
+                    if (edge == null || !edge.ExternalTransactionId.HasValue || edge.ExternalTransactionId.Value <= 0)
+                        continue;
+                    if (!edge.CommandId.HasValue || edge.CommandId.Value != commandId)
+                        continue;
+                    foundExtTx = edge.ExternalTransactionId.Value;
+                    break;
+                }
+                if (foundExtTx.HasValue) break;
+            }
+
+            if (!foundExtTx.HasValue)
+            {
+                error = "Only Workflow-owned commands or attach_external peer commands can be configured here.";
+                return false;
+            }
+
+            ownerTransactionId = foundExtTx.Value;
+            try
+            {
+                AppCacheManagerBL.RefreshOneHierarchyTransaction(ownerTransactionId);
+                var peer = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(ownerTransactionId);
+                command = (peer?.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>())
+                    .FirstOrDefault(c => c?.Id != null && Convert.ToInt32(c.Id) == commandId);
+            }
+            catch (Exception ex)
+            {
+                error = "Could not load peer Transaction " + ownerTransactionId + ": " + ex.Message;
+                return false;
+            }
+
+            if (command == null)
+            {
+                error = $"Peer Transaction {ownerTransactionId} has no command {commandId}.";
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>Raw property-level diff (tests / diagnostics).</summary>
         internal static List<string> DiffCommand(JObject before, JObject after)
         {
             var res = new List<string>();
@@ -377,6 +530,163 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
                 else Cmp(p.Name, before[p.Name], p.Value);
             }
+            return res;
+        }
+
+        /// <summary>
+        /// Plain-language confirm lines for ordinary users — never dump the whole ActionAttribute DTO.
+        /// Collapses Iteration / KEY-map / logging into short sentences.
+        /// </summary>
+        internal static List<string> DiffCommandHuman(JObject before, JObject after)
+        {
+            var res = new List<string>();
+            if (before == null || after == null) return res;
+
+            static string S(JToken t)
+            {
+                if (t == null || t.Type == JTokenType.Null) return null;
+                var s = t.Type == JTokenType.String ? t.Value<string>() : t.ToString(Formatting.None).Trim('"');
+                return string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+            }
+            static bool? B(JToken t)
+            {
+                if (t == null || t.Type == JTokenType.Null) return null;
+                if (t.Type == JTokenType.Boolean) return t.Value<bool>();
+                if (bool.TryParse(t.ToString(), out var v)) return v;
+                return null;
+            }
+            static bool Same(JToken a, JToken b) => JToken.DeepEquals(a ?? JValue.CreateNull(), b ?? JValue.CreateNull());
+
+            var ba = before["actionAttribute"] as JObject;
+            var aa = after["actionAttribute"] as JObject;
+
+            // Top-level (skip noise)
+            foreach (var p in after.Properties())
+            {
+                if (string.Equals(p.Name, "actionAttribute", StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(p.Name, "commandId", StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(p.Name, "commandTransactionId", StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(p.Name, "displayName", StringComparison.OrdinalIgnoreCase)) continue;
+                if (Same(before[p.Name], p.Value)) continue;
+                if (string.Equals(p.Name, "notificationMessage", StringComparison.OrdinalIgnoreCase))
+                {
+                    res.Add("SQL / message body updated");
+                    continue;
+                }
+                if (string.Equals(p.Name, "notificationSubject", StringComparison.OrdinalIgnoreCase))
+                {
+                    res.Add("Subject: " + (S(p.Value) ?? "(cleared)"));
+                    continue;
+                }
+                if (string.Equals(p.Name, "dataTransferSettingId", StringComparison.OrdinalIgnoreCase))
+                {
+                    res.Add("Bind Data Transfer setting " + (S(p.Value) ?? "(none)"));
+                    continue;
+                }
+                if (string.Equals(p.Name, "messageTemplateId", StringComparison.OrdinalIgnoreCase))
+                {
+                    res.Add("Message template " + (S(p.Value) ?? "(none)"));
+                    continue;
+                }
+                if (string.Equals(p.Name, "name", StringComparison.OrdinalIgnoreCase))
+                {
+                    res.Add("Rename to '" + (S(p.Value) ?? "") + "'");
+                    continue;
+                }
+                res.Add(p.Name + ": " + Trunc(S(before[p.Name]) ?? "(empty)", 40) + " → " + Trunc(S(p.Value) ?? "(empty)", 40));
+            }
+
+            if (aa == null) return res;
+
+            // Iteration Main Loop — one sentence, not 6 DTO fields
+            var batchKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "IsBatchCommand", "BatchCommandSourceFromType", "BatchCommandDataSetId",
+                "BatchCommandSourceDataSetFieldName", "BatchCommandSearchId", "BatchCommandSourceViewFieldId",
+                "ForeachLoopSourceUnitId"
+            };
+            bool batchChanged = batchKeys.Any(k => !Same(ba?[k], aa[k]));
+            if (batchChanged)
+            {
+                var enabled = B(aa["IsBatchCommand"]) == true;
+                if (!enabled)
+                    res.Add("Turn off Iteration Main Loop");
+                else
+                {
+                    var srcType = S(aa["BatchCommandSourceFromType"]);
+                    string detail;
+                    if (srcType == "1")
+                        detail = "DataSet " + (S(aa["BatchCommandDataSetId"]) ?? "?")
+                                 + ", KEY column '" + (S(aa["BatchCommandSourceDataSetFieldName"]) ?? "?") + "'";
+                    else if (srcType == "2")
+                        detail = "Search " + (S(aa["BatchCommandSearchId"]) ?? "?")
+                                 + ", KEY view field " + (S(aa["BatchCommandSourceViewFieldId"]) ?? "?");
+                    else if (srcType == "3")
+                        detail = "Child unit " + (S(aa["ForeachLoopSourceUnitId"]) ?? "?");
+                    else
+                        detail = "source type " + (srcType ?? "?");
+                    res.Add("Enable Iteration Main Loop (" + detail + ")");
+                }
+            }
+
+            if (!Same(ba?["BatchLoopKeyMapToTransFieldId"], aa["BatchLoopKeyMapToTransFieldId"]))
+            {
+                var map = S(aa["BatchLoopKeyMapToTransFieldId"]);
+                res.Add(string.IsNullOrEmpty(map)
+                    ? "Clear Iteration KEY → Form field map (use record id)"
+                    : "Map Iteration KEY → Form field id " + map);
+            }
+
+            if (!Same(ba?["IsLogCommandStartEnd"], aa["IsLogCommandStartEnd"])
+                || !Same(ba?["IsLogErrorDetails"], aa["IsLogErrorDetails"]))
+            {
+                if (B(aa["IsLogCommandStartEnd"]) == true || B(aa["IsLogErrorDetails"]) == true)
+                    res.Add("Turn on operation logging");
+                else if (B(aa["IsLogCommandStartEnd"]) == false && B(aa["IsLogErrorDetails"]) == false)
+                    res.Add("Turn off operation logging");
+            }
+
+            if (!Same(ba?["RestApiDbImportSettingId"], aa["RestApiDbImportSettingId"]))
+                res.Add("Import Setting " + (S(aa["RestApiDbImportSettingId"]) ?? "(none)"));
+
+            if (!Same(ba?["QueryParamMappingList"], aa["QueryParamMappingList"]))
+                res.Add("Update query parameter mappings");
+            if (!Same(ba?["PathParamMappingList"], aa["PathParamMappingList"]))
+                res.Add("Update path parameter mappings");
+            if (!Same(ba?["ExecutionFormulaUI"], aa["ExecutionFormulaUI"])
+                || !Same(ba?["ExecutionFormula"], aa["ExecutionFormula"]))
+                res.Add("Update command formula");
+            if (!Same(ba?["LinkedSearchId"], aa["LinkedSearchId"]))
+                res.Add("Linked Search " + (S(aa["LinkedSearchId"]) ?? "(none)"));
+            if (!Same(ba?["IsNeedToOpenNewForm"], aa["IsNeedToOpenNewForm"]))
+                res.Add((B(aa["IsNeedToOpenNewForm"]) == true ? "Open" : "Do not open") + " target form after Data Transfer");
+
+            // Remaining attribute keys (skip structure + already summarized + pure defaults noise)
+            var skip = new HashSet<string>(batchKeys, StringComparer.OrdinalIgnoreCase)
+            {
+                "ChildActionList", "BatchLoopKeyMapToTransFieldId",
+                "IsLogCommandStartEnd", "IsLogErrorDetails",
+                "RestApiDbImportSettingId", "QueryParamMappingList", "PathParamMappingList",
+                "ExecutionFormulaUI", "ExecutionFormula", "LinkedSearchId", "IsNeedToOpenNewForm",
+                "IsWorkflowRootCommand", "DebugKeyList", "DictDataFiledIdColumnName",
+                "DictBatchSearchCrietraIdAndTransFieldId", "SqlStatement", "IntegrationConfigJson"
+            };
+            foreach (var q in aa.Properties())
+            {
+                if (skip.Contains(q.Name)) continue;
+                if (Same(ba?[q.Name], q.Value)) continue;
+                // Skip false/null noise when both sides are empty-ish
+                var av = S(ba?[q.Name]);
+                var bv = S(q.Value);
+                if (string.IsNullOrEmpty(av) && (string.IsNullOrEmpty(bv) || bv == "false" || bv == "0" || bv == "1"))
+                {
+                    // Still show meaningful enum-ish flips from empty→true
+                    if (bv == "true") { /* fall through */ }
+                    else continue;
+                }
+                res.Add(q.Name + ": " + Trunc(av ?? "(empty)", 36) + " → " + Trunc(bv ?? "(empty)", 36));
+            }
+
             return res;
         }
 
@@ -855,6 +1165,19 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             return null;
         }
 
+        /// <summary>Strip JSON blobs / DTO dumps from plan step summaries for ordinary-user confirm cards.</summary>
+        internal static string HumanizePlanStepSummary(string summary)
+        {
+            if (string.IsNullOrWhiteSpace(summary)) return "(step)";
+            var s = summary.Trim();
+            // Drop embedded JSON objects/arrays that make confirms unreadable.
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"\{[^{}]{0,800}\}", "…");
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"\[[^\[\]]{0,400}\]", "…");
+            s = s.Replace("actionAttribute", "settings", StringComparison.OrdinalIgnoreCase);
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"\s{2,}", " ").Trim();
+            return s;
+        }
+
         private static async Task<Decision> AskUserToApprove(AgentToolContext context, AgentConfigPlanRow row, string workflowName, WorkflowChangeResult sim, int existingWorkflowId)
         {
             var onAsk = AgentHitlBridge.Resolve(context?.ChatSessionKey)?.OnAskUser;
@@ -862,12 +1185,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return new Decision { Error = "No interactive confirmation channel is available in this chat, so the plan cannot be approved. Nothing was changed." };
 
             var sb = new StringBuilder();
-            if (existingWorkflowId > 0) sb.Append("Apply this configuration to Workflow ").Append(existingWorkflowId).Append(" '").Append(workflowName).Append("'?\n");
-            else sb.Append("Create the new Workflow '").Append(workflowName).Append("' with this configuration?\n");
-            foreach (var s in sim.Steps.Take(15)) sb.Append(s.Index).Append(". ").Append(Trunc(s.Summary, 320)).Append('\n');
-            if (sim.Steps.Count > 15) sb.Append("... and ").Append(sim.Steps.Count - 15).Append(" more step(s).\n");
-            sb.Append("(plan ").Append(row.PlanRef).Append(", fingerprint ").Append(row.PlanHash.Substring(0, 8)).Append(")\n");
-            sb.Append("If the API, Data Model, or steps are wrong, choose Revise and describe the correction — do not Apply.");
+            if (existingWorkflowId > 0)
+                sb.Append("## Apply Workflow plan — '").Append(workflowName).Append("'\n");
+            else
+                sb.Append("## Create Workflow — '").Append(workflowName).Append("'\n");
+            sb.Append("Review once. Apply to save, or Revise with the lines to change.\n\n### Steps\n");
+            // Plain short lines — avoid dumping raw DTO / long technical payloads into the confirm card.
+            foreach (var s in sim.Steps.Take(12))
+                sb.Append(s.Index).Append(". ").Append(Trunc(HumanizePlanStepSummary(s.Summary), 160)).Append('\n');
+            if (sim.Steps.Count > 12) sb.Append("… and ").Append(sim.Steps.Count - 12).Append(" more step(s).\n");
 
             var evt = new AgentAskUserEvent
             {
@@ -973,7 +1299,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 ActionAttribute = new AppActionAttributeDto
                 {
                     LinkToUI = false,
-                    IsLogCommandStartEnd = false,
+                    IsLogCommandStartEnd = true,
                     IsLogErrorDetails = true,
                     ChildActionList = nt.ActionType == WorkflowContractCatalog.CompositionActionType ? new List<ChildTransactionCommandDto>() : null
                 }

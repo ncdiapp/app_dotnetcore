@@ -20,7 +20,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public const int SchemaVersion = 1;
 
         /// <summary>Bump when the catalog changes so the Agent / UI / tests see a new revision.</summary>
-        public const string ContractRevision = "wf-contract-4";
+        public const string ContractRevision = "wf-contract-5";
 
         public const int CompositionActionType = 200;
         public const int ExecuteSqlActionType = 42;
@@ -171,7 +171,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             ("workflow_apply_configuration_plan", "implemented", "Apply a plan; the platform asks the user once (the model cannot approve); verifies hash and unchanged revision; resumable; reads back and validates."),
             ("request_workflow_reload", "implemented", "Host tool: after an applied plan, asks the open Workflow editor (Configurator dock) to reload; errors harmlessly outside the editor."),
             ("workflow_get_one_task_config", "implemented", "Full saved settings of one command of this Workflow (SQL / message text, data transfer binding, actionAttribute)."),
-            ("workflow_config_one_task", "implemented", "Configure the DETAILS of one existing command with the Operation editor option rules (SQL, formula, data transfer / API binding, messages, flags). Never creates / deletes / retypes / reorders; platform shows before-after and confirms."),
+            ("workflow_config_one_task", "implemented", "Configure DETAILS of one Workflow-owned or attach_external peer command. Prefer optionsJson.iteration{enabled,sourceType,dataSetId,keyFieldName|searchId,keyViewFieldId|childUnitId} and batchLoopKeyMapToFieldId/Name over raw IsBatchCommand fields. Never creates / deletes / retypes / reorders; platform shows before-after and confirms."),
             ("workflow_list_runs", "implemented", "Recent batch logs of one Workflow: batch number, status, start, end. No form data, work items, or checkpoints."),
             ("workflow_get_run", "implemented", "One batch log by batch number, or the latest. Status and times only."),
             ("workflow_open", "implemented", "Host tool: editor, or the execution monitor for monitor and logs. No separate run form. Does not start a run."),
@@ -302,8 +302,14 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                         "1) Workflow Composition: Enable Iteration; Source=DataSet/Search; TransactionRId field = KEY column (peer root PK, e.g. StyleNumber or Id).",
                         "2) On the peer Data Model, create the per-record commands (no IsBatchCommand there for this pattern).",
                         "3) Workflow: attach_external those peer commands under the Iteration Composition.",
-                        "4) workflow_config_one_task actionAttribute on the Workflow Composition: IsBatchCommand=true, BatchCommandSourceFromType=1, BatchCommandDataSetId, BatchCommandSourceDataSetFieldName. Confirm with workflow_get_one_task_config + workflow_validate."
+                        "4) workflow_config_one_task on the Workflow Iteration Composition with optionsJson.iteration={enabled:true, sourceType:'dataset', dataSetId, keyFieldName} (preferred; do not hand-edit IsBatchCommand fields). Peer KEY map: same tool with peer commandId + batchLoopKeyMapToFieldId. Confirm with workflow_get_one_task_config + workflow_validate."
                     );
+                    head["configOneTaskConvenience"] = new JObject
+                    {
+                        ["iteration"] = "optionsJson.iteration={enabled, sourceType:dataset|search|childUnit, dataSetId+keyFieldName | searchId+keyViewFieldId | childUnitId}",
+                        ["peerKeyMap"] = "optionsJson.batchLoopKeyMapToFieldId (or batchLoopKeyMapToFieldName) on the attach_external peer Composition; null clears",
+                        ["avoid"] = "Do not invent raw actionAttribute.IsBatchCommand / BatchCommand* when the convenience object covers the case."
+                    };
                     head["antiPatterns"] = new JArray(
                         "Do not pretend Type 42 SELECT FROM (VALUES (...)) is Iteration.",
                         "Do not put the KEY-list query on a Style command when Workflow shell Iteration is available.",
@@ -337,9 +343,10 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                         ["configure"] = new JArray(
                             "1) Confirm Provider API Operation (api_cfg_*).",
                             "2) Ensure destination Transaction/Form/fields exist (reuse or propose_schema FULL response when creating a warehouse DM).",
-                            "3) upsert_data_transfer type 4 on the peer TX: query/path/body from fields; response rows IsBlankTargetField=true.",
-                            "4) Peer Composition: optional Assign/Formula → Call API 59 → Save 49; set BatchLoopKeyMapToTransFieldId when KEY is not the root PK.",
-                            "5) Workflow: Iteration Composition + attach_external peer command; workflow_config_one_task IsBatchCommand + real source."
+                            "3) upsert_data_transfer type 4 on the peer TX: request Name MUST be 'Query Parameter - {param}' (or Path Parameter - …) + sourceFieldId; response rows IsBlankTargetField=true + json path + targetFieldId for ALL Form fields that exist.",
+                            "4) Peer Composition on the destination TX: optional Formula → Call API 59 → Save 49 as INTERNAL children (not separate Workflow externals). Set BatchLoopKeyMapToTransFieldId ONCE on this Composition when KEY is not the root PK.",
+                            "5) Workflow shell: Iteration Composition + workflow_config_one_task optionsJson.iteration={enabled:true, sourceType:'dataset', dataSetId, keyFieldName} (or search); attach_external the ONE peer Composition; peer KEY map via batchLoopKeyMapToFieldId on that peer commandId.",
+                            "6) New tasks default IsLogCommandStartEnd=true and IsLogErrorDetails=true."
                         )
                     };
                     head["pathB"] = new JObject
@@ -396,6 +403,14 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             "Call API (59) needs DataTransferSettingId: that setting is the API payload/response mapping for the same task. Execute Data Transfer (43) is a different task type (run a setting alone, often DM↔DM). Do not add Type 43 after Type 59 for the same API import. Read bindings back after any save.",
             "Import Rest setting (71) runs LIVE ApiTableImportSetting (FromAPIToDatabase). Bind ActionAttribute.RestApiDbImportSettingId; map query/path via QueryParamMappingList/PathParamMappingList (field id, or -1 = current Iteration KEY). Do not claim it only replays sample JSON.",
             "API path choice: Path A = Call API (59) on any Transaction Form (enrich/FX/tax/import-shaped Save). Path B = ApiTableImportSetting + Type 71 (pure staging IMPORT). Read section=importPaths; ask_user when ambiguous.",
+            "NEVER end with FinalResponse text like 'please confirm below' / 'confirm to continue' without calling ask_user in the SAME turn — the UI only shows option buttons when ask_user runs. After Path A/B is chosen, prefer calling the next tools immediately; if you must pause, ask_user(mode=single_choice, optionsJson [{id,display}]).",
+            "Path A design (agent should build this shape): Workflow Iteration Composition (IsBatchCommand + DataSet/Search KEY) → attach_external ONE peer Composition (Call API 59 + Save 49 as its children). Set BatchLoopKeyMapToTransFieldId once on the peer Composition. Leaf-only attach_external can run but is a weaker design — prefer the Composition wrapper when creating. Never leave a named Iteration Loop unchecked/without KEY source.",
+            "Iteration config convenience: workflow_config_one_task optionsJson.iteration={enabled:true, sourceType:'dataset', dataSetId, keyFieldName} (or search/childUnit). Peer KEY: batchLoopKeyMapToFieldId on the attach_external peer commandId. Prefer these over raw IsBatchCommand / BatchCommand* actionAttribute fields.",
+            "Reusing an existing Iteration task is incomplete while its DataSet is an empty stub (no Data Source/SQL). workflow_validate reports BATCH_DATASET_UNUSABLE; workflow_get_one_task_config returns iterationWarnings. Fix with upsert_dataset + get_dataset_columns, then rebind iteration — do not claim done after attach_task alone.",
+            "Path A peer Form must be the business destination (e.g. Material Product via propose_schema FULL response / create_hierarchy_from_tables / existing business TX). " +
+            "FORBIDDEN: EntityInfo_* List/Edit from create_transaction_from_table + create_list_edit_form — attach_external, upsert_data_transfer, and Call API/Composition commands on those scaffolds hard-fail (PEER_DM_ENTITYINFO_STUB). Browse/nav only.",
+            "Call API Data Transfer (type 4): query/path request rows need Name='Query Parameter - {name}' (runtime prefix) + sourceFieldId; After Publish must cover ALL non-PK Level-1 Form fields. upsert_data_transfer hard-fails CALL_API_RESPONSE_MAPPING_INCOMPLETE on partial maps.",
+            "New Workflow/Form commands default both logging flags: IsLogCommandStartEnd=true and IsLogErrorDetails=true.",
             "Composition order is ChildActionList.Sort, not ActionFlowOrder.",
             "Edges with empty CommandDisplay are skipped by the executor.",
             "A Command defined in the workflow but not referenced by any reachable Composition never runs (orphan); do not describe it as a child of the root.",

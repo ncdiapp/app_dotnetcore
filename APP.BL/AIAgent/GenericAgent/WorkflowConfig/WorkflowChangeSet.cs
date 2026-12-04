@@ -307,8 +307,24 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             IDictionary<string, int> adopted, WorkflowChangeOptions options, ref int nextTemp, out string summary)
         {
             summary = null;
-            if (string.IsNullOrWhiteSpace(op.Key) || !KeyRegex.IsMatch(op.Key))
-                return "key is required and must match [a-z][a-z0-9_]{0,39} (later operations refer to the new task by this key).";
+            if (string.IsNullOrWhiteSpace(op.Key) || !KeyRegex.IsMatch(op.Key ?? ""))
+            {
+                // Agents often omit key — derive a stable slug from name so the plan does not fail mid-Path A.
+                var slug = SlugifyTaskKey(op.Name);
+                if (string.IsNullOrWhiteSpace(slug) || !KeyRegex.IsMatch(slug))
+                    return "key is required and must match [a-z][a-z0-9_]{0,39} (later operations refer to the new task by this key). Or pass a valid name so key can be auto-derived.";
+                var candidate = slug;
+                var n = 2;
+                while (res.KeyToId.ContainsKey(candidate) || (adopted != null && adopted.ContainsKey(candidate)))
+                {
+                    var suffix = n.ToString();
+                    candidate = slug.Length + suffix.Length > 40
+                        ? slug.Substring(0, Math.Max(1, 40 - suffix.Length)) + suffix
+                        : slug + suffix;
+                    n++;
+                }
+                op.Key = candidate;
+            }
             if (res.KeyToId.ContainsKey(op.Key)) return $"key '{op.Key}' is used twice.";
             if (string.IsNullOrWhiteSpace(op.Name)) return "name is required.";
             if (op.Name.Length > MaxNameChars) return $"name is longer than {MaxNameChars} characters.";
@@ -367,7 +383,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     ActionAttribute = new AppActionAttributeDto
                     {
                         LinkToUI = false,
-                        IsLogCommandStartEnd = false,
+                        IsLogCommandStartEnd = true,
                         IsLogErrorDetails = true,
                         ChildActionList = op.ActionType == WorkflowContractCatalog.CompositionActionType ? new List<ChildTransactionCommandDto>() : null
                     }
@@ -401,10 +417,15 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
             var edge = InsertEdge(parent, cmd, op.Position, op);
             cmd.ActionFlowOrder = edge.Sort;
-            summary = $"{(created ? "Create" : "Reuse created")} task '{cmd.Name}' ({WorkflowContractCatalog.NameOf(op.ActionType.Value)}, key {op.Key}) under {Describe(parent)} at Sort {edge.Sort}" +
-                      FlagText(edge) + (op.Sql != null ? $"; SQL: {SqlPreview(op.Sql)}" : "") +
-                      (isBinding ? $"; runs Data Transfer setting {op.DataTransferSettingId}" : "") +
-                      (isRestImport ? $"; Import Setting {op.RestApiDbImportSettingId}" : "") + ".";
+            var typeName = WorkflowContractCatalog.NameOf(op.ActionType.Value);
+            var place = UiPlaceUnder(parent);
+            summary = (created ? "Add" : "Reuse") + " " + (IsTopLevelParent(parent) ? "top-level task " : "task ")
+                      + TaskLabel(cmd) + " (" + typeName + ")" + place
+                      + FlagText(edge)
+                      + (op.Sql != null ? $"; SQL: {SqlPreview(op.Sql)}" : "")
+                      + (isBinding ? $"; uses Data Transfer setting {op.DataTransferSettingId}" : "")
+                      + (isRestImport ? $"; Import Setting {op.RestApiDbImportSettingId}" : "")
+                      + ".";
             return null;
         }
 
@@ -429,7 +450,10 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 return $"attaching {Describe(task)} under {Describe(parent)} would create a cycle.";
 
             var edge = InsertEdge(parent, task, op.Position, op);
-            summary = $"Attach existing {Describe(task)} under {Describe(parent)} at Sort {edge.Sort}" + FlagText(edge) + ".";
+            // UI: Workflow root children show as top-level Tasks rows — not "attach under command 1".
+            summary = IsTopLevelParent(parent)
+                ? $"Add top-level task {TaskLabel(task)} to the Tasks list" + FlagText(edge) + "."
+                : $"Add task {TaskLabel(task)} under {TaskLabel(parent)}" + FlagText(edge) + ".";
             return null;
         }
 
@@ -443,6 +467,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             summary = null;
             var ext = ResolveExternal(op, options, out var extTx, out var extCmd, out var extErr);
             if (ext == null) return extErr;
+            if (PathAPeerDataModelGuard.IsEntityInfoScaffoldTransaction(extTx, out var peerTxName))
+                return PathAPeerDataModelGuard.RefusePeerMessage(extTx, peerTxName, "attach_external");
             var parent = ResolveComposition(cmds, op.Parent, res, out var pe);
             if (parent == null) return pe;
             if (OwnAndExternalEdges(parent).Any(e => e.ExternalTransactionId == extTx && e.CommandId == extCmd))
@@ -458,8 +484,11 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 PredictValue = op.PredictValue
             }, op.Position);
             res.ExternalEdgesAdded++;
-            summary = $"Attach EXTERNAL command {extCmd} '{ext.Name}' ({WorkflowContractCatalog.NameOf(ext.ActionType ?? 0)}) of Transaction {extTx} under {Describe(parent)} at Sort {edge.Sort}" +
-                      FlagText(edge) + ". It runs in a new-record context with an empty record key.";
+            var peerName = string.IsNullOrWhiteSpace(ext.Name) ? ("task " + extCmd) : ("'" + ext.Name.Trim() + "'");
+            var typeName = WorkflowContractCatalog.NameOf(ext.ActionType ?? 0);
+            summary = IsTopLevelParent(parent)
+                ? $"Add linked peer task {peerName} ({typeName}) from Form {extTx} as a top-level task" + FlagText(edge) + "."
+                : $"Under {TaskLabel(parent)}, run linked peer task {peerName} ({typeName}) from Form {extTx}" + FlagText(edge) + ".";
             return null;
         }
 
@@ -472,7 +501,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (parent == null) return pe;
             int removed = parent.ActionAttribute.ChildActionList.RemoveAll(e => e.ExternalTransactionId == op.Transaction.Value && e.CommandId == extCmd);
             if (removed == 0) return $"command {extCmd} of Transaction {op.Transaction.Value} is not attached under {Describe(parent)}.";
-            summary = $"Detach EXTERNAL command {extCmd} of Transaction {op.Transaction.Value} from {Describe(parent)} ({removed} edge{(removed > 1 ? "s" : "")}); nothing in the other Transaction changes.";
+            summary = IsTopLevelParent(parent)
+                ? $"Remove linked peer task {extCmd} (Form {op.Transaction.Value}) from the Tasks list; the peer Form itself is unchanged."
+                : $"Remove linked peer task {extCmd} (Form {op.Transaction.Value}) from under {TaskLabel(parent)}; the peer Form itself is unchanged.";
             return null;
         }
 
@@ -507,7 +538,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             var list = parent.ActionAttribute.ChildActionList;
             int removed = list.RemoveAll(e => e.ExternalTransactionId == null && e.CommandId == IdOf(task));
             if (removed == 0) return $"{Describe(task)} is not attached under {Describe(parent)}.";
-            summary = $"Detach {Describe(task)} from {Describe(parent)} ({removed} edge{(removed > 1 ? "s" : "")}); the command itself is kept and becomes an unreferenced command unless attached elsewhere.";
+            summary = IsTopLevelParent(parent)
+                ? $"Remove task {TaskLabel(task)} from the Tasks list (task definition kept; it becomes unused until placed again)."
+                : $"Remove task {TaskLabel(task)} from under {TaskLabel(parent)} (task definition kept; it becomes unused until placed again).";
             return null;
         }
 
@@ -527,7 +560,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     edges += c.ActionAttribute.ChildActionList.RemoveAll(e => e.ExternalTransactionId == null && e.CommandId == id);
             cmds.Remove(task);
             if (id > 0) res.RemovedCommandIds.Add(id);
-            summary = $"DELETE command {Describe(task)} and its {edges} edge{(edges == 1 ? "" : "s")} (permanent; other Workflows' external references to it are not checked).";
+            summary = $"Delete task {TaskLabel(task)} permanently from this Workflow" +
+                      (edges > 0 ? $" (and {edges} child link{(edges == 1 ? "" : "s")})" : "") + ".";
             return null;
         }
 
@@ -560,8 +594,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             parent.ActionAttribute.ChildActionList = edges.OrderBy(e => e.Sort ?? 0).ToList();
             var after = string.Join(",", ids);
             summary = before == after
-                ? $"Reorder {Describe(parent)}: order unchanged ([{after}])."
-                : $"Reorder {Describe(parent)}: [{before}] -> [{after}] (Sort renumbered 1..{ids.Count}).";
+                ? $"Reorder tasks under {TaskLabel(parent)}: order unchanged."
+                : $"Reorder tasks under {TaskLabel(parent)}: [{before}] → [{after}].";
             return null;
         }
 
@@ -580,7 +614,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (op.Skip.HasValue) { edge.IsSkip = op.Skip.Value; changes.Add("skip=" + op.Skip.Value); }
             if (op.ContinueOnError.HasValue) { edge.IsGoToNextCommandWithError = op.ContinueOnError.Value; changes.Add("continueOnError=" + op.ContinueOnError.Value); }
             if (op.PredictValue.HasValue) { edge.PredictValue = op.PredictValue.Value; changes.Add("predictValue=" + op.PredictValue.Value); }
-            summary = $"Edge {Describe(parent)} -> {Describe(task)}: {string.Join(", ", changes)}.";
+            summary = $"Update link {TaskLabel(parent)} → {TaskLabel(task)}: {string.Join(", ", changes)}.";
             return null;
         }
 
@@ -594,7 +628,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (string.IsNullOrWhiteSpace(op.Sql)) return "sql is required (non-empty).";
             if (op.Sql.Length > MaxSqlChars) return $"sql is longer than {MaxSqlChars} characters.";
             task.NotificationMessage = op.Sql;
-            summary = $"Set SQL of {Describe(task)} ({op.Sql.Length} chars, stored in NotificationMessage): {SqlPreview(op.Sql)}";
+            summary = $"Set SQL on task {TaskLabel(task)}: {SqlPreview(op.Sql)}";
             return null;
         }
 
@@ -613,7 +647,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 if (c.ActionAttribute?.ChildActionList != null)
                     foreach (var e in c.ActionAttribute.ChildActionList.Where(e => e.ExternalTransactionId == null && e.CommandId == id))
                         e.CommandDisplay = task.Name;
-            summary = $"Rename command {id} '{old}' -> '{task.Name}' (edge labels updated).";
+            summary = $"Rename task '{old}' → '{task.Name}'.";
             return null;
         }
 
@@ -807,7 +841,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (err != null) return err;
             var before = task.DataTransferSettingId;
             task.DataTransferSettingId = op.DataTransferSettingId;
-            summary = $"Bind {Describe(task)} to Data Transfer setting {op.DataTransferSettingId}" + (before.HasValue ? $" (was {before})" : " (was none)") + ".";
+            summary = $"Bind task {TaskLabel(task)} to Data Transfer setting {op.DataTransferSettingId}" + (before.HasValue ? $" (was {before})" : " (was none)") + ".";
             return null;
         }
 
@@ -854,6 +888,26 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
         private static string Trunc(string s, int max) => string.IsNullOrEmpty(s) || s.Length <= max ? s : s.Substring(0, max) + "…";
 
+        /// <summary>Derive add_task key from display name when the agent omits key.</summary>
+        internal static string SlugifyTaskKey(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            var sb = new StringBuilder();
+            foreach (var ch in name.Trim().ToLowerInvariant())
+            {
+                if (ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9') sb.Append(ch);
+                else if (ch == ' ' || ch == '-' || ch == '_')
+                {
+                    if (sb.Length > 0 && sb[sb.Length - 1] != '_') sb.Append('_');
+                }
+            }
+            while (sb.Length > 0 && sb[0] >= '0' && sb[0] <= '9') sb.Remove(0, 1);
+            if (sb.Length == 0) return "task";
+            if (sb.Length > 40) sb.Length = 40;
+            while (sb.Length > 0 && sb[sb.Length - 1] == '_') sb.Length--;
+            return sb.Length == 0 ? "task" : sb.ToString();
+        }
+
         public static int IdOf(AppProjectWorkFlowActionExDto c) => c?.Id == null ? 0 : Convert.ToInt32(c.Id);
         private static bool IsRoot(AppProjectWorkFlowActionExDto c) => c.ActionAttribute != null && c.ActionAttribute.IsWorkflowRootCommand;
         private static bool IsComposition(AppProjectWorkFlowActionExDto c) => c.ActionType == WorkflowContractCatalog.CompositionActionType;
@@ -862,6 +916,24 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
         private static string Describe(AppProjectWorkFlowActionExDto c)
             => IdOf(c) == SyntheticRootId ? $"the new Workflow's root command '{c.Name}'" : $"command {IdOf(c)} '{c.Name}'";
+
+        /// <summary>User-facing task name for confirm cards (UI Tasks list), without storage ids.</summary>
+        private static string TaskLabel(AppProjectWorkFlowActionExDto c)
+        {
+            if (c == null) return "a task";
+            if (IsRoot(c) || IdOf(c) == SyntheticRootId)
+                return "the Workflow root";
+            var name = (c.Name ?? "").Trim();
+            return string.IsNullOrEmpty(name) ? ("task " + IdOf(c)) : ("'" + name + "'");
+        }
+
+        /// <summary>True when the parent is the hidden Workflow root — its children are top-level Tasks rows.</summary>
+        private static bool IsTopLevelParent(AppProjectWorkFlowActionExDto parent)
+            => parent != null && (IsRoot(parent) || IdOf(parent) == SyntheticRootId);
+
+        /// <summary>" as a top-level task…" / " under 'Parent'…" for confirm wording.</summary>
+        private static string UiPlaceUnder(AppProjectWorkFlowActionExDto parent)
+            => IsTopLevelParent(parent) ? " to the Tasks list" : (" under " + TaskLabel(parent));
 
         private static IEnumerable<ChildTransactionCommandDto> OwnEdges(AppProjectWorkFlowActionExDto c)
             => (c.ActionAttribute?.ChildActionList ?? new List<ChildTransactionCommandDto>()).Where(e => e.ExternalTransactionId == null);

@@ -680,7 +680,13 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
   // sync missed the Save-As root table — still hide Start and show Completed from batch status.
   const [runtimeBatchNumber, setRuntimeBatchNumber] = useState<string | null>(null);
   const [runtimeProgressStatus, setRuntimeProgressStatus] = useState<string>('');
-  const healedFormReloadRef = useRef<string | null>(null);
+  // Full onReloadCurrentForm clears structure and unmounts this menu → ref reset → infinite
+  // GetFormStructure/TransactionForm/GetFormData flash loop. Heal with data-only refresh once.
+  const healedFormRefreshRef = useRef<string | null>(null);
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+  const workflowStartTimeRef = useRef(workflowStartTime);
+  workflowStartTimeRef.current = workflowStartTime;
   useEffect(() => {
     if (!isWorkflowAutomation || !workflowHasRootPk || controllerModel?.transactionId == null) {
       setRuntimeBatchNumber(null);
@@ -695,11 +701,14 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
         if (cancelled) return;
         setRuntimeBatchNumber(progress?.BatchNumber ? String(progress.BatchNumber) : null);
         setRuntimeProgressStatus(String(progress?.WorkflowProgressStatus ?? ''));
-        // Progress API also heals the run row; reload once so StartTime / Progress Status paint.
-        const formStartEmpty = workflowStartTime == null || workflowStartTime === '';
-        if (progress?.BatchNumber && formStartEmpty && healedFormReloadRef.current !== rid) {
-          healedFormReloadRef.current = rid;
-          (onReloadCurrentForm ?? onRefresh)?.();
+        // Progress API may heal the run row; refresh DATA once so StartTime / Progress Status paint.
+        // Never call onReloadCurrentForm here — that remounts the form and re-triggers this effect.
+        // Do not re-fetch when workflowStartTime later fills in (that was a 2nd/3rd duplicate call).
+        const formStartEmpty =
+          workflowStartTimeRef.current == null || workflowStartTimeRef.current === '';
+        if (progress?.BatchNumber && formStartEmpty && healedFormRefreshRef.current !== rid) {
+          healedFormRefreshRef.current = rid;
+          onRefreshRef.current?.();
         }
       })
       .catch(() => {
@@ -716,10 +725,6 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
     workflowHasRootPk,
     controllerModel?.transactionId,
     controllerModel?.rootPrimaryKeyValue,
-    workflowStartTime,
-    formWorkflowProgressStatus,
-    onReloadCurrentForm,
-    onRefresh,
   ]);
 
   const workflowHasStarted =

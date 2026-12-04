@@ -366,8 +366,22 @@ public class WorkflowChangeSetTests
         Assert.Contains("Create new Workflow 'Nightly load' in Application 7", r.Steps[0].Summary);
         Assert.Single(r.NewTasks);
         Assert.Single(Edges(cmds, -1_000_000));
-        Assert.Contains("the new Workflow's root command 'Nightly load'", r.Steps[1].Summary);
+        Assert.Contains("top-level task 'Load'", r.Steps[1].Summary);
+        Assert.Contains("Tasks list", r.Steps[1].Summary);
         Assert.DoesNotContain("-1000000", r.Steps[1].Summary);
+        Assert.DoesNotContain("under command", r.Steps[1].Summary, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Attach_under_root_summary_reads_as_add_top_level_task()
+    {
+        var cmds = Sample();
+        var r = WorkflowChangeApplier.Apply(cmds, Ops(@"[{""op"":""attach_task"",""task"":""103""}]"));
+        Assert.True(r.Ok, r.Error);
+        Assert.Contains("Add top-level task '_ChildCommand1' to the Tasks list", r.Steps[0].Summary);
+        Assert.DoesNotContain("Attach existing", r.Steps[0].Summary);
+        Assert.DoesNotContain("command 102", r.Steps[0].Summary);
+        Assert.DoesNotContain("at Sort", r.Steps[0].Summary);
     }
 
     [Fact]
@@ -412,8 +426,8 @@ public class WorkflowChangeSetTests
         Assert.Equal(1, r.ExternalEdgesAdded);
         var e = Edges(cmds, 102).Last();
         Assert.Equal((555, 7, 2, "External: Refresh stock"), (e.ExternalTransactionId, e.CommandId, e.Sort, e.CommandDisplay));
-        Assert.Contains("EXTERNAL command 7", r.Steps[0].Summary);
-        Assert.Contains("empty record key", r.Steps[0].Summary);
+        Assert.Contains("linked peer task 'Refresh stock'", r.Steps[0].Summary);
+        Assert.Contains("Form 555", r.Steps[0].Summary);
         // an external edge is not a local child: the local tree walk and local detach/rename never touch it
         Assert.Single(Edges(cmds, 102).Where(x => x.ExternalTransactionId == null));
     }

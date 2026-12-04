@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using App.BL;
+using App.BL.AIAgent.GenericAgent.WorkflowConfig;
 using App.BL.AppBuilderAgent.Plugins;
 using APP.Components.Dto;
 using APP.Components.EntityDto;
@@ -50,7 +51,18 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var cmd = (tx.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>())
                     .FirstOrDefault(c => c.Id != null && Convert.ToInt32(c.Id) == commandId);
                 if (cmd == null) return Fail($"Command {commandId} not found on transaction {transactionId}.");
-                return Ok(new { transactionId, command = DetailCommand(cmd) });
+                var iterationWarnings = new List<string>();
+                var batchErr = ValidateBatchDataSetUsable(cmd.ActionAttribute);
+                if (!string.IsNullOrEmpty(batchErr))
+                    iterationWarnings.Add(batchErr);
+                return Ok(new
+                {
+                    transactionId,
+                    command = DetailCommand(cmd),
+                    iterationWarnings,
+                    iterationReady = iterationWarnings.Count == 0
+                        && cmd.ActionAttribute?.IsBatchCommand == true
+                });
             }
             catch (Exception ex) { return Fail(ex.Message); }
         }
@@ -81,7 +93,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 else
                 {
                     if (string.IsNullOrWhiteSpace(name)) return Fail("name is required for create.");
-                    if (!actionType.HasValue) return Fail("actionType is required for create (EmAppTransactionCommandType). Examples: Refresh=50, Save=49, ExecuteSQLStatement=42. Do NOT use Link Target codes (1=Edit).");
+                    // Agents often bind Call API via optionsJson.dataTransferSettingId and forget actionType=59.
+                    if (!actionType.HasValue && !string.IsNullOrWhiteSpace(optionsJson))
+                    {
+                        try
+                        {
+                            var joHint = JObject.Parse(optionsJson);
+                            var dtTok = joHint["dataTransferSettingId"] ?? joHint["DataTransferSettingId"]
+                                        ?? joHint["dataTransferId"] ?? joHint["DataTransferId"];
+                            if (dtTok != null && dtTok.Type != JTokenType.Null
+                                && int.TryParse(dtTok.ToString(), out var dtHint) && dtHint > 0)
+                                actionType = (int)EmAppTransactionCommandType.CallApiOperation;
+                        }
+                        catch { /* fall through to required check */ }
+                    }
+                    if (!actionType.HasValue)
+                        return Fail("actionType is required for create (EmAppTransactionCommandType). Call API=59, Save=49, Composition=200, Refresh=50, ExecuteSQL=42. Do NOT use Link Target codes (1=Edit).");
                     if (!AllowedCommandActionTypes.Contains(actionType.Value))
                         return Fail($"actionType {actionType.Value} is not a valid EmAppTransactionCommandType for Operation Task. Examples: Refresh=50, Save=49, ExecuteSQLStatement=42, Composition=200. Do NOT confuse with Link Target actionType (1=Edit, 2=Create).");
                     var maxOrder = tx.CommandActionList
@@ -99,7 +126,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                             LinkToUI = true,
                             IsShowOnTopMenu = true,
                             IsAutoExecuteOnFormOpen = false,
-                            IsLogCommandStartEnd = false,
+                            IsLogCommandStartEnd = true,
                             IsLogErrorDetails = true
                         }
                     };
@@ -121,11 +148,24 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     try
                     {
                         var jo = JObject.Parse(optionsJson);
-                        ApplyCommandOptions(cmd, jo, tx.CommandActionList);
+                        var optErr = ApplyCommandOptions(cmd, jo, tx.CommandActionList);
+                        if (!string.IsNullOrEmpty(optErr)) return Fail(optErr);
                         if (cmd.ActionType.HasValue && !AllowedCommandActionTypes.Contains(cmd.ActionType.Value))
                             return Fail($"actionType {cmd.ActionType.Value} from optionsJson is not a valid EmAppTransactionCommandType. Examples: Refresh=50, ExecuteSQLStatement=42.");
                     }
                     catch (Exception ex) { return Fail("optionsJson invalid: " + ex.Message); }
+                }
+
+                // Path A must not put Composition / Call API / Execute DT on EntityInfo_* List/Edit scaffolds.
+                var effectiveType = cmd.ActionType.HasValue ? Convert.ToInt32(cmd.ActionType.Value) : 0;
+                if (PathAPeerDataModelGuard.IsEntityInfoScaffoldName(tx.TransactionName)
+                    && (effectiveType == (int)EmAppTransactionCommandType.CallApiOperation
+                        || effectiveType == (int)EmAppTransactionCommandType.ExecuteFormDataTransfer
+                        || effectiveType == (int)EmAppTransactionCommandType.CompositionCommand))
+                {
+                    return Fail(PathAPeerDataModelGuard.RefusePeerMessage(
+                        transactionId, tx.TransactionName,
+                        "upsert_command actionType " + effectiveType));
                 }
 
                 NormalizeSendMessageNotificationBodyNewlines(cmd);
@@ -322,16 +362,21 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     if (!onTx) return Fail($"DataTransfer {dataTransferId} not found on transaction {transactionId}.");
                 }
 
+                var coverage = BuildCallApiMappingCoverage(dto);
                 return Ok(new
                 {
                     transactionId,
                     dataTransfer = SummarizeDataTransferDetail(dto),
                     mappingHints = BuildDataTransferMappingHints(dto),
+                    mappingCoverage = coverage,
+                    mappingReady = coverage == null || coverage.Ready == true,
                     sourceFields = BuildTransactionFieldCatalog(dto.TransactionId),
                     destinationFields = BuildTransactionFieldCatalog(dto.DestinationTransactionId),
                     fieldCatalogNote =
                         "For DM→DM mappings use sourceFields[].fieldId and destinationFields[].fieldId only. " +
-                        "Never invent ids or reuse source ids as targetFieldId."
+                        "Never invent ids or reuse source ids as targetFieldId. " +
+                        "For Call API (type 4): check mappingCoverage — request params need Name='Query Parameter - {param}' + sourceFieldId; " +
+                        "After Publish must cover Form fields (do not stop halfway)."
                 });
             }
             catch (Exception ex) { return Fail(ex.Message); }
@@ -348,7 +393,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             bool? confirmed,
             bool? dryRun,
             int? bindToCommandId = null,
-            bool? isNeedToOpenNewForm = null)
+            bool? isNeedToOpenNewForm = null,
+            bool? autoCompleteResponseMappings = null)
         {
             try
             {
@@ -453,31 +499,44 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         if (m == null || m.Type == JTokenType.Null) continue;
                         if (m.Value<bool?>("delete") == true) continue;
 
-                        var jsonPath = m.Value<string>("jsonPropertyPathName")
-                                ?? m.Value<string>("jsonPath")
-                                ?? m.Value<string>("sourceFieldName")
-                                ?? m.Value<string>("jsonPropertyPath")
-                                ?? "";
-                        var sourceFieldId = m.Value<int?>("sourceFieldId") ?? m.Value<int?>("sourceFiledId");
-                        var targetFieldId = m.Value<int?>("targetFieldId") ?? m.Value<int?>("targetFiledId");
-                        var explicitBlank = m.Value<bool?>("isBlankTargetField") ?? m.Value<bool?>("isResponseMapping");
+                        var jsonPath = ReadMappingString(m,
+                                "jsonPropertyPathName", "JsonPropertyPathName", "jsonPath", "JsonPath",
+                                "sourceFieldName", "jsonPropertyPath") ?? "";
+                        var sourceFieldId = ReadMappingInt(m, "sourceFieldId", "SourceFieldId", "sourceFiledId", "SourceFiledId");
+                        var targetFieldId = ReadMappingInt(m, "targetFieldId", "TargetFieldId", "targetFiledId", "TargetFiledId");
+                        var explicitBlank = ReadMappingBool(m, "isBlankTargetField", "IsBlankTargetField", "isResponseMapping", "IsResponseMapping");
                         // Call API (type 4) After Publish = API response → DM field: json path + targetFieldId, no source field.
                         // Default IsBlankTargetField=true so rows appear on the After Publish tab (not empty Before Publish).
                         var tMap = dto.TransferTypeId ?? 0;
+                        var mapName = ReadMappingString(m, "name", "Name", "parameterName", "paramName", "apiParameter") ?? "";
                         var defaultResponseRow = tMap == (int)EmAppTransactionDataTransferType.FromDataModelToApi
                             && !string.IsNullOrWhiteSpace(jsonPath)
                             && targetFieldId.HasValue
                             && !sourceFieldId.HasValue
-                            && string.IsNullOrWhiteSpace(m.Value<string>("name"));
+                            && string.IsNullOrWhiteSpace(mapName);
+                        var isBlank = explicitBlank ?? defaultResponseRow;
+                        // Call API / DataModel→Api request params must use the runtime/UI prefix
+                        // "Query Parameter - {param}" (see AppMasterDetailApiFormDataLoadBL.ApiQueryParamPrefix).
+                        // Agents often pass name=referenceid only — UI then shows Parameter Mapping empty.
+                        if (tMap == (int)EmAppTransactionDataTransferType.FromDataModelToApi
+                            && isBlank != true
+                            && sourceFieldId.HasValue
+                            && string.IsNullOrWhiteSpace(jsonPath)
+                            && !string.IsNullOrWhiteSpace(mapName)
+                            && !mapName.StartsWith(AppMasterDetailApiFormDataLoadBL.ApiQueryParamPrefix, StringComparison.OrdinalIgnoreCase)
+                            && mapName.IndexOf("Parameter", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            mapName = AppMasterDetailApiFormDataLoadBL.ApiQueryParamPrefix + mapName.Trim();
+                        }
                         var mapDto = new AppTransactionSaveAsMappingExDto
                         {
                             TransactionId = dto.TransactionId ?? transactionId,
                             SourceFiledId = sourceFieldId,
                             TargetFiledId = targetFieldId,
                             MappingUnitId = m.Value<int?>("mappingUnitId"),
-                            Name = m.Value<string>("name") ?? "",
+                            Name = mapName,
                             JsonPropertyPathName = jsonPath,
-                            IsBlankTargetField = explicitBlank ?? defaultResponseRow
+                            IsBlankTargetField = isBlank
                         };
                         // Runtime transfer keys by MappingUnitId (= source field's unit). Infer when Agent omits it.
                         if (!mapDto.MappingUnitId.HasValue && mapDto.SourceFiledId.HasValue)
@@ -513,6 +572,86 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         "or find_fields(name, transactionId=destinationTransactionId).");
                 }
 
+                // Path A destination cannot be EntityInfo_* List/Edit scaffolds.
+                if (PathAPeerDataModelGuard.IsEntityInfoScaffoldTransaction(transactionId, out var entityInfoName))
+                {
+                    return Fail(PathAPeerDataModelGuard.RefusePeerMessage(
+                        transactionId, entityInfoName, "upsert_data_transfer"));
+                }
+
+                // Ensure API query/path param catalog is loaded before request auto-fix + coverage.
+                if (dto.TransferTypeId == (int)EmAppTransactionDataTransferType.FromDataModelToApi)
+                {
+                    try { AppTransactionDataTransferSettingBL.InitializeFromDataModelToApiDataTransferSetting(dto); }
+                    catch { /* coverage best-effort */ }
+                }
+
+                int requestAutoFixed = 0;
+                if (mappingsJson != null
+                    && dto.TransferTypeId == (int)EmAppTransactionDataTransferType.FromDataModelToApi)
+                {
+                    requestAutoFixed = AutoCompleteCallApiRequestMappings(dto);
+                    if (requestAutoFixed > 0)
+                    {
+                        mappingApplyNote = (mappingApplyNote ?? "")
+                            + (string.IsNullOrEmpty(mappingApplyNote) ? "" : " ")
+                            + $"Fixed/auto-mapped {requestAutoFixed} Before Publish request param row(s).";
+                    }
+                }
+
+                // Call API After Publish often exceeds LLM tool-arg size (~100+ fields). When mappingsJson
+                // is provided for type 4, auto-fill missing Level-1 non-PK targets (TabFieldValues.{dbName})
+                // unless the caller opts out. Request-param gaps still hard-fail.
+                var autoComplete = autoCompleteResponseMappings != false;
+                int autoCompleted = 0;
+                if (autoComplete
+                    && mappingsJson != null
+                    && dto.TransferTypeId == (int)EmAppTransactionDataTransferType.FromDataModelToApi)
+                {
+                    autoCompleted = AutoCompleteCallApiResponseMappings(dto);
+                    if (autoCompleted > 0)
+                    {
+                        mappingApplyNote = (mappingApplyNote ?? "")
+                            + (string.IsNullOrEmpty(mappingApplyNote) ? "" : " ")
+                            + $"Auto-completed {autoCompleted} After Publish Level-1 field map(s) (TabFieldValues.{{dbName}}).";
+                    }
+                }
+
+                var callApiCoverage = BuildCallApiMappingCoverage(dto);
+                // Hard-fail Call API saves that leave query/path params unmapped or misnamed (UI Before Publish empty).
+                if (callApiCoverage != null
+                    && mappingsJson != null
+                    && (callApiCoverage.RequestRowsMissingQueryOrPathPrefix?.Count > 0
+                        || callApiCoverage.RequestRowsMissingSourceField?.Count > 0
+                        || callApiCoverage.UnmappedApiInputParameters?.Count > 0))
+                {
+                    return Fail(
+                        "CALL_API_REQUEST_MAPPING_INCOMPLETE: " +
+                        string.Join(" | ", callApiCoverage.Issues.Take(4)) +
+                        " Fix Before Publish: name MUST be 'Query Parameter - {param}' (or Path Parameter - …) AND sourceFieldId = Form field (e.g. ProductReferenceId).");
+                }
+                // After auto-complete, remaining gaps are unusual (e.g. empty dbName) — still refuse.
+                if (callApiCoverage != null
+                    && mappingsJson != null
+                    && callApiCoverage.UnmappedRootFieldCount > 0)
+                {
+                    return Fail(
+                        "CALL_API_RESPONSE_MAPPING_INCOMPLETE: " + callApiCoverage.UnmappedRootFieldCount +
+                        " Level-1 Form fields still lack After Publish targetFieldId after auto-complete (sample: " +
+                        string.Join(", ", (callApiCoverage.UnmappedRootFieldsSample ?? new List<object>())
+                            .Take(8)
+                            .Select(o =>
+                            {
+                                try
+                                {
+                                    var jo = o as JObject ?? JObject.FromObject(o);
+                                    return jo.Value<string>("dbName") ?? jo.Value<string>("displayName") ?? "?";
+                                }
+                                catch { return "?"; }
+                            })) +
+                        "). Pass request rows + any special json paths; rely on autoCompleteResponseMappings for the rest.");
+                }
+
                 // Type 3 is valid for Execute Data Transfer (43). Call API (59) requires type 4 — soft warnings were ignored.
                 var callApiTypeWarning =
                     dto.TransferTypeId == (int)EmAppTransactionDataTransferType.FromApiToDataModel
@@ -528,6 +667,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         preview = true,
                         message = "Preview only. ask_user then confirmed=true.",
                         warning = callApiTypeWarning,
+                        mappingCoverage = callApiCoverage,
+                        mappingReady = callApiCoverage == null || callApiCoverage.Ready,
                         proposed = new
                         {
                             action = isCreate || dto.IsNew ? "create" : "update",
@@ -572,6 +713,18 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     "Then get_command_detail and confirm dataTransferSettingId=" + savedIdInt + " before claiming success. " +
                     "Finally request_form_reload.";
 
+                if (dto.TransferTypeId == (int)EmAppTransactionDataTransferType.FromDataModelToApi
+                    && callApiCoverage != null
+                    && callApiCoverage.Ready)
+                {
+                    nextStep =
+                        "Call API DT " + savedIdInt + " mappingReady=true" +
+                        (autoCompleted > 0 ? " (auto-completed " + autoCompleted + " After Publish maps)" : "") +
+                        ". Path A NEXT (do not FinalResponse yet): create peer Composition + Call API 59 (bind dataTransferSettingId=" +
+                        savedIdInt + ") + Save 49 on this destination TX, then Workflow Iteration + attach_external. " +
+                        "Workflow Tasks must not stay empty.";
+                }
+
                 if (bindToCommandId.HasValue && bindToCommandId.Value > 0)
                 {
                     var bindResult = BindDataTransferSettingToCommand(
@@ -587,6 +740,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     nextStep =
                         "Bound dataTransferSettingId=" + savedIdInt + " on command " + bindToCommandId.Value +
                         ". Call request_form_reload. Do not claim success unless get_command_detail shows that id.";
+                    if (dto.TransferTypeId == (int)EmAppTransactionDataTransferType.FromDataModelToApi)
+                    {
+                        nextStep +=
+                            " Path A: continue Composition + Call API 59 + Save 49 + Workflow Iteration/attach_external — do not stop with empty Workflow Tasks.";
+                    }
                 }
 
                 return Ok(new
@@ -596,6 +754,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     mappingApplyNote,
                     commandBind,
                     warning = callApiTypeWarning,
+                    mappingCoverage = callApiCoverage,
+                    mappingReady = callApiCoverage == null || callApiCoverage.Ready,
                     changed = new[] { new { type = "dataTransfer", id = savedId } },
                     NextStep = nextStep
                 });
@@ -726,8 +886,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 {
                     sourceFieldId = "Source transaction field id (DDL Id). Required for most FromDataModel* rows.",
                     targetFieldId = "Destination transaction field id (DM↔DM / API response→field). MUST belong to destinationTransactionId — never invent or copy sourceFieldId.",
-                    name = "API input param name (path/query/env) OR message-template token; also used for mapToInputParam.",
-                    jsonPropertyPathName = "Absolute JSON path for API payload/response leaf (e.g. order.customerId).",
+                    name = "API input param: MUST be 'Query Parameter - {param}' or 'Path Parameter - {param}' (UI Before Publish). Bare 'referenceid' looks unmapped.",
+                    jsonPropertyPathName = "Absolute JSON path for API payload/response leaf (e.g. TabFieldValues.Color).",
                     isBlankTargetField = "true = API response mapping (IsBlankTargetField); false = request/payload/DM mapping.",
                     mappingUnitId = "Optional unit id when mapping is unit-scoped.",
                     delete = "Ignored under full-replace (omit row instead)."
@@ -737,12 +897,337 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     FromDataModelToDataModel = "Rows: sourceFieldId (from TX) + targetFieldId (destination TX). transferTypeId=2, destinationTransactionId required. Load destinationFields from get_data_transfer_detail / upsert preview before mapping.",
                     FromDataModelToMessageTemplate = "Rows: sourceFieldId + name (template token). transferTypeId=1. internalCode may identify template.",
                     FromApiToDataModel = "Rows: jsonPropertyPathName (API) + targetFieldId (DM). transferTypeId=3. internalCode = API operation id. destinationTransactionId = target DM. NOT for Call API Operation (59) UI — that editor stays empty for type 3.",
-                    FromDataModelToApi = "REQUIRED for Call API Operation (59). Rows: (1) name=API input param + sourceFieldId (Before); (2) jsonPropertyPathName + sourceFieldId for request payload (Before); (3) isBlankTargetField/isResponseMapping=true + jsonPropertyPathName + targetFieldId for API response→field (After Publish). transferTypeId=4. internalCode = API settingParameterId."
+                    FromDataModelToApi = "REQUIRED for Call API Operation (59). Rows: (1) name='Query Parameter - {param}' + sourceFieldId (Before); (2) jsonPropertyPathName + sourceFieldId for request payload (Before); (3) isResponseMapping=true + jsonPropertyPathName + targetFieldId for ALL Form fields that exist in the sample (After Publish — do not stop halfway). transferTypeId=4."
                 },
                 callApiNote = "Call API task mapping UI (Before/After Publish) only initializes for transferTypeId=4. Type 3 Api→DM looks empty there even if mappings exist in the database.",
                 targetApiInputParameters = dto?.TargetApiInputParameterList,
                 hasPayloadStructure = dto?.TargetApiPayloadDataStructure != null,
                 hasResponseStructure = dto?.TargetApiResponseDataStructure != null
+            };
+        }
+
+        /// <summary>
+        /// Call API (type 4) readiness: query/path param names + sourceFieldId, and After Publish coverage of Level-1 fields.
+        /// </summary>
+        internal sealed class CallApiMappingCoverage
+        {
+            public bool Ready { get; set; }
+            public int RequestMappingCount { get; set; }
+            public int ResponseMappingCount { get; set; }
+            public List<string> UnmappedApiInputParameters { get; set; }
+            public List<string> RequestRowsMissingSourceField { get; set; }
+            public List<string> RequestRowsMissingQueryOrPathPrefix { get; set; }
+            public int UnmappedRootFieldCount { get; set; }
+            public List<object> UnmappedRootFieldsSample { get; set; }
+            public List<string> Issues { get; set; }
+        }
+
+        static string ReadMappingString(JToken m, params string[] keys)
+        {
+            if (m == null || keys == null) return null;
+            foreach (var key in keys)
+            {
+                if (string.IsNullOrEmpty(key)) continue;
+                var t = m[key];
+                if (t == null || t.Type == JTokenType.Null) continue;
+                var s = t.Type == JTokenType.String ? t.Value<string>() : t.ToString();
+                if (!string.IsNullOrWhiteSpace(s)) return s.Trim();
+            }
+            return null;
+        }
+
+        static int? ReadMappingInt(JToken m, params string[] keys)
+        {
+            if (m == null || keys == null) return null;
+            foreach (var key in keys)
+            {
+                if (string.IsNullOrEmpty(key)) continue;
+                var t = m[key];
+                if (t == null || t.Type == JTokenType.Null) continue;
+                if (t.Type == JTokenType.Integer) return t.Value<int>();
+                if (int.TryParse(t.ToString(), out var n)) return n;
+            }
+            return null;
+        }
+
+        static bool? ReadMappingBool(JToken m, params string[] keys)
+        {
+            if (m == null || keys == null) return null;
+            foreach (var key in keys)
+            {
+                if (string.IsNullOrEmpty(key)) continue;
+                var t = m[key];
+                if (t == null || t.Type == JTokenType.Null) continue;
+                if (t.Type == JTokenType.Boolean) return t.Value<bool>();
+                if (bool.TryParse(t.ToString(), out var b)) return b;
+            }
+            return null;
+        }
+
+        static string StripApiParamPrefix(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "";
+            var n = name.Trim();
+            if (n.StartsWith(AppMasterDetailApiFormDataLoadBL.ApiQueryParamPrefix, StringComparison.OrdinalIgnoreCase))
+                return n.Substring(AppMasterDetailApiFormDataLoadBL.ApiQueryParamPrefix.Length).Trim();
+            if (n.StartsWith(AppMasterDetailApiFormDataLoadBL.ApiPathParamPrefix, StringComparison.OrdinalIgnoreCase))
+                return n.Substring(AppMasterDetailApiFormDataLoadBL.ApiPathParamPrefix.Length).Trim();
+            return n;
+        }
+
+        static bool RequestRowMatchesApiParam(string mapName, string apiParamFullName)
+        {
+            if (string.IsNullOrWhiteSpace(apiParamFullName)) return false;
+            var want = apiParamFullName.Trim();
+            var have = (mapName ?? "").Trim();
+            if (string.Equals(have, want, StringComparison.OrdinalIgnoreCase)) return true;
+            return string.Equals(StripApiParamPrefix(have), StripApiParamPrefix(want), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Fixes empty/misnamed Before Publish rows and fills missing API query/path params from Form fields.
+        /// Agents often pass sourceFieldId without a durable Name, leaving UI Parameter Mapping blank.
+        /// </summary>
+        internal static int AutoCompleteCallApiRequestMappings(AppTransactionDataTransferSettingExDto dto)
+        {
+            if (dto == null) return 0;
+            if (dto.TransferTypeId != (int)EmAppTransactionDataTransferType.FromDataModelToApi) return 0;
+            dto.AppTransactionSaveAsMappingList ??= new ObservableSet<AppTransactionSaveAsMappingExDto>();
+            var maps = dto.AppTransactionSaveAsMappingList;
+            var apiParams = (dto.TargetApiInputParameterList ?? new List<string>())
+                .Where(p => !string.IsNullOrWhiteSpace(p)
+                            && (p.StartsWith(AppMasterDetailApiFormDataLoadBL.ApiQueryParamPrefix, StringComparison.OrdinalIgnoreCase)
+                                || p.StartsWith(AppMasterDetailApiFormDataLoadBL.ApiPathParamPrefix, StringComparison.OrdinalIgnoreCase)))
+                .Select(p => p.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (apiParams.Count == 0) return 0;
+
+            int fixedCount = 0;
+            bool IsMapped(string apiParam) => maps.Any(m =>
+                m != null && m.IsBlankTargetField != true
+                && m.SourceFiledId.HasValue && m.SourceFiledId.Value > 0
+                && RequestRowMatchesApiParam(m.Name, apiParam));
+
+            // 1) Request rows with source but blank/wrong Name → assign first unmapped API param.
+            foreach (var m in maps.Where(x => x != null && x.IsBlankTargetField != true
+                                              && x.SourceFiledId.HasValue && x.SourceFiledId.Value > 0
+                                              && string.IsNullOrWhiteSpace(x.JsonPropertyPathName)).ToList())
+            {
+                var name = (m.Name ?? "").Trim();
+                var alreadyGood = apiParams.Any(p => RequestRowMatchesApiParam(name, p));
+                if (alreadyGood) continue;
+                var next = apiParams.FirstOrDefault(p => !IsMapped(p));
+                if (next == null) break;
+                m.Name = next;
+                m.IsBlankTargetField = false;
+                fixedCount++;
+            }
+
+            // 2) Still-unmapped API params → match Level-1 Form fields by param / common aliases.
+            int txId = dto.TransactionId.HasValue ? Convert.ToInt32(dto.TransactionId) : 0;
+            AppTransactionExDto tx = null;
+            if (txId > 0)
+            {
+                try { tx = AppTransactionBL.GetHierarchyTranscationFromDatabase(txId); }
+                catch { /* ignore */ }
+            }
+            var rootFields = WorkflowParameterModel.RootUnit(tx)?.AppTransactionFieldList?
+                .Where(f => f?.Id != null && f.IsPrimaryKey != true).ToList()
+                ?? new List<AppTransactionFieldExDto>();
+
+            foreach (var apiParam in apiParams.Where(p => !IsMapped(p)))
+            {
+                var bare = StripApiParamPrefix(apiParam);
+                var field = rootFields.FirstOrDefault(f =>
+                    string.Equals((f.DataBaseFieldName ?? "").Trim(), bare, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals((f.DisplayName ?? "").Trim(), bare, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals((f.DataBaseFieldName ?? "").Trim(), "ProductReferenceId", StringComparison.OrdinalIgnoreCase)
+                       && bare.IndexOf("reference", StringComparison.OrdinalIgnoreCase) >= 0
+                    || string.Equals((f.DataBaseFieldName ?? "").Trim(), "ReferenceId", StringComparison.OrdinalIgnoreCase)
+                       && bare.IndexOf("reference", StringComparison.OrdinalIgnoreCase) >= 0);
+                // Prefer exact name; only then reference* alias when a single query param remains.
+                if (field == null && apiParams.Count == 1)
+                {
+                    field = rootFields.FirstOrDefault(f =>
+                    {
+                        var db = (f.DataBaseFieldName ?? "").Trim();
+                        return db.IndexOf("Reference", StringComparison.OrdinalIgnoreCase) >= 0
+                               || db.IndexOf("ProductRef", StringComparison.OrdinalIgnoreCase) >= 0;
+                    });
+                }
+                if (field?.Id == null) continue;
+                maps.Add(new AppTransactionSaveAsMappingExDto
+                {
+                    TransactionId = txId,
+                    SourceFiledId = Convert.ToInt32(field.Id),
+                    IsBlankTargetField = false,
+                    Name = apiParam,
+                    JsonPropertyPathName = ""
+                });
+                fixedCount++;
+            }
+
+            return fixedCount;
+        }
+
+        /// <summary>
+        /// Adds After Publish rows for every Level-1 non-PK Form field not already targeted.
+        /// json path convention: TabFieldValues.{DataBaseFieldName} (PLM GetMaterial sample shape).
+        /// Returns number of rows added.
+        /// </summary>
+        internal static int AutoCompleteCallApiResponseMappings(AppTransactionDataTransferSettingExDto dto)
+        {
+            if (dto == null) return 0;
+            if (dto.TransferTypeId != (int)EmAppTransactionDataTransferType.FromDataModelToApi) return 0;
+            dto.AppTransactionSaveAsMappingList ??= new ObservableSet<AppTransactionSaveAsMappingExDto>();
+            var maps = dto.AppTransactionSaveAsMappingList;
+            var mappedTargets = new HashSet<int>(maps
+                .Where(m => m != null && m.IsBlankTargetField == true && m.TargetFiledId.HasValue && m.TargetFiledId.Value > 0)
+                .Select(m => m.TargetFiledId.Value));
+
+            int txId = dto.TransactionId.HasValue ? Convert.ToInt32(dto.TransactionId) : 0;
+            if (txId <= 0) return 0;
+            AppTransactionExDto tx;
+            try { tx = AppTransactionBL.GetHierarchyTranscationFromDatabase(txId); }
+            catch { return 0; }
+            var root = WorkflowParameterModel.RootUnit(tx);
+            if (root?.AppTransactionFieldList == null) return 0;
+
+            int added = 0;
+            foreach (var f in root.AppTransactionFieldList)
+            {
+                if (f?.Id == null || f.IsPrimaryKey == true) continue;
+                var fid = Convert.ToInt32(f.Id);
+                if (mappedTargets.Contains(fid)) continue;
+                var db = (f.DataBaseFieldName ?? "").Trim();
+                if (string.IsNullOrEmpty(db)) continue;
+                // Root scalars sometimes sit at top-level in samples; PLM TabFieldValues.* is the common nest.
+                var path = db.Equals("ProductReferenceId", StringComparison.OrdinalIgnoreCase)
+                           || db.Equals("TabId", StringComparison.OrdinalIgnoreCase)
+                    ? db
+                    : "TabFieldValues." + db;
+                maps.Add(new AppTransactionSaveAsMappingExDto
+                {
+                    TransactionId = txId,
+                    TargetFiledId = fid,
+                    IsBlankTargetField = true,
+                    Name = "",
+                    JsonPropertyPathName = path
+                });
+                mappedTargets.Add(fid);
+                added++;
+            }
+            return added;
+        }
+
+        internal static CallApiMappingCoverage BuildCallApiMappingCoverage(AppTransactionDataTransferSettingExDto dto)
+        {
+            if (dto == null) return null;
+            if (dto.TransferTypeId != (int)EmAppTransactionDataTransferType.FromDataModelToApi) return null;
+
+            var maps = (dto.AppTransactionSaveAsMappingList ?? new ObservableSet<AppTransactionSaveAsMappingExDto>())
+                .Where(m => m != null).ToList();
+            var requestMaps = maps.Where(m => m.IsBlankTargetField != true).ToList();
+            var responseMaps = maps.Where(m => m.IsBlankTargetField == true).ToList();
+            var issues = new List<string>();
+            var missingPrefix = new List<string>();
+            var missingSource = new List<string>();
+
+            foreach (var m in requestMaps)
+            {
+                var name = (m.Name ?? "").Trim();
+                var looksLikeParam = string.IsNullOrEmpty(m.JsonPropertyPathName)
+                    || name.StartsWith(AppMasterDetailApiFormDataLoadBL.ApiQueryParamPrefix, StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith(AppMasterDetailApiFormDataLoadBL.ApiPathParamPrefix, StringComparison.OrdinalIgnoreCase)
+                    || name.IndexOf("Parameter", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (!looksLikeParam && !string.IsNullOrEmpty(name)) continue; // payload body row
+
+                if (!string.IsNullOrEmpty(name)
+                    && !name.StartsWith(AppMasterDetailApiFormDataLoadBL.ApiQueryParamPrefix, StringComparison.OrdinalIgnoreCase)
+                    && !name.StartsWith(AppMasterDetailApiFormDataLoadBL.ApiPathParamPrefix, StringComparison.OrdinalIgnoreCase)
+                    && string.IsNullOrWhiteSpace(m.JsonPropertyPathName))
+                {
+                    missingPrefix.Add(name);
+                }
+                if ((!m.SourceFiledId.HasValue || m.SourceFiledId.Value <= 0)
+                    && string.IsNullOrWhiteSpace(m.JsonPropertyPathName))
+                {
+                    missingSource.Add(string.IsNullOrEmpty(name) ? "(unnamed request row)" : name);
+                }
+            }
+
+            var apiParams = dto.TargetApiInputParameterList ?? new List<string>();
+            var unmappedApi = new List<string>();
+            foreach (var p in apiParams.Where(x => !string.IsNullOrWhiteSpace(x)
+                && (x.StartsWith(AppMasterDetailApiFormDataLoadBL.ApiQueryParamPrefix, StringComparison.OrdinalIgnoreCase)
+                    || x.StartsWith(AppMasterDetailApiFormDataLoadBL.ApiPathParamPrefix, StringComparison.OrdinalIgnoreCase))))
+            {
+                var want = p.Trim();
+                var hit = requestMaps.Any(m =>
+                    m.SourceFiledId.HasValue && m.SourceFiledId.Value > 0
+                    && RequestRowMatchesApiParam(m.Name, want));
+                if (!hit) unmappedApi.Add(want);
+            }
+            // Named request rows with source but blank Name still count as incomplete for UI Before Publish.
+            foreach (var m in requestMaps.Where(x =>
+                         x.SourceFiledId.HasValue && x.SourceFiledId.Value > 0
+                         && string.IsNullOrWhiteSpace(x.Name)
+                         && string.IsNullOrWhiteSpace(x.JsonPropertyPathName)))
+            {
+                missingPrefix.Add("(request row sourceFieldId=" + m.SourceFiledId.Value + " has empty Name)");
+            }
+
+            // Level-1 (root) form fields without After Publish target (skip PK).
+            var unmappedFields = new List<object>();
+            try
+            {
+                var txId = dto.TransactionId.HasValue ? Convert.ToInt32(dto.TransactionId) : 0;
+                if (txId > 0)
+                {
+                    var tx = AppTransactionBL.GetHierarchyTranscationFromDatabase(txId);
+                    var root = WorkflowParameterModel.RootUnit(tx);
+                    var mappedTargets = new HashSet<int>(responseMaps
+                        .Where(m => m.TargetFiledId.HasValue && m.TargetFiledId.Value > 0)
+                        .Select(m => m.TargetFiledId.Value));
+                    foreach (var f in root?.AppTransactionFieldList ?? Enumerable.Empty<AppTransactionFieldExDto>())
+                    {
+                        if (f?.Id == null) continue;
+                        if (f.IsPrimaryKey == true) continue;
+                        var fid = Convert.ToInt32(f.Id);
+                        if (mappedTargets.Contains(fid)) continue;
+                        unmappedFields.Add(new
+                        {
+                            fieldId = fid,
+                            displayName = f.DisplayName,
+                            dbName = f.DataBaseFieldName
+                        });
+                    }
+                }
+            }
+            catch { /* coverage best-effort */ }
+
+            if (missingPrefix.Count > 0)
+                issues.Add("Request param Name missing 'Query Parameter - ' / 'Path Parameter - ' prefix (UI Before Publish looks unmapped): "
+                           + string.Join(", ", missingPrefix.Take(8)));
+            if (missingSource.Count > 0)
+                issues.Add("Request param rows missing sourceFieldId: " + string.Join(", ", missingSource.Take(8)));
+            if (unmappedApi.Count > 0)
+                issues.Add("API input parameters with no mapped Form field: " + string.Join(", ", unmappedApi.Take(8)));
+            if (unmappedFields.Count > 0)
+                issues.Add(unmappedFields.Count + " Level-1 Form field(s) have no After Publish targetFieldId — finish response mapping (do not stop halfway).");
+
+            return new CallApiMappingCoverage
+            {
+                Ready = issues.Count == 0,
+                RequestMappingCount = requestMaps.Count,
+                ResponseMappingCount = responseMaps.Count,
+                UnmappedApiInputParameters = unmappedApi,
+                RequestRowsMissingSourceField = missingSource,
+                RequestRowsMissingQueryOrPathPrefix = missingPrefix,
+                UnmappedRootFieldCount = unmappedFields.Count,
+                UnmappedRootFieldsSample = unmappedFields.Take(15).ToList(),
+                Issues = issues
             };
         }
 
@@ -1579,7 +2064,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch (Exception ex) { return Fail(ex.Message); }
         }
 
-        static void ApplyCommandOptions(
+        /// <returns>Error message, or null on success.</returns>
+        static string ApplyCommandOptions(
             AppProjectWorkFlowActionExDto cmd,
             JObject jo,
             IList<AppProjectWorkFlowActionExDto> allCommands = null)
@@ -1731,6 +2217,88 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 attr.ChildActionList = ParseChildActionList(childArr, allCommands);
             else if (attr.ChildActionList != null && attr.ChildActionList.Count > 0)
                 EnrichChildActionDisplays(attr.ChildActionList, allCommands);
+
+            // Iteration Main Loop + peer KEY map (agent convenience). Applied AFTER actionAttribute merge
+            // so optionsJson.iteration / batchLoopKeyMapToFieldId win over raw actionAttribute fields.
+            var iterErr = WorkflowIterationOptions.Apply(cmd, jo, ResolveLevel1FieldIdByName);
+            if (!string.IsNullOrEmpty(iterErr)) return iterErr;
+            return ValidateBatchDataSetUsable(cmd.ActionAttribute);
+        }
+
+        /// <summary>
+        /// Empty auto-stub DataSets (name only, no Data Source / SQL) cannot supply Iteration KEY columns.
+        /// Block enabling Iteration against them so the UI does not show "(No columns — check DataSet)".
+        /// </summary>
+        internal static string ValidateBatchDataSetUsable(AppActionAttributeDto attr)
+        {
+            if (attr == null || !attr.IsBatchCommand) return null;
+            if (attr.BatchCommandSourceFromType != (int)EmAppBatchCommandSourceFrom.DataSet) return null;
+            if (!attr.BatchCommandDataSetId.HasValue || attr.BatchCommandDataSetId.Value <= 0)
+                return "Iteration DataSet source needs a real dataSetId.";
+
+            var dsId = attr.BatchCommandDataSetId.Value;
+            AppDataSetExDto ds;
+            try { ds = AppDataSetBL.RetrieveOneAppDataSetExDto(dsId); }
+            catch (Exception ex) { return $"Could not load DataSet {dsId}: {ex.Message}"; }
+            if (ds == null) return $"DataSet {dsId} was not found.";
+
+            var name = string.IsNullOrWhiteSpace(ds.Name) ? ("#" + dsId) : ds.Name.Trim();
+            if (!ds.DataSourceFrom.HasValue || ds.DataSourceFrom.Value <= 0
+                || string.IsNullOrWhiteSpace(ds.QueryText))
+            {
+                return
+                    $"DataSet {dsId} '{name}' has no Data Source and/or empty SQL Query — Iteration cannot list KEY columns " +
+                    "(UI shows \"No columns — check DataSet\"). Do NOT bind empty auto-stub DataSets (e.g. plmmat_* created with the table). " +
+                    "Create/fix a KEY-list DataSet first (Data Source = tenant DB, Query e.g. SELECT ProductReferenceId FROM … / SELECT ReferenceId FROM queue), " +
+                    "confirm columns with get_dataset_columns, then set optionsJson.iteration.";
+            }
+
+            var keyCol = attr.BatchCommandSourceDataSetFieldName;
+            if (string.IsNullOrWhiteSpace(keyCol)) return null;
+            try
+            {
+                var cols = AppDataSetBL.RetrieveQueryColumnList(dsId) ?? new List<LookupItemDto>();
+                var ok = cols.Any(c =>
+                    string.Equals(c?.Display ?? c?.Id?.ToString(), keyCol.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(c?.Id?.ToString(), keyCol.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (!ok && cols.Count > 0)
+                {
+                    var sample = string.Join(", ", cols.Take(8).Select(c => c.Display ?? c.Id?.ToString()).Where(s => !string.IsNullOrWhiteSpace(s)));
+                    return
+                        $"Iteration KEY column '{keyCol}' is not in DataSet {dsId} '{name}'. Available: {sample}. " +
+                        "Pass keyFieldName that matches a query column (commercial Path A often uses ReferenceId from a queue DataSet — not a Form field name alone).";
+                }
+            }
+            catch
+            {
+                // Column probe can fail on some sources; Data Source + Query presence is the hard gate.
+            }
+            return null;
+        }
+
+        /// <summary>Resolve a Level-1 (root unit) field id by DisplayName or DataBaseFieldName.</summary>
+        static int? ResolveLevel1FieldIdByName(int transactionId, string fieldName)
+        {
+            if (transactionId <= 0 || string.IsNullOrWhiteSpace(fieldName)) return null;
+            try
+            {
+                var tx = AppTransactionBL.GetHierarchyTranscationFromDatabase(transactionId);
+                var fields = WorkflowParameterModel.RootUnit(tx)?.AppTransactionFieldList;
+                if (fields == null) return null;
+                var needle = fieldName.Trim();
+                var match = fields.FirstOrDefault(f =>
+                                string.Equals(f.DataBaseFieldName, needle, StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(f.DisplayName, needle, StringComparison.OrdinalIgnoreCase))
+                            ?? fields.FirstOrDefault(f =>
+                                (!string.IsNullOrEmpty(f.DisplayName) && f.DisplayName.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
+                                || (!string.IsNullOrEmpty(f.DataBaseFieldName) && f.DataBaseFieldName.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0));
+                if (match?.Id == null) return null;
+                return Convert.ToInt32(match.Id);
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         static string FirstNonEmptyString(JObject jo, params string[] keys)
