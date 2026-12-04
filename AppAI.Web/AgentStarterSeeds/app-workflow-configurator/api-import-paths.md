@@ -29,3 +29,4 @@ Read `workflow_get_module_and_task_config_guide` **section=importPaths** first. 
 - Provider API Operation with sample required.
 - Never fake Iteration with Type 42 `VALUES (...)`.
 - Type 71 is **live API**, not sample replay.
+- After Path A/B is chosen: **call tools** for the next milestone. Never end with “please confirm below” text without `ask_user` — the UI only shows buttons when `ask_user` runs.

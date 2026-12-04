@@ -324,6 +324,30 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                         break;
                 }
             }
+
+            // Path A shape: a Composition named like an Iteration Loop must actually enable Iteration + source.
+            if (c.ActionType == WorkflowContractCatalog.CompositionActionType
+                && attr != null
+                && !attr.IsBatchCommand
+                && LooksLikeIterationLoopName(c.Name))
+            {
+                issues.Add(Issue("warning", "ITERATION_LOOP_NOT_CONFIGURED",
+                    $"Command {id} '{c.Name}' looks like an Iteration Loop but IsBatchCommand is false and no DataSet/Search KEY source is set. Enable Iteration Main Loop and set the KEY source (workflow_config_one_task).",
+                    owner, id, null));
+            }
+
+        }
+
+        private static bool LooksLikeIterationLoopName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            var n = name.Trim();
+            return n.IndexOf("Iteration", StringComparison.OrdinalIgnoreCase) >= 0
+                   || n.IndexOf("Iterat", StringComparison.OrdinalIgnoreCase) >= 0
+                   || (n.IndexOf("Loop", StringComparison.OrdinalIgnoreCase) >= 0
+                       && (n.IndexOf("Import", StringComparison.OrdinalIgnoreCase) >= 0
+                           || n.IndexOf("Batch", StringComparison.OrdinalIgnoreCase) >= 0
+                           || n.IndexOf("Process", StringComparison.OrdinalIgnoreCase) >= 0));
         }
 
         private static int Id(AppProjectWorkFlowActionExDto c) => Convert.ToInt32(c.Id);

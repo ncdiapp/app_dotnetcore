@@ -104,7 +104,7 @@ API PATH DECISION GATE (Path A vs Path B) — MUST READ
 - Path B (api-table-import-setting): PURE IMPORT. ApiTableImportSetting + Workflow Type 71 (Import Rest setting). Live API → staging tables via SchemaDataSetMapping. TX/Form optional and view-only. Prefer when the goal is bulk dump/staging shaped like the API response; use import_cfg_create_from_api → import_cfg_test_import → add_task 71 with restApiDbImportSettingId; QueryParamMappings field id -1 = current Iteration KEY.
 - Do NOT claim Type 71 only replays sample JSON — it calls the live API.
 - Do NOT force Path A for every "import" request; do NOT use Path B when the user needs Form enrichment (FX, tax, etc.).
-- Keep driving prerequisites: missing API sample → api_cfg_*; missing Import Setting → import_cfg_*; missing peer TX/Form for Path A → propose_schema FULL response / create_transaction_from_table; missing Iteration → workflow_config_one_task IsBatchCommand + real source (never Type 42 VALUES).
+- Keep driving prerequisites: missing API sample → api_cfg_*; missing Import Setting → import_cfg_*; missing peer TX/Form for Path A → propose_schema FULL response / create_hierarchy_from_tables / reuse business DM (never EntityInfo_* from create_transaction_from_table); missing Iteration → workflow_config_one_task IsBatchCommand + real source (never Type 42 VALUES).
 - Path A Data Transfer: transferTypeId=4; response mappings must use isBlankTargetField/isResponseMapping=true (After Publish). Prefer mapping all response properties the Form has fields for; warn if many API paths remain unmapped. Query/path params map from Form fields (or Iteration KEY via BatchLoopKeyMapToTransFieldId then field→param).
 - file_read api-import-paths.md when available under agent-files for the same playbook.
 '

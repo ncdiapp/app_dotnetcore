@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using App.BL;
+using APP.Components.Dto;
 using APP.Components.EntityDto;
 using APP.Framework.Collections;
 using Newtonsoft.Json;
@@ -107,7 +108,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         dataSetId = d.Id,
                         name = d.Name,
                         description = d.Description,
-                        dataSourceFrom = d.DataSourceFrom
+                        dataSourceFrom = d.DataSourceFrom,
+                        hasQuery = !string.IsNullOrWhiteSpace(d.QueryText),
+                        usableForIteration = d.DataSourceFrom.HasValue && d.DataSourceFrom.Value > 0
+                            && !string.IsNullOrWhiteSpace(d.QueryText)
                     })
                     .ToList();
                 return Ok(new { transactionId, count = list.Count, datasets = list });
@@ -119,10 +123,124 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         {
             try
             {
+                var ds = AppDataSetBL.RetrieveOneAppDataSetExDto(dataSetId);
+                if (ds == null) return Fail($"DataSet {dataSetId} was not found.");
+                if (!ds.DataSourceFrom.HasValue || ds.DataSourceFrom.Value <= 0
+                    || string.IsNullOrWhiteSpace(ds.QueryText))
+                {
+                    return Fail(
+                        $"DataSet {dataSetId} '{ds.Name}' has no Data Source and/or empty SQL Query " +
+                        "(UI: No columns — check DataSet). Call upsert_dataset to set dataSourceFrom + queryText, " +
+                        "then retry get_dataset_columns before binding Iteration.");
+                }
+
                 var cols = AppDataSetBL.RetrieveQueryColumnList(dataSetId)
                     .Select(c => new { columnId = c.Id, display = c.Display, dbColumnName = c.Id })
                     .ToList();
-                return Ok(new { dataSetId, columns = cols });
+                return Ok(new { dataSetId, name = ds.Name, columns = cols, usableForIteration = cols.Count > 0 });
+            }
+            catch (Exception ex) { return Fail(ex.Message); }
+        }
+
+        /// <summary>
+        /// Create/update AppDataSet for Iteration KEY lists (and general Dataset editor needs).
+        /// Preview when confirmed!=true; persist with confirmed=true.
+        /// </summary>
+        public static string UpsertDataset(
+            int? dataSetId,
+            string name,
+            int? dataSourceFrom,
+            string queryText,
+            string description,
+            bool? confirmed,
+            bool? dryRun)
+        {
+            try
+            {
+                var isCreate = !(dataSetId.HasValue && dataSetId.Value > 0);
+                AppDataSetExDto ds;
+                if (!isCreate)
+                {
+                    ds = AppDataSetBL.RetrieveOneAppDataSetExDto(dataSetId.Value);
+                    if (ds == null) return Fail($"DataSet {dataSetId} was not found.");
+                }
+                else
+                {
+                    if (string.IsNullOrWhiteSpace(name)) return Fail("name is required when creating a DataSet.");
+                    if (!dataSourceFrom.HasValue || dataSourceFrom.Value <= 0)
+                        dataSourceFrom = TryInferDataSourceFrom();
+                    if (!dataSourceFrom.HasValue || dataSourceFrom.Value <= 0)
+                        return Fail("dataSourceFrom is required when creating a DataSet (tenant DB Data Source id). Pass it explicitly, or ensure at least one usable Dataset / tenant Data Source exists so it can be inferred.");
+                    if (string.IsNullOrWhiteSpace(queryText))
+                        return Fail("queryText is required when creating a DataSet (must return the Iteration KEY column).");
+                    ds = new AppDataSetExDto
+                    {
+                        QueryType = 1 // QueryText
+                    };
+                }
+
+                if (name != null) ds.Name = name.Trim();
+                if (description != null) ds.Description = description;
+                if (dataSourceFrom.HasValue) ds.DataSourceFrom = dataSourceFrom.Value > 0 ? dataSourceFrom : null;
+                if (queryText != null)
+                {
+                    ds.QueryText = queryText;
+                    ds.QueryType = 1;
+                }
+
+                if (!ds.DataSourceFrom.HasValue || ds.DataSourceFrom.Value <= 0
+                    || string.IsNullOrWhiteSpace(ds.QueryText))
+                {
+                    return Fail(
+                        "DataSet still needs both dataSourceFrom and queryText. " +
+                        "Example KEY list: SELECT v.ReferenceId FROM (VALUES (N'3981'),(N'1570')) AS v(ReferenceId)");
+                }
+
+                if (dryRun == true || confirmed != true)
+                {
+                    return Ok(new
+                    {
+                        preview = true,
+                        message = "Preview only. ask_user with a plain sentence, then confirmed=true.",
+                        proposed = new
+                        {
+                            action = isCreate ? "create" : "update",
+                            dataSetId = isCreate ? (int?)null : dataSetId,
+                            name = ds.Name,
+                            dataSourceFrom = ds.DataSourceFrom,
+                            queryText = ds.QueryText,
+                            description = ds.Description
+                        }
+                    });
+                }
+
+                var result = AppDataSetBL.SaveOneAppDataSetEntityDto(ds);
+                if (result?.ValidationResult?.HasErrors == true)
+                {
+                    var msgs = result.ValidationResult.Items?.Select(i => i.Message).Where(m => !string.IsNullOrWhiteSpace(m));
+                    return Fail(msgs != null && msgs.Any() ? string.Join("; ", msgs) : "Save DataSet failed.");
+                }
+
+                var savedId = result?.Object?.Id == null ? dataSetId : Convert.ToInt32(result.Object.Id);
+                List<object> columns = new List<object>();
+                try
+                {
+                    columns = (AppDataSetBL.RetrieveQueryColumnList(savedId.Value) ?? new List<LookupItemDto>())
+                        .Select(c => (object)new { columnId = c.Id, display = c.Display, dbColumnName = c.Id })
+                        .ToList();
+                }
+                catch { /* columns probe optional after save */ }
+
+                return Ok(new
+                {
+                    saved = true,
+                    dataSetId = savedId,
+                    name = ds.Name,
+                    dataSourceFrom = ds.DataSourceFrom,
+                    columns,
+                    usableForIteration = columns.Count > 0,
+                    NextStep = "Call get_dataset_columns to confirm KEY column, then workflow_config_one_task optionsJson.iteration with that dataSetId + keyFieldName."
+                });
             }
             catch (Exception ex) { return Fail(ex.Message); }
         }
@@ -396,6 +514,27 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             isAutoExecutedWhenOpenEditForm = dto.IsAutoExcutedWhenOpenEditForm,
             isAutoExecuteBeforeInitialCascading = dto.IsAutoExecuteBeforeIntialCscading
         };
+
+        /// <summary>
+        /// When agents omit dataSourceFrom on create, reuse a tenant Data Source already used by a usable Dataset.
+        /// </summary>
+        static int? TryInferDataSourceFrom()
+        {
+            try
+            {
+                var list = AppDataSetBL.RetrieveAllAppDataSetEntityDto() ?? new ObservableSet<AppDataSetExDto>();
+                var hit = list
+                    .Where(d => d?.DataSourceFrom != null && d.DataSourceFrom.Value > 0
+                                && !string.IsNullOrWhiteSpace(d.QueryText))
+                    .Select(d => d.DataSourceFrom.Value)
+                    .FirstOrDefault();
+                return hit > 0 ? hit : (int?)null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
 
         static string Ok(object payload)
         {

@@ -489,14 +489,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "Optional 60–62: isAttachAllFormFilesToMessage. Message Link childActionList is Partner (62) only — not 61. " +
             "optionsJson: linkToUI, isShowOnTopMenu, isAutoExecuteOnFormOpen, actionFlowOrder, childActionList, " +
             "executionFormulaUI (57), linkedSearchId (53), notificationSubject, smsMessageToPhoneNumberFiledId (63), " +
-            "isUseRichTextMessageTemplate, isAttachAllFormFilesToMessage, actionAttribute{…}. Does NOT execute the command.")]
+            "isUseRichTextMessageTemplate, isAttachAllFormFilesToMessage, " +
+            "iteration{enabled,sourceType,dataSetId,keyFieldName|…} / batchLoopKeyMapToFieldId (Composition), actionAttribute{…}. Does NOT execute the command.")]
         public string UpsertCommand(
             AgentToolContext context,
             [AgentParam("Existing command id for update; omit to create.")] int? commandId = null,
             [AgentParam("Command display name (required on create).")] string name = null,
             [AgentParam("EmAppTransactionCommandType int (required on create). Examples: Refresh=50, Save=49, ExecuteSQLStatement=42, CommandFormula=57. NEVER use 1 (that is Link Target Edit, not a command type).")] int? actionType = null,
             [AgentParam("SQL body for type 42, or message/notification body for messaging types. NOT for type 57 — use optionsJson.executionFormulaUI. Use [TF_{fieldId}_{dbName}] from sqlToken/messageToken — never [rootid].")] string notificationMessage = null,
-            [AgentParam("JSON options: linkToUI, childActionList, executionFormulaUI (57), notificationSubject, destination field ids (60–63), isUseRichTextMessageTemplate, messageTemplateId, isAttachAllFormFilesToMessage, toEmailAddress (62), actionAttribute{…}.")] string optionsJson = null,
+            [AgentParam("JSON options: linkToUI, childActionList, executionFormulaUI (57), iteration{…}, batchLoopKeyMapToFieldId, notificationSubject, destination field ids (60–63), messageTemplateId, actionAttribute{…}.")] string optionsJson = null,
             [AgentParam("Must be true to persist.")] bool? confirmed = null,
             [AgentParam("If true, never persist.")] bool? dryRun = null,
             [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
@@ -556,13 +557,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "Create/update Internal Data Transfer. Types: 1=ToMessageTemplate, 2=DataModel→DataModel (default create), " +
             "3=Api→DataModel, 4=DataModel→Api. Type 2/3 require destinationTransactionId. " +
             "mappingsJson FULL REPLACE: [{sourceFieldId,targetFieldId,…}]; [] clears; omit=unchanged. " +
-            "targetFieldId MUST be a field on destinationTransactionId (get_data_transfer_detail.destinationFields " +
-            "or find_fields(name, transactionId=destination)). Never invent ids or copy sourceFieldId as target. " +
-            "Invalid ids are rejected. Creating a setting alone does NOT set Operation→Data Transfer Setting (stays None). " +
-            "Pass bindToCommandId (Execute Data Transfer command id, e.g. 38) to set command.DataTransferSettingId in the same save; " +
-            "optional isNeedToOpenNewForm. Or call upsert_command(optionsJson.dataTransferSettingId) after. " +
-            "Do NOT claim command bound until get_command_detail shows dataTransferSettingId. " +
-            "Type 4: internalCode=API op id. Preview→ask_user→confirmed=true→request_form_reload.")]
+            "Type 4 Call API: pass request rows (name='Query Parameter - {param}' + sourceFieldId) plus any special response paths; " +
+            "autoCompleteResponseMappings defaults TRUE and fills remaining Level-1 non-PK After Publish maps as TabFieldValues.{dbName} " +
+            "(avoids huge mappingsJson / CALL_API_RESPONSE_MAPPING_INCOMPLETE loops). Set autoCompleteResponseMappings=false to opt out. " +
+            "targetFieldId MUST be a field on the Call API form TX. Never invent ids. " +
+            "Pass bindToCommandId to set Operation→Data Transfer Setting. Preview→ask_user→confirmed=true→request_form_reload.")]
         public string UpsertDataTransfer(
             AgentToolContext context,
             [AgentParam("Existing id for update; omit to create.")] int? dataTransferId = null,
@@ -574,6 +573,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("Execute Data Transfer command id to bind (sets UI Data Transfer Setting). Preferred over a separate upsert_command).")]
             int? bindToCommandId = null,
             [AgentParam("When bindToCommandId is set: UI Need To Open Form (default true for DM→DM).")] bool? isNeedToOpenNewForm = null,
+            [AgentParam("Type 4: auto-fill missing Level-1 After Publish maps (default true).")] bool? autoCompleteResponseMappings = null,
             [AgentParam("Must be true to persist.")] bool? confirmed = null,
             [AgentParam("If true, never persist.")] bool? dryRun = null,
             [AgentParam("Required when multi-transaction HostContext.")] int? transactionId = null)
@@ -585,7 +585,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             return FormConfigCommandDataTransferService.UpsertDataTransfer(
                 txnId, dataTransferId, description, internalCode, transferTypeId,
                 destinationTransactionId, mappingsJson, confirmed, dryRun,
-                bindToCommandId, isNeedToOpenNewForm);
+                bindToCommandId, isNeedToOpenNewForm, autoCompleteResponseMappings);
         }
 
         [AgentTool("delete_data_transfer",
@@ -642,13 +642,33 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("get_dataset_columns",
-            "List query columns for a dataset (use as dbColumnName in Data Load mappings).")]
+            "List query columns for a dataset (Data Load mappings OR Iteration KEY column). " +
+            "Fails clearly when the DataSet has no Data Source / empty SQL (do not treat empty columns as success).")]
         public string GetDatasetColumns(
             AgentToolContext context,
             [AgentParam("Dataset id.", isRequired: true)] int? dataSetId = null)
         {
             if (!dataSetId.HasValue) return Fail("dataSetId is required.");
             return FormConfigDataLoadService.GetDatasetColumns(dataSetId.Value);
+        }
+
+        [AgentTool("upsert_dataset",
+            "Create or update an AppDataSet (Name, DataSourceFrom, QueryText) — required before Iteration when the KEY DataSet is an empty stub. " +
+            "For Path A KEY lists prefer a dedicated query (e.g. SELECT v.ReferenceId FROM (VALUES (N'3981'),(N'1570')) AS v(ReferenceId)), not an empty destination-table stub. " +
+            "dataSourceFrom = tenant DB id (often the Form/Workflow Transaction.DataSourceFrom, e.g. 2100). " +
+            "Preview → ask_user (plain sentence) → confirmed=true → get_dataset_columns → workflow_config_one_task iteration.")]
+        public string UpsertDataset(
+            AgentToolContext context,
+            [AgentParam("Existing DataSet id to update; omit to create.")] int? dataSetId = null,
+            [AgentParam("DataSet display name (required on create).")] string name = null,
+            [AgentParam("Tenant Data Source id (required on create / when stub has none).")] int? dataSourceFrom = null,
+            [AgentParam("SQL QueryText that returns the KEY column.")] string queryText = null,
+            [AgentParam("Optional description.")] string description = null,
+            [AgentParam("Must be true to persist.")] bool? confirmed = null,
+            [AgentParam("If true, never persist.")] bool? dryRun = null)
+        {
+            return FormConfigDataLoadService.UpsertDataset(
+                dataSetId, name, dataSourceFrom, queryText, description, confirmed, dryRun);
         }
 
         [AgentTool("upsert_data_load",
