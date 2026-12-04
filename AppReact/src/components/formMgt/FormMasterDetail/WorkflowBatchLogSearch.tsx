@@ -1,6 +1,10 @@
 /**
  * Workflow run panel on the runtime form.
  * Reads AppBatchLog and AppLogTrack by batch number. Does not use a configured Search.
+ *
+ * Idle (never started): one progress fetch, no polling.
+ * Running (status Started): poll until finished.
+ * After Start Run: form StartTime / Progress Status change triggers a re-fetch.
  */
 
 import React, { useEffect, useRef, useState } from 'react';
@@ -12,81 +16,97 @@ function isWorkflowRunFinished(runtime: any): boolean {
   return status === 'Completed' || status === 'StoppedWithError' || status === 'ForceAbortedByUser';
 }
 
+function isWorkflowRunStarted(runtime: any): boolean {
+  return String(runtime?.WorkflowProgressStatus || '') === 'Started' && !!runtime?.BatchNumber;
+}
+
 export type WorkflowBatchLogSearchProps = {
   controllerModel: any;
+  /** Form DictOneToOneFields.StartTime — present after Start Run / heal. */
+  formStartTime?: any;
+  /** Form DictOneToOneFields.WorkflowProgressStatus */
+  formProgressStatus?: string | null;
 };
 
-const WorkflowBatchLogSearch: React.FC<WorkflowBatchLogSearchProps> = ({ controllerModel }) => {
+const WorkflowBatchLogSearch: React.FC<WorkflowBatchLogSearchProps> = ({
+  controllerModel,
+  formStartTime,
+  formProgressStatus,
+}) => {
   const { theme } = useTheme();
   const transactionId = controllerModel?.transactionId ?? null;
   const rootPrimaryKeyValue = controllerModel?.rootPrimaryKeyValue ?? null;
+  const rid = rootPrimaryKeyValue != null ? String(rootPrimaryKeyValue).trim() : '';
   const [runtime, setRuntime] = useState<any>(null);
   const [logs, setLogs] = useState<any[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const sawBatchRef = useRef(false);
+  const loadGenRef = useRef(0);
 
+  // One-shot (or re-query when form shows a run started). Never poll here.
   useEffect(() => {
-    const rid = rootPrimaryKeyValue != null ? String(rootPrimaryKeyValue).trim() : '';
     if (transactionId == null || !rid) {
       setRuntime(null);
       setLogs([]);
       setError(null);
       return;
     }
+    const gen = ++loadGenRef.current;
     let cancelled = false;
     appTransactionService
       .getWorkflowAutomationRuntimeProgressData(transactionId, rid)
       .then(async (data) => {
-        if (cancelled) return;
+        if (cancelled || gen !== loadGenRef.current) return;
         setRuntime(data);
         setError(null);
         if (data?.BatchNumber) {
-          const rows = await appTransactionService.getWorkflowCommandLogs(String(data.BatchNumber), 100);
-          if (!cancelled) setLogs(rows);
-        } else if (!cancelled) {
+          try {
+            const rows = await appTransactionService.getWorkflowCommandLogs(String(data.BatchNumber), 100);
+            if (!cancelled && gen === loadGenRef.current) setLogs(rows);
+          } catch {
+            if (!cancelled && gen === loadGenRef.current) setLogs([]);
+          }
+        } else {
           setLogs([]);
         }
       })
       .catch((e: any) => {
-        if (!cancelled) setError(e?.message || 'Failed to load workflow progress');
+        if (!cancelled && gen === loadGenRef.current) {
+          setError(e?.message || 'Failed to load workflow progress');
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [transactionId, rootPrimaryKeyValue]);
+  }, [transactionId, rid, formStartTime, formProgressStatus]);
 
-  const runFinished = isWorkflowRunFinished(runtime);
+  // Poll only while a batch is actively running — not while waiting for the user to click Start.
   useEffect(() => {
-    const rid = rootPrimaryKeyValue != null ? String(rootPrimaryKeyValue).trim() : '';
-    if (transactionId == null || !rid || runFinished) return;
-    let emptyReads = 0;
+    if (transactionId == null || !rid) return;
+    if (!isWorkflowRunStarted(runtime)) return;
+
     const timer = window.setInterval(() => {
       appTransactionService
         .getWorkflowAutomationRuntimeProgressData(transactionId, rid)
         .then(async (data) => {
+          setRuntime(data);
+          setError(null);
           if (data?.BatchNumber) {
-            sawBatchRef.current = true;
-            emptyReads = 0;
-            setRuntime(data);
-            setError(null);
             try {
               const rows = await appTransactionService.getWorkflowCommandLogs(String(data.BatchNumber), 100);
               setLogs(rows);
             } catch {
               setLogs([]);
             }
-            if (isWorkflowRunFinished(data)) window.clearInterval(timer);
-          } else if (!sawBatchRef.current) {
-            emptyReads += 1;
-            if (emptyReads >= 15) window.clearInterval(timer);
+          } else {
+            setLogs([]);
           }
+          if (isWorkflowRunFinished(data)) window.clearInterval(timer);
         })
         .catch(() => {});
     }, 2000);
-    return () => window.clearInterval(timer);
-  }, [transactionId, rootPrimaryKeyValue, runFinished]);
 
-  const rid = rootPrimaryKeyValue != null ? String(rootPrimaryKeyValue).trim() : '';
+    return () => window.clearInterval(timer);
+  }, [transactionId, rid, runtime?.BatchNumber, runtime?.WorkflowProgressStatus]);
 
   return (
     <div className={`w-full px-2.5 pb-1.5 pt-2 text-xs ${theme.label}`}>

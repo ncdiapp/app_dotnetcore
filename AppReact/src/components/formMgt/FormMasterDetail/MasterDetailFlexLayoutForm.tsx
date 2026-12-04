@@ -237,7 +237,13 @@ const MasterDetailFlexLayoutForm: React.FC<MasterDetailFlexLayoutFormProps> = ({
       
     </div>
 
-    {isWorkflow ? <WorkflowBatchLogSearch controllerModel={controllerModel} /> : null}
+    {isWorkflow ? (
+      <WorkflowBatchLogSearch
+        controllerModel={controllerModel}
+        formStartTime={dataModel?.currentFormData?.DictOneToOneFields?.StartTime}
+        formProgressStatus={dataModel?.currentFormData?.DictOneToOneFields?.WorkflowProgressStatus}
+      />
+    ) : null}
     </>
   );
 };
