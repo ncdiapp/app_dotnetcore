@@ -1,6 +1,6 @@
 # Lesson 4: Add a formula and a rule (Days and the date check)
 
-Status: DRAFT v0.2 (2026-12-03). The Days problem from 2026-12-02 is solved: date minus date never gave a number, and the fix is the **DaysBetween** function. Days was checked on the real entry form with the **Calculation** button (12/24 to 12/31 gives 8, 12/24 to 01/02/2027 gives 10, a blank date gives 1). The **date check (Part C) is not verified in the app yet**. See [Verification-Lessons-3-4.md](./Verification-Lessons-3-4.md) for the original test.
+Status: DRAFT v0.2 (2026-12-03). The Days problem from 2026-12-02 is solved: date minus date never gave a number, and the fix is the **DaysBetween** function. Days was checked on the real entry form with the **Calculation** button (12/24 to 12/31 gives 8, 12/24 to 01/02/2027 gives 10, a blank date gives 1). The **date check (Part C) was verified on 2026-12-03** (Boolean Expression Error rule shows the message and blocks Save), with one UI problem: the Warning Message column is cut off. See [Verification-Lessons-3-4.md](./Verification-Lessons-3-4.md) for the original test.
 
 ## Goal
 Make **Days** fill in by itself from the start and end dates, and block an end date that is before the start date. You will not write code.
@@ -31,9 +31,21 @@ Make **Days** fill in by itself from the start and end dates, and block an end d
 7. **Save the form and preview.** Click **Run Test**. Choose **Save & Preview**. Messages appear: "Transaction Unit []: Formula Saved Successfully", "Form saved successfully".
 8. **Try it on the real entry form, not Form Preview.** Form Preview does not run formulas. Open the entry form (left menu, My Leave Tracker, Leave Request Management, + Create, or edit a row), enter a start date of 12/01/2026 and an end date of 12/05/2026, then click **Calculation**. Days shows 5. The button must be turned on first (see "Calculate button test" below).
    - A blank start or end date gives 1, because an empty date counts as no days.
+   - Re-checked 2026-12-03 in the browser: 12/01 to 12/05 gives 5 and 12/24 to 12/31 gives 8. Days only changes after you click **Calculation**, not while you type.
+   - **An end date before the start date is not blocked yet:** 12/24 to 12/20 gives Days = -3 with no message. This is what Part C should stop.
 
-### Part C: The date check (not verified)
-9. **(not verified)** Add a rule that blocks an end date before the start date and shows "End date must be on or after the start date". The candidate place is the **Calculation Validation Flow** screen (**Add Formula** adds a row with Operation Type, Assign To Field, Expression, Function Type, Condition Field, Condition Toggle). The Operation Type choices were not opened.
+### Part C: The date check (verified 2026-12-03, with one UI workaround)
+9. **Open the rule table.** In the builder left menu click **Calculation Validation Flow**. The Days formula is already there as row 1 (Operation Type **Assignment**).
+10. **Add a row.** Click **Add Formula**. A new row 2 appears. Click its **Operation Type** arrow. The choices are: Assignment, SQL Scalar Assignment, SQL Tuple Assignment, Boolean Expression Warning, **Boolean Expression Error**. Choose **Boolean Expression Error**. Assign To Field clears, which is expected.
+11. **Write the rule.** Double-click the **Expression** cell of row 2 and type `[EndDate_32529] >= [StartDate_32528]` (use the numbers from your own Formula Builder). The rule says what must be TRUE. The message shows when it is false.
+12. **Write the message.** The **Warning Message** column is the last column, to the right of Condition Toggle: "End date must be on or after the start date".
+    - **Known UI problem:** the grid stops drawing at Condition Toggle, so Warning Message cannot be seen or clicked. In the test, Tab moved the focus back to Expression and the message text landed there. The message was set through the grid object in the browser instead. A beginner cannot do this. Ask the product owner to fix the grid width.
+13. **Save.** Click **Save** (top right). Messages: "Formulas saved successfully" and "Transaction Unit []: Formula Saved Successfully". The grid reloads and the expression loses its spaces (`>=` without spaces); that is normal.
+14. **Try it on the real entry form** (left menu, My Leave Tracker, Leave Request Management, + Create):
+    - Start 12/24/2026 and end 12/20/2026, click **Calculation**: a red message "End date must be on or after the start date" appears. Days is not corrected (it may still show the last value).
+    - Start 12/24/2026 and end 12/28/2026, click **Calculation**: no message, Days is 5.
+    - Start 12/24/2026 and end 12/20/2026, click **Save**: the same red message appears and no row is added (the list stayed at 6 rows).
+    - Other operation types (Warning, SQL) and blank dates were not tested here.
 
 ## Check yourself
 - [ ] You opened the Formula Builder and found the field buttons and the operators.
@@ -53,6 +65,8 @@ Make **Days** fill in by itself from the start and end dates, and block an end d
 - Re-tested 2026-12-03 with the DaysBetween formula: clicking **Calculation** fills Days (12/24 to 12/31 gives 8). The earlier result of 0 came from the formula `[EndDate] - [StartDate] + 1`, not from the button.
 
 ## Open questions for the reviewer
-1. **Which Operation Type blocks an end date before the start date?** Boolean Expression (Error) is the candidate: an expression such as `[EndDate_32529] >= [StartDate_32528]` that must be true, with the message "End date must be on or after the start date". It passes in unit tests (a blank date does not fire it) but has **not been tried in the app**. An Error rule that cannot be evaluated blocks the save.
-2. Does Status default to Draft, and where is the default set?
+1. **(Answered 2026-12-03)** Boolean Expression Error blocks the save and shows the message. Still open: the **Warning Message column is cut off** in the Calculation Validation Flow grid, so a beginner cannot type the message. Can the grid be widened or the column moved before Expression?
+   - Also: the row shows `[EndDate_32529]` style names. The Tutor can only teach "copy the names from the Formula Builder".
+   - Blank dates and the Warning type were not tried in the app.
+2. **(Answered 2026-12-04)** Status now defaults to Draft: set DefaultValue to `1` (the id of Draft) on the Status row in Data Model Design, Edit Unit. See Lesson 3, Part D step 12.
 3. The Days formula is left saved on application 11578 (now `DaysBetween([EndDate_32529], [StartDate_32528]) + 1`). Keep or remove it?

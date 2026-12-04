@@ -42,8 +42,14 @@ By the end you know where the entry form for Leave Request lives, what the agent
 These are the changes the Leave Tracker plan asks for. The controls exist, but the exact clicks have not been tried:
 10. **(not verified)** Group the fields into **Request** (Leave Type, Start Date, End Date, Days) and **Details** (Reason) using containers from **Add UI Element**.
 11. **(not verified)** Change a label by editing **Field Display Name** in the Field Setting panel.
-12. **(not verified)** Show Status but keep it from being edited. Look under **Conditional Lock or Hide** in the left menu.
-13. **(not verified)** Make fields required. The Field Setting panel has no "required" box. Look under **Conditional Lock or Hide** or in **Data Model Design**.
+12. **Read-only and required live in the data model, not in Conditional Lock or Hide (screens opened 2026-12-03, changes not tried).**
+    - Open the builder, **Data Model Design**, then click the pencil icon on the unit header "Leave Track Leave Request". A window **Edit Unit** opens with a table of every field.
+    - Scroll right. **IsReadonly** is a tick box per field (only Id is ticked today). **IsVisible** is a tick box (Id is hidden). **DefaultValue** is a text column (empty for all fields). **IsAllowEmpty** is a tick box (ticked for every field today, so nothing is required).
+    - **Verified 2026-12-04:** un-tick **IsAllowEmpty** on Employee, Start Date and End Date, tick **IsReadonly** on Days, then click **Save** in the Edit Unit window ("Saved Successfully"). **Alter Table was not needed.** On the real entry form (+ Create) the three fields show a red asterisk, Days is greyed out, and **Save** with them empty shows "Employee is empty.", "Start Date is empty." and "End Date is empty." and adds no row. Days still fills in when you click **Calculation** (5 for 12/07 to 12/11), so a read-only field can still be calculated.
+    - Click the tick boxes with the mouse. Changing a value only through the grid object does not enable Save.
+    - **Status default = Draft (verified 2026-12-04).** A dropdown default is the **id number** of the list item, not the word. Draft is id 1 in the Leave Status list (Draft 1, Submitted 2, Approved 3, Rejected 4). Double-click the **DefaultValue** cell on the Status row, type `1`, press Enter, then click **Save** in Edit Unit ("Saved Successfully"). A new entry form (+ Create) opens with Status already showing **Draft**.
+    - To find an id: open a new entry form and read the list in the dropdown, or open Entity List Of Value. The ids come from the order the entries were added; check them, do not assume.
+13. **Conditional Lock or Hide is for rules that depend on a condition.** In the left menu it opens "Data Model Condition Lock". The toolbar has Refresh, Save, Add, Remove and Create Notification Template. A row has: Condition Field, Condition Formula (read only), Need To Hide Data Model Field, Need To Lock Data Model Field, Need To Lock Child Unit and Is Lock Data Model. Use it for "lock the form when Status is Approved", not for "always required". It was empty, and only the Add row was opened, not saved. The grid is cut off at the right, so the last columns need a scroll.
 14. **(not verified)** Click **Save** (top right, available only after a change), then **Run Test** again.
 
 ## Check yourself
@@ -62,7 +68,7 @@ These are the changes the Leave Tracker plan asks for. The controls exist, but t
 Say "I am stuck" and the tutor will give one smaller step.
 
 ## Open questions for the reviewer
-1. Where are Required and Read-only set? (Candidate: Conditional Lock or Hide.)
+1. **(Located 2026-12-03)** Required (IsAllowEmpty), Read-only (IsReadonly), Visible (IsVisible) and DefaultValue are in Data Model Design, Edit Unit. **(Answered 2026-12-04)** Un-ticking IsAllowEmpty makes a field required and ticking IsReadonly locks it, both on the real entry form, with no Alter Table. The Status default is answered too (type the id `1` in DefaultValue). Still open: how does a learner see the id of "Draft" without opening the dropdown code? The messages are plain "Employee is empty." (not "required"); is that wording editable?
 2. Does dragging a field from the left palette onto the canvas work without a mouse trick, and is it safe for a beginner?
 3. Is **Reset Layout** safe, and what does it reset?
 4. Should the Tutor teach layout at all, or only preview and rename labels?
