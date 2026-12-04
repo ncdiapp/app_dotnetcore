@@ -829,6 +829,25 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
                             />
                           </div>
                         </div>
+                        <div className="flex items-center">
+                          <label
+                            className={`w-[160px] text-xs ${theme.label} mr-2`}
+                            title={
+                              isJsonFileImportUi
+                                ? 'Prefix for generated staging tables (default JsonImport)'
+                                : 'Overrides provider Staging Table Prefix for this import setting only'
+                            }
+                          >
+                            Staging Table Prefix
+                          </label>
+                          <input
+                            type="text"
+                            autoComplete="off"
+                            value={importSetting.TablePrefix ?? ''}
+                            onChange={(e) => handleFieldChange('TablePrefix', e.target.value)}
+                            className={`w-[200px] h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+                          />
+                        </div>
                         {!isJsonFileImportUi && (
                           <div className="flex items-center">
                             <label className={`text-xs ${theme.label} mr-2`}>

@@ -609,6 +609,7 @@ END";
                         newImportSettingDto.MappingInternalCode = EmAppIntergrationSettingParameterUsageType.JsonFileTableImportSetting.ToString();
                         newImportSettingDto.HttpMethd = EnumHttpMethod.Get.ToString();
                         newImportSettingDto.DataSourceId = dataSourceRegId;
+                        newImportSettingDto.TablePrefix = "JsonImport";
                         newImportSettingDto.ActionCode = fileExDto.FileCode + "_" + jsonFileId.Value.ToString();
                         newImportSettingDto.JsonSampleData = jsonString;
                         newImportSettingDto.ExternalFieldName = fileExDto.FileCode;
@@ -697,6 +698,7 @@ END";
                         newImportSettingDto.OtherSettingsDto.IsNeedToGenerateStagingTables = true;
                         newImportSettingDto.MappingInternalCode = EmAppIntergrationSettingParameterUsageType.JsonFileTableImportSetting.ToString();
                         newImportSettingDto.HttpMethd = EnumHttpMethod.Get.ToString();
+                        newImportSettingDto.TablePrefix = "JsonImport";
                         newImportSettingDto.ExternalFieldName = "";
 
                         var generateResult = DataExchangeSettingBL.GenerateDefaultSchemaAndDataSetMappingFromSampleJson(newImportSettingDto);
@@ -1052,6 +1054,8 @@ END";
                 newImportSettingDto.HttpMethd = parentApiDto.HttpMethd;
                 // Third-party API providers often have no DataSourceRegisterId; staging tables still need a DB.
                 newImportSettingDto.DataSourceId = parentApiDto.DataSourceId ?? AppDataSourceRegisterBL.GetDefaultDataSourceRegId();
+                // Seed from provider (via parent prepare); setting page can overwrite without changing provider.
+                newImportSettingDto.TablePrefix = parentApiDto.TablePrefix;
                 newImportSettingDto.ActionCode = parentApiDto.ActionCode + " ImportSetting";
                 newImportSettingDto.APIConfigParameters = null;
                 newImportSettingDto.ApiconfigParameters = "";
@@ -3330,13 +3334,17 @@ IF COL_LENGTH('dbo.AppIntergrationSettingParameter', 'McpUsageNotes') IS NULL
                     dto.DataSourceId = AppDataSourceRegisterBL.GetDefaultDataSourceRegId();
                 }
 
-                if (dto.MappingInternalCode == EmAppIntergrationSettingParameterUsageType.JsonFileTableImportSetting.ToString())
+                // Setting-level TablePrefix overrides provider default. Empty = inherit.
+                if (string.IsNullOrWhiteSpace(dto.TablePrefix))
                 {
-                    dto.TablePrefix = "JsonImport";
-                }
-                else
-                {
-                    dto.TablePrefix = aIntergrationSettingDto.OtherSettingsDto?.DatabaseTablePrefix;
+                    if (dto.MappingInternalCode == EmAppIntergrationSettingParameterUsageType.JsonFileTableImportSetting.ToString())
+                    {
+                        dto.TablePrefix = "JsonImport";
+                    }
+                    else
+                    {
+                        dto.TablePrefix = aIntergrationSettingDto.OtherSettingsDto?.DatabaseTablePrefix;
+                    }
                 }
 
 
