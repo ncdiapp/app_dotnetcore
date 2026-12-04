@@ -42,6 +42,13 @@ Not tested: Save As, a default filter value, IsFilterByCurrentUser, Add To Main 
 - **Test 4, Lesson 5 question** "How do I add a Status filter ... so a manager sees only submitted requests?" Steps 1 to 4 matched the verified path (Configuration, Report and View pencil, Add Filter StatusId, DDL with the Leave Status list). Step 4 packed three actions into one turn (Control Type, magnifier, pick the list), against the one-action rule, and the first turn had no "What I heard" lead-in. The test stopped at step 4; Parts C and D (try the filter, rename the column) were not walked.
 - Not tested: the Lesson 7 wrap-up turns, the Lesson 5 later steps, a brand-new learner start.
 
+## V103 prompt block applied and tested (2026-12-04)
+- `V103__AppBuilderTutorOneActionAndCaveats_xhu.sql` was copied to the build output and applied at backend start (log: "applied 1 script(s)" to AppTenantTemplateDB, TenantDB_ACME3, TenantDB_CGS). The prompt length and Version were not read back (no direct DB login from this machine); the behaviour change below is the evidence.
+- **Test 1, Lesson 5 Status filter** (new chat, same question as the V102 test). Every turn now starts with "What I heard:" and "Why this matters:". Turns went: Configuration; Report and View; pencil; Add Filter; select StatusId and Ok; Control Type DDL; **magnifier on its own turn** (Step 7). The V102 problem of packing Control Type, magnifier and list pick into one turn is fixed. Not walked: Datasource Selector pick, Display Name, trying the filter.
+- **Remaining slip:** Step 5 still joins two clicks ("Select StatusId and click Ok") and Step 6 joins "click the cell and select DDL". Minor; tighten the wording if it matters.
+- **Test 2, Conditional Lock** ("Can I use Conditional Lock to lock the form once Status is Approved?"). The Tutor said "I believe ... designed for rules like this, but this specific configuration has not been fully verified in this application yet" and offered to open the screen together. The V102 overclaim is fixed.
+- Not retested: the status-based approval overview (V103 section C) and the permissions handoff.
+
 ## Product findings
 1. Builder Workflow section is a placeholder; Workflow Trigger is not implemented. The approval flow in the PRD cannot be built point-and-click.
 2. The Datasource Selector lists duplicate entity names across applications, which invites picking the wrong list.
