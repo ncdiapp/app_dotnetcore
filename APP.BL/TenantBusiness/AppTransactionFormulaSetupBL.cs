@@ -286,6 +286,8 @@ namespace App.BL
                 List<AppTransactionFieldExDto> transactionFieldList = transactionExDto.DictAllTransactionField.Values.ToList();
                 InitialTransactionFieldFormularDisplayName(transactionExDto, transactionFieldList);
 
+                var formulaWarnings = new List<string>();
+
                 using (DataAccessAdapter adapter = AppTenantAdapterBL.GetTenantAdapter())
                 {
                     try
@@ -301,8 +303,17 @@ namespace App.BL
                                     dto.FormulaExpression = string.Empty;
                                 }
 
+                                string displayExpression = dto.FormulaExpression;
+                                var formattedDto = InFormatFormulaExepressForTransactionUnit(transactionFieldList, dto);
+
+                                string formulaProblem = DescribeFormulaProblem(transactionExDto.DictAllTransactionField, displayExpression, formattedDto);
+                                if (formulaProblem != null)
+                                {
+                                    formulaWarnings.Add(formulaProblem);
+                                }
+
                                 AppTransactionUnitFormulaEntity aAppTransactionUnitFormulaEntity = new AppTransactionUnitFormulaEntity();
-                                AppTransactionUnitFormulaConverter.CopyDtoToEntity(aAppTransactionUnitFormulaEntity, InFormatFormulaExepressForTransactionUnit(transactionFieldList, dto));
+                                AppTransactionUnitFormulaConverter.CopyDtoToEntity(aAppTransactionUnitFormulaEntity, formattedDto);
                                 aAppTransactionUnitFormulaEntity.TransactionUnitId = aAppTransactionUnitFormulaSetDto.TransactionUnitId;
 
                                 adapter.SaveEntity(aAppTransactionUnitFormulaEntity);
@@ -314,14 +325,21 @@ namespace App.BL
                         ValidationItem item = aValidationResult.AddItem(typeof(AppTransactionUnitFormulaEntity), "App_TransactionUnitFormula_Save_OK", ValidationItemType.Message, "Transaction Unit [{0}]: Formula Saved Successfully", aAppTransactionUnitFormulaSetDto.TransactionUnitName);
                         item.MessageParameters.Add(aAppTransactionUnitFormulaSetDto.TransactionUnitName);
 
+                        foreach (string formulaWarning in formulaWarnings)
+                        {
+                            ValidationItem warningItem = aValidationResult.AddItem(typeof(AppTransactionUnitFormulaEntity), "App_TransactionUnitFormula_CheckWarning", ValidationItemType.Warning, "Transaction Unit [{0}]: {1}", aAppTransactionUnitFormulaSetDto.TransactionUnitName);
+                            warningItem.MessageParameters.Add(aAppTransactionUnitFormulaSetDto.TransactionUnitName);
+                            warningItem.MessageParameters.Add(formulaWarning);
+                        }
 
                     }
                     catch (Exception ex)
                     {
                         adapter.Rollback();
+                        NLog.LogManager.GetCurrentClassLogger().Error(ex, "Formula save failed for unit {0}", aAppTransactionUnitFormulaSetDto.TransactionUnitName);
                         ValidationItem item = aValidationResult.AddItem(typeof(AppTransactionUnitFormulaEntity), "App_TransactionUnitFormula_SaveError", ValidationItemType.Error, "Transaction Unit [{0}]: Formula Save Error: \n    {1}", aAppTransactionUnitFormulaSetDto.TransactionUnitName);
                         item.MessageParameters.Add(aAppTransactionUnitFormulaSetDto.TransactionUnitName);
-                        item.MessageParameters.Add(ex.ToString());
+                        item.MessageParameters.Add(ex.Message);
                     }
                 }
 
@@ -431,6 +449,22 @@ namespace App.BL
 
 
         // Formular Help Methods:
+        // A leftover [Name_123] after InFormat is a field reference that matched no field.
+        private static readonly Regex UnresolvedFieldRegex = new Regex(@"\[[^\[\]\s]*_\d+\]");
+
+        private static string DescribeFormulaProblem(Dictionary<int, AppTransactionFieldExDto> dictAllTransactionField, string displayExpression, AppTransactionUnitFormulaDto formattedDto)
+        {
+            var unresolved = UnresolvedFieldRegex.Matches(formattedDto.FormulaExpression ?? string.Empty)
+                .Cast<Match>().Select(m => m.Value).Distinct().ToList();
+            if (unresolved.Count > 0)
+            {
+                return string.Format("Formula \"{0}\" refers to a field that was not found: {1}", displayExpression, string.Join(", ", unresolved));
+            }
+
+            string error = AppTransactionFormulaBL.CheckFormulaCanEvaluate(dictAllTransactionField, formattedDto.OperationType, formattedDto.FunctionType, formattedDto.FormulaExpression);
+            return error == null ? null : string.Format("Formula \"{0}\" was saved but may not calculate: {1}", displayExpression, error);
+        }
+
         public static AppTransactionUnitFormulaDto InFormatFormulaExepressForTransactionUnit(List<AppTransactionFieldExDto> transactionFieldList, AppTransactionUnitFormulaDto aAppTransactionUnitFormulaDto)
         {
             string expression = aAppTransactionUnitFormulaDto.FormulaExpression;

@@ -408,9 +408,7 @@ namespace App.BL
 
                     Dictionary<int, object> unitFiledValue = AppTransactionFormulaBL.ConvertUnitOneRowDbFileNameToFileId(unitDto, triggerChildRowDataDto.DictOneToOneFields);
 
-                    string rightSideEXpress = AppTransactionFormulaBL.RightSideAssignmentEXpressWithRealValue(hierarchyTransactionExDto.DictAllTransactionField, formula, unitFiledValue);
-
-                    object exResult = AppTransactionFormulaBL.ParseAndEvaluteExpress(rightSideEXpress);
+                    object exResult = AppTransactionFormulaBL.EvaluateExpression(hierarchyTransactionExDto.DictAllTransactionField, formula, unitFiledValue, false);
 
                     Boolean? result = ControlTypeValueConverter.ConvertValueToBoolean(exResult);
 

@@ -422,10 +422,11 @@ namespace ExpressionEval
     {
       if (sourceValue == null) return false;
 
+      // The formula engine passes a blank date as DateTime.MinValue (it sorts before every real date).
       DateTime outvalue;
       if (DateTime.TryParse(sourceValue.ToString(), out outvalue))
       {
-        return true;
+        return outvalue != DateTime.MinValue;
       }
       return false;
     }
@@ -446,6 +447,21 @@ namespace ExpressionEval
         return true;
       }
       return false;
+    }
+
+    /// <summary>
+    /// Whole calendar days from startDate to endDate (end minus start, time of day ignored).
+    /// Returns 0 when either date is empty or unparseable so validation rules such as
+    /// DaysBetween(end, start) >= 0 do not fire on a blank date.
+    /// </summary>
+    public static int DaysBetween(object endDate, object startDate)
+    {
+      DateTime? end = ConvertValueToDate(endDate);
+      DateTime? start = ConvertValueToDate(startDate);
+      if (!end.HasValue || !start.HasValue) return 0;
+      if (end.Value == DateTime.MinValue || start.Value == DateTime.MinValue) return 0; // a blank date from the formula engine
+
+      return (end.Value.Date - start.Value.Date).Days;
     }
 
     public static DateTime? ConvertValueToDate(object sourceValue)

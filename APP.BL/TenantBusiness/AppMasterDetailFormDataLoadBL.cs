@@ -1547,20 +1547,9 @@ namespace App.BL
                                 dictRootLevelFieldIdAndValue = AppTransactionFormulaBL.MergeSiblingUnitValueToRootUnit(rootAppformDataDto, appTransactionExDto);
                             }
 
-                            string rightSideEXpress = AppTransactionFormulaBL.RightSideAssignmentEXpressWithRealValue(appTransactionExDto.DictAllTransactionField, conditionFormula, dictRootLevelFieldIdAndValue);
-
-                            if (rightSideEXpress.IndexOf(EmBLFiledMappingSystemTokenField.CurrentUserID.ToString(), StringComparison.InvariantCultureIgnoreCase) != -1)
-                            {
-                                string currentUserToken = string.Format("[{0}]", EmBLFiledMappingSystemTokenField.CurrentUserID.ToString());
-                                rightSideEXpress = rightSideEXpress.Replace(currentUserToken, ServerContext.Instance.CurrentUid.ToString());
-                            }
-
                             try
                             {
-
-                                //object exResult = Evaluator.EvaluateToObject(rightSideEXpress);
-
-                                object exResult = AppTransactionFormulaBL.ParseAndEvaluteExpress(rightSideEXpress);
+                                object exResult = AppTransactionFormulaBL.EvaluateExpression(appTransactionExDto.DictAllTransactionField, conditionFormula, dictRootLevelFieldIdAndValue, false);
 
                                 isConditionTrue = ControlTypeValueConverter.ConvertValueToBoolean(exResult);
 
@@ -1570,7 +1559,7 @@ namespace App.BL
                             }
                             catch (Exception ex)
                             {
-                                string eexms = ex.ToString();
+                                NLog.LogManager.GetCurrentClassLogger().Error(ex, "Conditional lock/hide formula failed: {0}", conditionFormula);
                             }
                         }                      
 
