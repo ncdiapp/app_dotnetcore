@@ -49,6 +49,18 @@ Not tested: Save As, a default filter value, IsFilterByCurrentUser, Add To Main 
 - **Test 2, Conditional Lock** ("Can I use Conditional Lock to lock the form once Status is Approved?"). The Tutor said "I believe ... designed for rules like this, but this specific configuration has not been fully verified in this application yet" and offered to open the screen together. The V102 overclaim is fixed.
 - Not retested: the status-based approval overview (V103 section C) and the permissions handoff.
 
+## V104 prompt block applied and tested (2026-12-04)
+- `V104__AppBuilderTutorSplitPickAndConfirm_xhu.sql` was applied at backend start to AppTenantTemplateDB, TenantDB_ACME3 and TenantDB_CGS (log: "applied 1 script(s)").
+- **Test 1, Lesson 5 filter, normal pace** (new chat, learner says they are already on the Filters tab). The Tutor skipped the finished steps and started at Add Filter. Turns went: Add Filter; click StatusId; click Ok; click the Control Type cell; choose DDL. Each had a lead-in, one action and one question. Pick and confirm are now separate turns. Not walked: magnifier through Save.
+- **Test 2, "go faster"** (new chat: "Please go faster, I know the screens"). The Tutor sent one turn with three actions: click the Control Type cell, choose DDL, click the magnifier. V104 section C allows at most two actions on one screen, so the cap was **not** respected. The turn also had a blank line between lead-in lines.
+- Open: tighten the go-faster clause (state a hard limit of two, give a worked example) or remove it. Decision: remove it (V105).
+
+## V105 prompt block applied and tested (2026-12-04)
+- `V105__AppBuilderTutorNoGoFaster_xhu.sql` removes the go-faster exception. Applied at backend start to AppTenantTemplateDB, TenantDB_ACME3 and TenantDB_CGS (log: "applied 1 script(s)").
+- **Test, "go faster"** (new chat, same message as the V104 failure: "Please go faster, I know the screens. How do I make it a dropdown showing Leave Status?"). The Tutor sent **one action**: click the Control Type cell, with the question "Does a list of control types open?". It kept a short lead-in, dropped the "Why this matters" line, and said it goes one single click at a time so the learner can confirm quickly. Passes.
+- Test note: after the restart the React dev server's proxy stopped answering (requests stayed pending while the backend answered directly), so the dev server was restarted. This is a test-setup issue, not a Tutor issue.
+- Not retested: the rest of the Lesson 5 turns (magnifier through Save).
+
 ## Product findings
 1. Builder Workflow section is a placeholder; Workflow Trigger is not implemented. The approval flow in the PRD cannot be built point-and-click.
 2. The Datasource Selector lists duplicate entity names across applications, which invites picking the wrong list.
