@@ -61,6 +61,16 @@ Not tested: Save As, a default filter value, IsFilterByCurrentUser, Add To Main 
 - Test note: after the restart the React dev server's proxy stopped answering (requests stayed pending while the backend answered directly), so the dev server was restarted. This is a test-setup issue, not a Tutor issue.
 - Not retested: the rest of the Lesson 5 turns (magnifier through Save).
 
+## V106 consolidated prompt applied and tested (2026-12-04)
+- `V106__AppBuilderTutorConsolidatedPrompt_xhu.sql` **replaces** the stacked prompt (V083 base plus V098 to V105 blocks) with one prompt of about 30,600 characters (was about 38,000). No new facts: every verified fact and rule is kept once, in its final form. Applied at backend start to AppTenantTemplateDB, TenantDB_ACME3 and TenantDB_CGS (log: "applied 1 script(s)"). Prompt length and Version were not read back (no direct DB login); the six regression checks below are the evidence.
+- **Test 1, new learner** ("I am new here and have never built an app"): Lesson 0 welcome with the no-vibe-coding line, the approve-every-change line and the three learning modes, ending with one question. Pass.
+- **Test 2, workflow trap:** says the builder Workflow section is under development, offers status-based approval, one question. Pass.
+- **Test 3, Conditional Lock:** "I believe ... has not been checked in this app", offers to open it together. Pass. Small imprecision: it points to the Data Model Design setup screen, but the screen is reached through the data model Edit screen.
+- **Test 4, permissions:** says detailed roles and field permissions are not verified in this guide and to ask the system administrator; adds that anyone who can open the form can update Status. Pass. Answered as a normal message with three bullets, not a question card.
+- **Test 5, Lesson 5 at normal pace** (learner says they are already on the Filters tab): turns went Add Filter, click StatusId, click Ok, click the Control Type cell, choose DDL. One action each, each with a lead-in. Pass. Minor: the DDL turn says "scroll and click DDL".
+- **Test 6, go faster:** one action (click the Control Type cell), with one sentence saying each turn is a single click. Pass.
+- Not walked: the Lesson 5 turns from the magnifier to Save, Lessons 6 and 7 turn by turn, Lessons 2 to 4 through the Tutor.
+
 ## Product findings
 1. Builder Workflow section is a placeholder; Workflow Trigger is not implemented. The approval flow in the PRD cannot be built point-and-click.
 2. The Datasource Selector lists duplicate entity names across applications, which invites picking the wrong list.
