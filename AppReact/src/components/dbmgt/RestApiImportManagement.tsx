@@ -276,7 +276,6 @@ const RestApiImportManagement: React.FC<RestApiImportManagementProps> = (props) 
       banner="REST API Import Settings"
       hostContext={{ surface: 'import-setting', kind: 'api', mode: 'list' }}
       onReload={loadData}
-      defaultOpen={false}
     >
     <div className="w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden">
       {/* Header Toolbar */}

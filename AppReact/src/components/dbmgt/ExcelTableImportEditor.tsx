@@ -200,22 +200,31 @@ const ExcelTableImportEditor: React.FC<ExcelTableImportEditorProps> = (props) =>
   /** UI-only multi-select for import-to table rows (Angular parity). */
   const [targetSelected, setTargetSelected] = useState<Set<string>>(() => new Set());
 
-  const routeDataSetId: number | null = useMemo(() => {
-    if (ignoreRouteParam || !param) return null;
+  const routeParams = useMemo(() => {
+    if (ignoreRouteParam || !param) {
+      return { dataSetId: null as number | null, continueChatKey: null as string | null };
+    }
     try {
       const decoded = decodeURIComponent(param);
       const obj = JSON.parse(decoded);
       const idValue = obj.id ?? obj.Id ?? null;
-      if (idValue == null) return null;
-      const n = Number(idValue);
-      return Number.isNaN(n) ? null : n;
+      const n = idValue == null ? NaN : Number(idValue);
+      const ck = obj.continueChatKey ?? obj.ContinueChatKey ?? null;
+      return {
+        dataSetId: Number.isNaN(n) ? null : n,
+        continueChatKey: typeof ck === 'string' && ck.trim() ? ck.trim() : null,
+      };
     } catch {
       const n = Number(param);
-      return Number.isNaN(n) ? null : n;
+      return {
+        dataSetId: Number.isNaN(n) ? null : n,
+        continueChatKey: null as string | null,
+      };
     }
   }, [param, ignoreRouteParam]);
 
-  const dataSetId = dataSetIdProp ?? routeDataSetId;
+  const dataSetId = dataSetIdProp ?? routeParams.dataSetId;
+  const continueChatKey = routeParams.continueChatKey;
 
   const [dto, setDto] = useState<any | null>(null);
   const [dataSources, setDataSources] = useState<any[]>([]);
@@ -770,6 +779,7 @@ const ExcelTableImportEditor: React.FC<ExcelTableImportEditorProps> = (props) =>
   return (
     <ImportConfiguratorLayout
       scope={excelScope}
+      continueChatKey={continueChatKey}
       banner={`Excel Import: ${dto.Name || dataSetId || ''}`}
       hostContext={{
         surface: 'import-setting',

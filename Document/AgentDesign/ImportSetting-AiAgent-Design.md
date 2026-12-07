@@ -230,7 +230,8 @@ HITL on every durable write: **Preview → `ask_user` → `confirmed=true`**.
 | ToolName | Purpose |
 |----------|---------|
 | `import_cfg_create_from_api` | ApiTableImportSetting from API Operation |
-| `import_cfg_create_from_json_file` | JsonFileTableImportSetting from `fileId` or `sampleJson` (+ `tablePrefix`) |
+| `import_cfg_pick_json_sample` | Host: browser file picker → upload AppFile → return `fileId` (use when user names a local/Downloads path; **never** ask to paste JSON) |
+| `import_cfg_create_from_json_file` | JsonFileTableImportSetting from `fileId` (preferred), server `localFilePath`, or small `sampleJson` |
 | `import_cfg_propose_mapping` | Patch proposal (lean/full preference); read-only |
 | `import_cfg_apply_mapping_patch` | Apply patches + optional `tablePrefix`; sets `RollUpToParentNodeName` |
 | `import_cfg_reset_from_sample` | UI “Reset To Default Mapping” |
@@ -258,13 +259,15 @@ HITL on every durable write: **Preview → `ask_user` → `confirmed=true`**.
 
 ## 9. Skill playbook (SystemPrompt)
 
-1. **Analyze** sample → compact tree (root CreateTable; array children CreateTable; scalar objects Aggregate; sparse Ignore).
-2. **Propose** 1–2 plans (full vs lean) → `ask_user`.
-3. **`apply_mapping_patch`** → **`ensure_tables`** (`forceDrop` if schema changed) → **`test_import`**.
-4. Optional: tell user Workflow next step (66/76 `jsonImportSettingId` or 71 `restApiDbImportSettingId`).
-5. In dock: **`request_import_setting_reload`** after durable success.
+0. User has a local JSON file → **`import_cfg_pick_json_sample`** (upload) → **`create_from_json_file(fileId)`**. Do not ask to paste file contents. Client `C:\Users\…\Downloads\…` paths are not readable by the API unless it runs on that same machine — prefer pick/upload.
+1. **Analyze** → in chat show a **short structure tree** (node · Object/Array · suggested ProcessMode · reason). Never `ask_user` with only opaque “Standard / Full”.
+2. **Propose** → `ask_user` options that **name nodes** (e.g. products+variants CreateTable; images Ignore) + optional `open_editor_refine`.
+3. **`apply_mapping_patch`** → **`ensure_tables`** → **`test_import`**.
+4. **Editor handoff (recommended timing):** after `settingParameterId` exists and a plan is chosen (or user wants visual fine-tune) → **`import_cfg_open`**. Host opens Import Setting Editor and passes **`continueChatKey`** so the Configurator **inherits the same conversation**. Prefer open after create+patch so the left pane shows mapping UI while chat continues on the right.
+5. Optional Workflow bind (66/76 / 71).
+6. **`request_import_setting_reload`** when already in the editor after durable writes.
 
-Agent does **not** need the Import Setting UI for a complete delivery; `import_cfg_open` is optional human review.
+Headless delivery (no UI) remains valid; editor is for visual ProcessMode/column review, not a prerequisite to create.
 
 ---
 
@@ -344,3 +347,5 @@ List pages default dock **closed** (`defaultOpen={false}`); editors default **op
 | Date | Note |
 |------|------|
 | 2026-12-07 | Initial design + implementation: dedicated agent, summary tools, JSON/API write path, docks, Workflow 66/76 + importPaths Path C, Excel Phase 2 list/get/test, V107 seed. |
+| 2026-12-07 | `import_cfg_pick_json_sample` host upload; create supports `localFilePath`; prompt forbids paste-for-file. |
+| 2026-12-07 | Richer mapping ask_user (node tree); `import_cfg_open` continues chat via `continueChatKey` into Import Setting Editor. |

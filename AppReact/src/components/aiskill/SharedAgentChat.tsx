@@ -2251,8 +2251,9 @@ const SharedAgentChat: React.FC<Props> = ({
     const dockListGap = dockCompact ? 'gap-2' : 'gap-3';
     const dockComposerWrap = dockCompact ? 'px-2 pb-2 pt-1 shrink-0 w-full' : 'px-6 pb-2 pt-1 shrink-0 w-full max-w-3xl mx-auto';
     const dockComposerBox = dockCompact
-        ? `relative min-h-[52px] px-2.5 pt-1.5 pb-1.5 rounded-[8px] border ${theme.inputBox}`
+        ? `relative min-h-[72px] px-2.5 pt-1.5 pb-1.5 rounded-[8px] border ${theme.inputBox}`
         : `relative min-h-[100px] px-3 pt-2 pb-2 rounded-[8px] border ${theme.inputBox}`;
+    const dockComposerMinPx = dockCompact ? 48 : 56;
     const dockIconBtn = dockCompact ? 'w-6 h-6 rounded-[4px] text-xs' : 'w-8 h-8 rounded-[4px] text-sm';
     const showChatColumn = !dockCompact || dockSection === 'chat';
     const showDockSectionPanel = dockCompact && dockSection !== 'chat';
@@ -2268,10 +2269,11 @@ const SharedAgentChat: React.FC<Props> = ({
         const ta = composerRef.current;
         if (!ta) return;
         ta.style.height = 'auto';
-        const next = Math.min(ta.scrollHeight, 200);
+        // Dock compact used to collapse to ~1 line at the bottom of min-h box (looked "locked").
+        const next = Math.max(dockComposerMinPx, Math.min(ta.scrollHeight, 200));
         ta.style.height = next + 'px';
         ta.style.overflowY = ta.scrollHeight > 200 ? 'auto' : 'hidden';
-    }, [input]);
+    }, [input, dockComposerMinPx]);
 
     const startToolsResize = (e: React.PointerEvent<HTMLDivElement>) => {
         e.preventDefault();
@@ -2913,11 +2915,12 @@ const SharedAgentChat: React.FC<Props> = ({
                 </div>
 
                 <div className={dockComposerWrap}>
-                    <div className={`flex items-end gap-1.5 ${dockComposerBox}${composerFocus ? ' ring-1' : ''}`}>
+                    <div className={`flex items-stretch gap-1.5 ${dockComposerBox}${composerFocus ? ' ring-1' : ''}`}>
                     <textarea
                         ref={composerRef}
-                        className={`w-1 flex-auto px-0 py-1 ${dockMsgCls} bg-transparent border-0 focus:outline-none resize-none`}
-                        rows={dockCompact ? 1 : 2}
+                        className={`w-1 flex-auto self-stretch px-0 py-1 ${dockMsgCls} bg-transparent border-0 focus:outline-none resize-none`}
+                        style={{ minHeight: dockComposerMinPx }}
+                        rows={dockCompact ? 2 : 2}
                         value={input}
                         placeholder={historyReady ? 'Type your request here...' : 'Loading conversation…'}
                         onChange={e => setInput(e.target.value)}
@@ -2926,7 +2929,7 @@ const SharedAgentChat: React.FC<Props> = ({
                         onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
                         disabled={blocked}
                     />
-                    <div className="flex items-center gap-1 shrink-0 pb-0.5">
+                    <div className="flex items-center gap-1 shrink-0 self-end pb-0.5">
                     <MicButton
                         onTranscript={t => {
                             setInput(prev => (prev ? `${prev} ${t}` : t));

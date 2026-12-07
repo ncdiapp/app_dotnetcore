@@ -14,6 +14,8 @@ const CONFIG_DOCK_MAX = 720;
 
 export type ImportConfiguratorLayoutProps = {
   scope: string;
+  /** Inherit Configurator chat when navigating list → editor via agent. */
+  continueChatKey?: string | null;
   banner?: string;
   hostContext: ImportHostContext;
   onReload?: () => void | Promise<void>;
@@ -25,6 +27,7 @@ export type ImportConfiguratorLayoutProps = {
 
 const ImportConfiguratorLayout: React.FC<ImportConfiguratorLayoutProps> = ({
   scope,
+  continueChatKey,
   banner,
   hostContext,
   onReload,
@@ -93,6 +96,7 @@ const ImportConfiguratorLayout: React.FC<ImportConfiguratorLayoutProps> = ({
           >
             <ImportConfiguratorDock
               scope={scope}
+              continueChatKey={continueChatKey}
               banner={banner}
               hostContext={hostContext}
               onReload={onReload}
@@ -105,7 +109,7 @@ const ImportConfiguratorLayout: React.FC<ImportConfiguratorLayoutProps> = ({
       ) : (
         <button
           type="button"
-          className={`flex-none w-9 h-full text-xs border-0 outline-none ${theme.mainContentSection} hover:opacity-80`}
+          className={`flex-none w-9 h-full text-xs border-0 border-l outline-none ${theme.mainContentSection} ${theme.inputBox} hover:opacity-80`}
           title="Show Configurator"
           aria-label="Show Configurator"
           onClick={() => setShowAgentDock(true)}

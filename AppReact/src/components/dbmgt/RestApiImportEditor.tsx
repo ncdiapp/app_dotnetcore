@@ -149,28 +149,38 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
   });
 
   const routeParams = React.useMemo(() => {
-    if (ignoreRouteParam || !param) return { importSettingId: null as number | null, jsonFileImportFromRoute: false };
+    if (ignoreRouteParam || !param) {
+      return {
+        importSettingId: null as number | null,
+        jsonFileImportFromRoute: false,
+        continueChatKey: null as string | null,
+      };
+    }
     try {
       const decoded = decodeURIComponent(param);
       const obj = JSON.parse(decoded);
       const idValue = obj.id ?? obj.Id ?? null;
       const asNumber = idValue == null ? NaN : Number(idValue);
       const jf = obj.jsonFileImport === true || obj.jsonFileImport === 'true';
+      const ck = obj.continueChatKey ?? obj.ContinueChatKey ?? null;
       return {
         importSettingId: Number.isNaN(asNumber) ? null : asNumber,
         jsonFileImportFromRoute: jf,
+        continueChatKey: typeof ck === 'string' && ck.trim() ? ck.trim() : null,
       };
     } catch {
       const asNumber = Number(param);
       return {
         importSettingId: Number.isNaN(asNumber) ? null : asNumber,
         jsonFileImportFromRoute: false,
+        continueChatKey: null as string | null,
       };
     }
   }, [param, ignoreRouteParam]);
 
   const importSettingId = importSettingIdProp ?? routeParams.importSettingId;
   const jsonFileImportFromRoute = jsonFileImportProp || routeParams.jsonFileImportFromRoute;
+  const continueChatKey = routeParams.continueChatKey;
 
   const loadData = useCallback(async () => {
     if (importSettingId == null) {
@@ -653,6 +663,7 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
   return (
     <ImportConfiguratorLayout
       scope={importScope}
+      continueChatKey={continueChatKey}
       banner={pageTitle}
       hostContext={{
         surface: 'import-setting',

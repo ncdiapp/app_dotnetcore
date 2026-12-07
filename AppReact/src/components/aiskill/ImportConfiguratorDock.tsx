@@ -3,10 +3,14 @@
  * HostContext: surface=import-setting, kind=json|api|excel, settingParameterId, dataSourceId, tablePrefix.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSelector } from 'react-redux';
+import type { RootState } from '../../redux/store';
 import { useTheme } from '../../redux/hooks/useTheme';
 import { useAlertConfirm } from '../common/AlertConfirmProvider';
 import { useTabNavigation } from '../../redux/hooks/useTabNavigation';
 import { genericAgentSvc } from '../../webapi/genericAgentSvc';
+import FileUploader from '../common/FileUploader';
+import type { DataImageUploadResult } from '../../webapi/dataImageUploadSvc';
 import AgentUiChatHost from './AgentUiChatHost';
 
 export const IMPORT_CONFIG_SKILL_KEY = 'app-import-configurator';
@@ -26,6 +30,11 @@ export type ImportHostContext = {
 export type ImportConfiguratorDockProps = {
   /** Stable chat scope, e.g. import:json:58, import:api:123, import:list:json, import:excel:9 */
   scope: string;
+  /**
+   * When opening the Import Setting editor from an existing Configurator chat (list → editor),
+   * pass the same AppGenericAgentSession.SessionKey so the conversation continues.
+   */
+  continueChatKey?: string | null;
   banner?: string;
   hostContext: ImportHostContext;
   onReload?: () => void | Promise<void>;
@@ -41,12 +50,21 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
   const [chatKey, setChatKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dirtyBusy, setDirtyBusy] = useState(false);
+  const [jsonUploadOpen, setJsonUploadOpen] = useState(false);
   const pendingReloadRef = useRef(false);
+  const uploadWaiterRef = useRef<{
+    resolve: (v: unknown) => void;
+  } | null>(null);
   const onReloadRef = useRef(props.onReload);
   onReloadRef.current = props.onReload;
   const isDirty = !!props.isDirty;
   const onSaveDirtyRef = useRef(props.onSaveDirty);
   onSaveDirtyRef.current = props.onSaveDirty;
+
+  const publicFileFolderId = useSelector((state: RootState) => {
+    const raw = state.userSession?.userContext?.DictAppSetup?.PublicFileFolderId;
+    return raw != null && raw !== '' ? Number(raw) : undefined;
+  });
 
   const banner =
     props.banner ||
@@ -57,12 +75,21 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
         ? `Excel ${props.hostContext.dataSetId}`
         : props.scope);
 
+  const chatKeyRef = useRef<string | null>(null);
+  chatKeyRef.current = chatKey;
+
   useEffect(() => {
     let cancelled = false;
     setChatKey(null);
     setError(null);
     (async () => {
       try {
+        // Inherit prior list/work chat when editor was opened via import_cfg_open.
+        const continued = (props.continueChatKey || '').trim();
+        if (continued) {
+          if (!cancelled) setChatKey(continued);
+          return;
+        }
         const key = await genericAgentSvc.EnsureImportConfigChat(props.scope);
         if (!cancelled) setChatKey(key);
       } catch (e: any) {
@@ -72,7 +99,7 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
     return () => {
       cancelled = true;
     };
-  }, [props.scope]);
+  }, [props.scope, props.continueChatKey]);
 
   const hostContextJson = useMemo(() => {
     const h = props.hostContext || {};
@@ -88,6 +115,13 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
     });
   }, [props.hostContext]);
 
+  const finishUploadWait = useCallback((payload: unknown) => {
+    const waiter = uploadWaiterRef.current;
+    uploadWaiterRef.current = null;
+    setJsonUploadOpen(false);
+    if (waiter) waiter.resolve(payload);
+  }, []);
+
   const handleHostTool = useCallback(
     async (toolName: string, args: any) => {
       if (toolName === 'request_import_setting_reload') {
@@ -97,25 +131,49 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
         pendingReloadRef.current = true;
         return { ok: true, deferredPrompt: true };
       }
+      if (toolName === 'import_cfg_pick_json_sample' || toolName === 'import_cfg_upload_json_file') {
+        if (uploadWaiterRef.current) {
+          return { ok: false, error: 'Another file upload is already in progress.' };
+        }
+        return await new Promise<unknown>((resolve) => {
+          uploadWaiterRef.current = { resolve };
+          setJsonUploadOpen(true);
+        });
+      }
       if (toolName === 'import_cfg_open') {
         const kind = String(args?.kind || props.hostContext.kind || 'json').toLowerCase();
         const id = Number(args?.settingParameterId ?? args?.dataSetId ?? 0);
         if (!id || Number.isNaN(id)) {
           return { ok: false, error: 'settingParameterId / dataSetId required.' };
         }
+        const continueChatKey = chatKeyRef.current || undefined;
         try {
           if (kind === 'excel') {
-            addTabAndNavigate('excel-table-import-editor', `Excel Import ${id}`, { id }, true);
+            addTabAndNavigate(
+              'excel-table-import-editor',
+              `Excel Import ${id}`,
+              { id, continueChatKey },
+              true,
+            );
           } else {
             const jsonFileImport = kind === 'json';
             addTabAndNavigate(
               'rest-api-import-editor',
               jsonFileImport ? `JSON Import ${id}` : `API Import ${id}`,
-              { id, jsonFileImport },
+              { id, jsonFileImport, continueChatKey },
               true,
             );
           }
-          return { ok: true, opened: true, kind, id };
+          return {
+            ok: true,
+            opened: true,
+            kind,
+            id,
+            continuedChat: !!continueChatKey,
+            note: continueChatKey
+              ? 'Editor opened with the same Configurator conversation.'
+              : 'Editor opened; conversation may start fresh if no prior chat key.',
+          };
         } catch (e: any) {
           return { ok: false, error: e?.message || 'Could not open editor.' };
         }
@@ -123,6 +181,23 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
       return { ok: false, error: `${toolName} is not an Import Setting host tool.` };
     },
     [addTabAndNavigate, props.hostContext.kind],
+  );
+
+  const handleJsonUploaded = useCallback(
+    (result: DataImageUploadResult) => {
+      const fileId = result.FileId;
+      if (fileId == null) {
+        finishUploadWait({ ok: false, error: 'Upload did not return a FileId.' });
+        return;
+      }
+      finishUploadWait({
+        ok: true,
+        fileId: Number(fileId),
+        fileName: result.FileOrgPath || result.ResultMessage || undefined,
+        next: 'Call import_cfg_create_from_json_file with this fileId (preview → ask_user → confirmed=true).',
+      });
+    },
+    [finishUploadWait],
   );
 
   const handleRunComplete = useCallback(() => {
@@ -236,6 +311,24 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
           />
         )}
       </div>
+
+      <FileUploader
+        isOpen={jsonUploadOpen}
+        onClose={() => {
+          if (uploadWaiterRef.current) {
+            finishUploadWait({ ok: false, cancelled: true, error: 'User cancelled file upload.' });
+          } else {
+            setJsonUploadOpen(false);
+          }
+        }}
+        mode="appFile"
+        appFileCallingFrom="File"
+        targetFolderId={publicFileFolderId}
+        accept=".json,application/json,text/json,*/*"
+        title="Upload JSON sample for Import Setting"
+        queueLimit={1}
+        onUploaded={handleJsonUploaded}
+      />
     </div>
   );
 };

@@ -593,7 +593,6 @@ const ExcelDataImportManagement: React.FC<ExcelDataImportManagementProps> = (pro
       banner="Excel Import Settings"
       hostContext={{ surface: 'import-setting', kind: 'excel', mode: 'list' }}
       onReload={loadData}
-      defaultOpen={false}
     >
     <div className="w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden">
       <input

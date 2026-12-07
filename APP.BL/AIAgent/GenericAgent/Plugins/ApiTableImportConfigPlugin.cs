@@ -256,13 +256,39 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
+        [AgentTool("import_cfg_pick_json_sample",
+            "Host tool: open the browser file picker, upload a JSON sample as AppFile, return fileId. " +
+            "USE THIS when the user names a local file / Downloads path — do NOT ask them to paste JSON. " +
+            "Then call import_cfg_create_from_json_file(fileId=...). Only works inside Import Configurator dock.")]
+        public async Task<string> PickJsonSample(AgentToolContext context = null)
+        {
+            var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
+            if (callbacks?.OnHostTool == null)
+                return ApiIntegrationConfigBL.Fail(
+                    "File picker only works inside the Import Setting Configurator dock. Ask the user to open JSON File Import (or the editor) so the dock can upload, or pass an existing AppFile fileId.");
+            var evt = new FormHostToolEvent
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                ToolName = "import_cfg_pick_json_sample",
+                ArgsJson = "{}"
+            };
+            try
+            {
+                var result = await callbacks.OnHostTool(evt).ConfigureAwait(false);
+                return string.IsNullOrWhiteSpace(result) ? ApiIntegrationConfigBL.Fail("Empty host result.") : result;
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
         [AgentTool("import_cfg_create_from_json_file",
-            "Create JsonFileTableImportSetting from uploaded fileId or pasted sampleJson (keep sample small). " +
-            "Optional tablePrefix (default JsonImport), dataSourceId. Preview → ask_user → confirmed=true.")]
+            "Create JsonFileTableImportSetting from AppFile fileId (preferred after import_cfg_pick_json_sample), " +
+            "or localFilePath readable on the APP server, or small sampleJson. " +
+            "Optional tablePrefix (default JsonImport), dataSourceId. Preview → ask_user → confirmed=true. Prefer fileId — never ask the user to paste multi-KB JSON.")]
         public string CreateFromJsonFile(
             AgentToolContext context = null,
-            [AgentParam("AppFile id of a JSON sample.")] int? fileId = null,
-            [AgentParam("Pasted sample JSON (prefer small sample, not 50MB).")] string sampleJson = null,
+            [AgentParam("AppFile id of a JSON sample (from import_cfg_pick_json_sample).")] int? fileId = null,
+            [AgentParam("Absolute path on the APP server machine (same host as API). Client Downloads paths usually fail — use pick tool instead.")] string localFilePath = null,
+            [AgentParam("Pasted sample JSON (keep small; prefer fileId).")] string sampleJson = null,
             [AgentParam("Staging TablePrefix (default JsonImport).")] string tablePrefix = null,
             [AgentParam("DataSourceRegisterId; default tenant default.")] int? dataSourceId = null,
             [AgentParam("Also create staging tables (default true).")] bool? createTables = null,
@@ -273,15 +299,31 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             _ = context;
             try
             {
-                if (!fileId.HasValue && string.IsNullOrWhiteSpace(sampleJson))
-                    return ApiIntegrationConfigBL.Fail("Provide fileId or sampleJson.");
+                if (!fileId.HasValue && string.IsNullOrWhiteSpace(sampleJson) && string.IsNullOrWhiteSpace(localFilePath))
+                    return ApiIntegrationConfigBL.Fail("Provide fileId (preferred), localFilePath on server, or sampleJson. For browser files call import_cfg_pick_json_sample first.");
+
+                if (string.IsNullOrWhiteSpace(sampleJson) && !fileId.HasValue && !string.IsNullOrWhiteSpace(localFilePath))
+                {
+                    var path = localFilePath.Trim().Trim('"');
+                    if (!System.IO.File.Exists(path))
+                        return ApiIntegrationConfigBL.Fail(
+                            "localFilePath not found on the APP server: " + path
+                            + ". Browser/client paths (e.g. C:\\Users\\…\\Downloads) are not readable unless API runs on that same machine. Call import_cfg_pick_json_sample to upload instead.");
+                    var fi = new System.IO.FileInfo(path);
+                    if (fi.Length > 500_000)
+                        return ApiIntegrationConfigBL.Fail(
+                            "File is " + fi.Length + " bytes (>500KB). For large JSON: import_cfg_pick_json_sample (upload) then create_from_json_file(fileId), or use a smaller structure sample.");
+                    sampleJson = System.IO.File.ReadAllText(path);
+                }
+
                 if (!string.IsNullOrWhiteSpace(sampleJson) && sampleJson.Length > 500_000)
-                    return ApiIntegrationConfigBL.Fail("sampleJson too large (>500KB). Upload a small sample file or trim the sample.");
+                    return ApiIntegrationConfigBL.Fail("sampleJson too large (>500KB). Upload via import_cfg_pick_json_sample then create with fileId.");
 
                 var preview = new
                 {
                     action = "create_json_file_table_import_setting",
                     fileId,
+                    localFilePath = string.IsNullOrWhiteSpace(localFilePath) ? null : localFilePath.Trim().Trim('"'),
                     hasSampleJson = !string.IsNullOrWhiteSpace(sampleJson),
                     sampleChars = sampleJson?.Length ?? 0,
                     tablePrefix = string.IsNullOrWhiteSpace(tablePrefix) ? "JsonImport" : tablePrefix.Trim(),
@@ -365,7 +407,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("import_cfg_propose_mapping",
             "Propose ProcessMode patches from current mapping + optional preference (lean/minimal/full). " +
-            "Returns patch array only — show user, then import_cfg_apply_mapping_patch. Read-only (no write).")]
+            "Returns patch array with node + reason. BEFORE ask_user: show a short tree in chat " +
+            "(node / kind / suggested mode) — never only two opaque plan labels. ask_user options must name nodes " +
+            "(e.g. products+variants CreateTable; images Ignore) and may include open_editor_refine. Read-only.")]
         public string ProposeMapping(
             AgentToolContext context = null,
             [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
@@ -741,7 +785,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("import_cfg_open",
-            "Host tool: ask the Import Setting editor to navigate/open a setting (kind=json|api|excel). Works inside Import Configurator dock; soft-fails elsewhere.")]
+            "Host tool: open the Import Setting EDITOR for an existing setting (kind=json|api|excel) and continue the SAME Configurator chat. " +
+            "Call AFTER create + chosen mapping plan (or when user asks to refine ProcessMode visually). Do not open before a settingParameterId exists.")]
         public async Task<string> OpenImportSetting(
             AgentToolContext context = null,
             [AgentParam("SettingParameterId (JSON/API) or Excel dataSetId.")] int? settingParameterId = null,

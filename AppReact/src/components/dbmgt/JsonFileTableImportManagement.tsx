@@ -398,7 +398,6 @@ const JsonFileTableImportManagement: React.FC<JsonFileTableImportManagementProps
       banner="JSON File Import Settings"
       hostContext={{ surface: 'import-setting', kind: 'json', mode: 'list' }}
       onReload={loadData}
-      defaultOpen={false}
     >
     <div className="w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden">
       <div className={`flex items-center justify-between px-3 py-2 mb-1 ${theme.mainContentSection}`}>
