@@ -57,16 +57,16 @@ INSERT INTO @Tools VALUES
  N'Create ApiTableImportSetting from API Operation. Preview → ask_user → confirmed=true.',
  N'{"type":"object","properties":{"apiOperationId":{"type":"integer"},"importToExistingTable":{"type":"boolean"},"createTables":{"type":"boolean"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["apiOperationId"]}'),
 (N'import_cfg_pick_json_sample', N'PickJsonSample', 42,
- N'Host tool: open browser file picker, upload JSON as AppFile, return fileId. When user names a local/Downloads file, call THIS — never ask to paste JSON. Then import_cfg_create_from_json_file(fileId).',
- N'{"type":"object","properties":{}}'),
+ N'Resolve JSON sample. Pass suggestedPath when user gave an absolute path: if APP server can read it, returns localFilePath (no upload dialog); else opens browser picker with file-name hint (browsers cannot auto-select from a path). Never ask to paste JSON. Then create_from_json_file(fileId or localFilePath).',
+ N'{"type":"object","properties":{"suggestedPath":{"type":"string"}}}'),
 (N'import_cfg_create_from_json_file', N'CreateFromJsonFile', 45,
- N'Create JsonFileTableImportSetting from fileId (preferred after pick), localFilePath on APP server, or small sampleJson. Preview → ask_user → confirmed=true.',
+ N'Create blank JsonFileTableImportSetting from fileId (preferred after pick), localFilePath, or sampleJson. Preview → ask_user → confirmed=true. ask_user: omit Table Prefix; confirm label = Confirm & Start Creating Import Setting (+ Cancel).',
  N'{"type":"object","properties":{"fileId":{"type":"integer"},"localFilePath":{"type":"string"},"sampleJson":{"type":"string"},"tablePrefix":{"type":"string"},"dataSourceId":{"type":"integer"},"createTables":{"type":"boolean"},"actionCode":{"type":"string"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}}}'),
 (N'import_cfg_propose_mapping', N'ProposeMapping', 50,
- N'Propose ProcessMode patches. BEFORE ask_user show node tree (node/kind/mode) in chat — not opaque Standard/Full labels. Options must name nodes; optional open_editor_refine. Then apply_mapping_patch.',
+ N'Propose ProcessMode patches. Used AFTER the Open-editor vs Auto-suggest gate (or when already in editor). ask_user options must be 2–3 concrete node-named plans; last option may be configure-myself when in editor. Do NOT mix Open-editor into this ask.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"preference":{"type":"string"}},"required":["settingParameterId"]}'),
 (N'import_cfg_apply_mapping_patch', N'ApplyMappingPatch', 55,
- N'Apply mapping patches (processMode, rollUpToParentNodeName, tablePrefix, columns). Preview → ask_user → confirmed=true.',
+ N'Apply mapping patches. After user picks a mapping plan via ask_user, call with confirmed=true immediately — do NOT ask Confirm Mapping Patches again.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"patchesJson":{"type":"string"},"tablePrefix":{"type":"string"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["settingParameterId"]}'),
 (N'import_cfg_reset_from_sample', N'ResetFromSample', 60,
  N'Regenerate SchemaDataSetMapping from JsonSampleData. Preview → ask_user → confirmed=true.',
@@ -84,11 +84,11 @@ INSERT INTO @Tools VALUES
  N'Test import JSON (sample/filePath/folderPath) or API (query/path). Writes tables. Preview → ask_user → confirmed=true.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"queryParamsJson":{"type":"string"},"pathParamsJson":{"type":"string"},"filePath":{"type":"string"},"folderPath":{"type":"string"},"ftpUserName":{"type":"string"},"ftpPassword":{"type":"string"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["settingParameterId"]}'),
 (N'import_cfg_open', N'OpenImportSetting', 85,
- N'Open Import Setting EDITOR after setting exists; continues same Configurator chat. Prefer after create + mapping choice (or user asks to refine visually).',
+ N'Open Import Setting EDITOR from list after Open-editor gate. On handedOff=true STOP list run — editor dock auto-continues mapping plans. Do NOT call when mode=editor / editorAlreadyOpen.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"kind":{"type":"string"}}}'),
 (N'request_import_setting_reload', N'RequestImportSettingReload', 90,
- N'Host tool: reload Import Setting editor after durable writes. Soft no-op outside dock.',
- N'{"type":"object","properties":{}}'),
+ N'Host tool: after durable writes. On mode=list refreshes Import Setting management list immediately (call right after create). On mode=editor prompts editor reload.',
+ N'{"type":"object","properties":{"immediate":{"type":"boolean"}}}'),
 (N'import_cfg_list_excel_settings', N'ListExcelSettings', 100,
  N'List Excel table Import Settings. Read-only. Phase 2.',
  N'{"type":"object","properties":{"take":{"type":"integer"},"flatOnly":{"type":"boolean"}}}'),
@@ -137,24 +137,38 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 ✓ NEVER request or dump full SchemaDataSetMapping (multi-MB). Use import_cfg_get_mapping_summary / analyze_sample / list_staging_tables only.
 ✓ Inspect first: list_settings / get_setting / analyze_sample / get_mapping_summary
 ✓ Every durable write: call without confirmed (preview) → ask_user → confirmed=true
+  EXCEPTION — mapping plan: after user picks a concrete table/mapping plan via ask_user, call import_cfg_apply_mapping_patch(..., confirmed=true) immediately. NEVER ask a second time "Confirm Mapping Patches".
 ✓ Aggregate To Parent MUST set rollUpToParentNodeName (parent node path) via apply_mapping_patch
-✓ From a user file / Downloads path: call import_cfg_pick_json_sample (browser upload → fileId) then import_cfg_create_from_json_file(fileId). NEVER ask the user to paste JSON content.
+✗ Do not ask_user Confirm Mapping Patches when the user just chose the mapping plan
+
+✓ From a user absolute path (C:\… or /…): call import_cfg_pick_json_sample(suggestedPath=that path). If result has localFilePath (server-disk), create_from_json_file(localFilePath). If picker opened / fileId returned, create_from_json_file(fileId). NEVER ask to paste JSON.
+✓ Create confirm ask_user: do NOT mention Table Prefix (user cannot change it here). Confirm option label MUST be exactly: Confirm & Start Creating Import Setting (plus Cancel). Question: ready to create a blank JSON Import Setting from the sample file — no Prefix parenthetical.
 ✓ Keep JsonSampleData small; bulk test uses filePath/folderPath — do not paste 50MB into sample
 ✓ Drop / forceDrop / full test: always NeedsConfirm
 ✗ Do not invent setting ids — read tools or ask_user
 ✗ Do not claim success unless tool returned ok=true
 ✗ Do not ask_user for pasted file contents when import_cfg_pick_json_sample is available
+✗ Do not call pick without suggestedPath when the user already gave a full path
+✗ Do not show (Table Prefix: …) on create confirm when options are only Confirm/Cancel
 
 ━━━ PLAYBOOK ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-0) User has a local JSON file → import_cfg_pick_json_sample → create_from_json_file(fileId) → …
-1) Analyze sample (import_cfg_analyze_sample / get_mapping_summary). In chat, show a SHORT structure tree: node · Object/Array · suggested ProcessMode · one-line reason. Do NOT ask_user with only "Standard" vs "Full".
-2) propose_mapping → ask_user with CONCRETE options that name nodes (e.g. "products+variants+options CreateTable; images Ignore") plus optional "open_editor_refine".
-3) apply_mapping_patch → ensure_tables (forceDrop if recreating) → test_import
-4) Editor handoff: AFTER settingParameterId exists and a plan is chosen (or user asks to fine-tune), call import_cfg_open(kind=json|api) — dock opens Import Setting Editor and CONTINUES this same chat. Prefer open after create+patch so the left pane shows the mapping UI while you keep configuring.
-5) Optional: Workflow next step (JSON 66/76 jsonImportSettingId; API 71 restApiDbImportSettingId)
-6) request_import_setting_reload after durable writes when already in the editor
+0) User has a local JSON path → import_cfg_pick_json_sample(suggestedPath) → create_from_json_file(localFilePath or fileId) → …
+1) After successful create: if HostContext.mode=list, call request_import_setting_reload immediately so the left management LIST shows the new item. Then briefly note structure (node · Array/Object). Do NOT dump many mapping plans yet.
+2) GATE (exactly 2 options) — only when HostContext.mode=list / editor not open:
+   ask_user:
+   A) Open Import Setting Editor — visual mapping UI
+   B) Auto-suggest mapping here — stay in chat, apply agent recommendations
+   Keep this ask CLEAN: only these two choices (no multi-table plans yet).
+3A) If user chose A (open editor):
+   call import_cfg_open(kind=json|api). On handedOff=true STOP this list run (editor Configurator auto-continues with mapping plans). Do not call more tools on the list after open.
+3B) If user chose B (auto-suggest) OR HostContext.mode=editor already:
+   propose_mapping → ask_user with 2–3 BEST concrete node-named plans only (no "Open Import Setting Editor" option). If already in editor, last option may be "I''ll configure myself in the left pane".
+4) User picked a mapping plan → apply_mapping_patch(confirmed=true) immediately (skip Confirm Mapping Patches) → ensure_tables → test_import
 
-HostContext may include surface=import-setting, kind=json|api|excel, settingParameterId, dataSourceId, tablePrefix.',
+5) Optional: Workflow next step (JSON 66/76 jsonImportSettingId; API 71 restApiDbImportSettingId)
+6) request_import_setting_reload after durable writes: always after create on list; also after patches when already in the editor
+
+HostContext: surface=import-setting, mode=list|editor, editorAlreadyOpen, kind=json|api|excel, settingParameterId, dataSourceId, tablePrefix.',
     3, 1, 25, 1,
     80000, 60000, 8000, 10,
     40, N'Interactive', 1
@@ -172,24 +186,38 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 ✓ NEVER request or dump full SchemaDataSetMapping (multi-MB). Use import_cfg_get_mapping_summary / analyze_sample / list_staging_tables only.
 ✓ Inspect first: list_settings / get_setting / analyze_sample / get_mapping_summary
 ✓ Every durable write: call without confirmed (preview) → ask_user → confirmed=true
+  EXCEPTION — mapping plan: after user picks a concrete table/mapping plan via ask_user, call import_cfg_apply_mapping_patch(..., confirmed=true) immediately. NEVER ask a second time "Confirm Mapping Patches".
 ✓ Aggregate To Parent MUST set rollUpToParentNodeName (parent node path) via apply_mapping_patch
-✓ From a user file / Downloads path: call import_cfg_pick_json_sample (browser upload → fileId) then import_cfg_create_from_json_file(fileId). NEVER ask the user to paste JSON content.
+✗ Do not ask_user Confirm Mapping Patches when the user just chose the mapping plan
+
+✓ From a user absolute path (C:\… or /…): call import_cfg_pick_json_sample(suggestedPath=that path). If result has localFilePath (server-disk), create_from_json_file(localFilePath). If picker opened / fileId returned, create_from_json_file(fileId). NEVER ask to paste JSON.
+✓ Create confirm ask_user: do NOT mention Table Prefix (user cannot change it here). Confirm option label MUST be exactly: Confirm & Start Creating Import Setting (plus Cancel). Question: ready to create a blank JSON Import Setting from the sample file — no Prefix parenthetical.
 ✓ Keep JsonSampleData small; bulk test uses filePath/folderPath — do not paste 50MB into sample
 ✓ Drop / forceDrop / full test: always NeedsConfirm
 ✗ Do not invent setting ids — read tools or ask_user
 ✗ Do not claim success unless tool returned ok=true
 ✗ Do not ask_user for pasted file contents when import_cfg_pick_json_sample is available
+✗ Do not call pick without suggestedPath when the user already gave a full path
+✗ Do not show (Table Prefix: …) on create confirm when options are only Confirm/Cancel
 
 ━━━ PLAYBOOK ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-0) User has a local JSON file → import_cfg_pick_json_sample → create_from_json_file(fileId) → …
-1) Analyze sample (import_cfg_analyze_sample / get_mapping_summary). In chat, show a SHORT structure tree: node · Object/Array · suggested ProcessMode · one-line reason. Do NOT ask_user with only "Standard" vs "Full".
-2) propose_mapping → ask_user with CONCRETE options that name nodes (e.g. "products+variants+options CreateTable; images Ignore") plus optional "open_editor_refine".
-3) apply_mapping_patch → ensure_tables (forceDrop if recreating) → test_import
-4) Editor handoff: AFTER settingParameterId exists and a plan is chosen (or user asks to fine-tune), call import_cfg_open(kind=json|api) — dock opens Import Setting Editor and CONTINUES this same chat. Prefer open after create+patch so the left pane shows the mapping UI while you keep configuring.
-5) Optional: Workflow next step (JSON 66/76 jsonImportSettingId; API 71 restApiDbImportSettingId)
-6) request_import_setting_reload after durable writes when already in the editor
+0) User has a local JSON path → import_cfg_pick_json_sample(suggestedPath) → create_from_json_file(localFilePath or fileId) → …
+1) After successful create: if HostContext.mode=list, call request_import_setting_reload immediately so the left management LIST shows the new item. Then briefly note structure (node · Array/Object). Do NOT dump many mapping plans yet.
+2) GATE (exactly 2 options) — only when HostContext.mode=list / editor not open:
+   ask_user:
+   A) Open Import Setting Editor — visual mapping UI
+   B) Auto-suggest mapping here — stay in chat, apply agent recommendations
+   Keep this ask CLEAN: only these two choices (no multi-table plans yet).
+3A) If user chose A (open editor):
+   call import_cfg_open(kind=json|api). On handedOff=true STOP this list run (editor Configurator auto-continues with mapping plans). Do not call more tools on the list after open.
+3B) If user chose B (auto-suggest) OR HostContext.mode=editor already:
+   propose_mapping → ask_user with 2–3 BEST concrete node-named plans only (no "Open Import Setting Editor" option). If already in editor, last option may be "I''ll configure myself in the left pane".
+4) User picked a mapping plan → apply_mapping_patch(confirmed=true) immediately (skip Confirm Mapping Patches) → ensure_tables → test_import
 
-HostContext may include surface=import-setting, kind=json|api|excel, settingParameterId, dataSourceId, tablePrefix.',
+5) Optional: Workflow next step (JSON 66/76 jsonImportSettingId; API 71 restApiDbImportSettingId)
+6) request_import_setting_reload after durable writes: always after create on list; also after patches when already in the editor
+
+HostContext: surface=import-setting, mode=list|editor, editorAlreadyOpen, kind=json|api|excel, settingParameterId, dataSourceId, tablePrefix.',
     IsActive = 1,
     MaxToolResultChars = 8000
 WHERE AgentCode = N'app-import-configurator';

@@ -783,6 +783,7 @@ const ExcelTableImportEditor: React.FC<ExcelTableImportEditorProps> = (props) =>
       banner={`Excel Import: ${dto.Name || dataSetId || ''}`}
       hostContext={{
         surface: 'import-setting',
+        mode: 'editor',
         kind: 'excel',
         dataSetId,
         settingParameterId: dataSetId,

@@ -12,8 +12,18 @@ import { genericAgentSvc } from '../../webapi/genericAgentSvc';
 import FileUploader from '../common/FileUploader';
 import type { DataImageUploadResult } from '../../webapi/dataImageUploadSvc';
 import AgentUiChatHost from './AgentUiChatHost';
+import {
+  consumeImportConfigChatHandoff,
+  stashImportConfigChatHandoff,
+} from './importConfigChatHandoff';
 
 export const IMPORT_CONFIG_SKILL_KEY = 'app-import-configurator';
+
+const EDITOR_AUTO_CONTINUE =
+  'Import Setting Editor is open. Propose 2-3 best mapping plans via ask_user (node-named). ' +
+  'Last option: I will configure myself in the editor. Do not offer Open Import Setting Editor again. ' +
+  'When the user picks a plan, call import_cfg_apply_mapping_patch with confirmed=true immediately — ' +
+  'do not ask Confirm Mapping Patches again.';
 
 export type ImportHostContext = {
   surface?: string;
@@ -24,7 +34,8 @@ export type ImportHostContext = {
   actionCode?: string | null;
   dataSourceId?: number | null;
   tablePrefix?: string | null;
-  mode?: string | null;
+  /** 'list' = management page; 'editor' = Import Setting editor already open (do not offer open). */
+  mode?: 'list' | 'editor' | string | null;
 };
 
 export type ImportConfiguratorDockProps = {
@@ -51,6 +62,8 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
   const [error, setError] = useState<string | null>(null);
   const [dirtyBusy, setDirtyBusy] = useState(false);
   const [jsonUploadOpen, setJsonUploadOpen] = useState(false);
+  const [uploadHint, setUploadHint] = useState<string | null>(null);
+  const [autoContinueMessage, setAutoContinueMessage] = useState<string | null>(null);
   const pendingReloadRef = useRef(false);
   const uploadWaiterRef = useRef<{
     resolve: (v: unknown) => void;
@@ -82,12 +95,21 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
     let cancelled = false;
     setChatKey(null);
     setError(null);
+    setAutoContinueMessage(null);
     (async () => {
       try {
-        // Inherit prior list/work chat when editor was opened via import_cfg_open.
-        const continued = (props.continueChatKey || '').trim();
+        // Inherit prior list chat: route param first, then sessionStorage handoff from import_cfg_open.
+        const fromProp = (props.continueChatKey || '').trim();
+        const handoff = consumeImportConfigChatHandoff();
+        const continued = fromProp || (handoff.chatKey || '').trim();
         if (continued) {
-          if (!cancelled) setChatKey(continued);
+          if (!cancelled) {
+            setChatKey(continued);
+            // Agent-opened editor: keep proposing mapping plans in this dock.
+            if (fromProp || handoff.autoContinue) {
+              setAutoContinueMessage(EDITOR_AUTO_CONTINUE);
+            }
+          }
           return;
         }
         const key = await genericAgentSvc.EnsureImportConfigChat(props.scope);
@@ -103,15 +125,20 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
 
   const hostContextJson = useMemo(() => {
     const h = props.hostContext || {};
+    // list pages set mode:'list'; editors set mode:'editor'. Agent must not offer "open editor" when already editor.
+    const mode =
+      h.mode ||
+      (h.settingParameterId != null || h.dataSetId != null ? 'editor' : 'import-configurator');
     return JSON.stringify({
       surface: h.surface || 'import-setting',
-      mode: h.mode || 'import-configurator',
+      mode,
       kind: h.kind || undefined,
       settingParameterId: h.settingParameterId ?? undefined,
       dataSetId: h.dataSetId ?? undefined,
       actionCode: h.actionCode || undefined,
       dataSourceId: h.dataSourceId ?? undefined,
       tablePrefix: h.tablePrefix || undefined,
+      editorAlreadyOpen: mode === 'editor',
     });
   }, [props.hostContext]);
 
@@ -119,6 +146,7 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
     const waiter = uploadWaiterRef.current;
     uploadWaiterRef.current = null;
     setJsonUploadOpen(false);
+    setUploadHint(null);
     if (waiter) waiter.resolve(payload);
   }, []);
 
@@ -128,6 +156,16 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
         if (!onReloadRef.current) {
           return { ok: false, error: 'Reload is not wired on this host.' };
         }
+        const mode = String(props.hostContext.mode || '').toLowerCase();
+        // List/management page: refresh immediately so the new row appears (do not wait for run end / confirm).
+        if (mode === 'list' || args?.immediate === true) {
+          try {
+            await onReloadRef.current();
+            return { ok: true, reloaded: true, immediate: true, surface: 'list' };
+          } catch (e: any) {
+            return { ok: false, error: e?.message || 'List reload failed.' };
+          }
+        }
         pendingReloadRef.current = true;
         return { ok: true, deferredPrompt: true };
       }
@@ -135,8 +173,18 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
         if (uploadWaiterRef.current) {
           return { ok: false, error: 'Another file upload is already in progress.' };
         }
+        const suggested =
+          typeof args?.suggestedPath === 'string'
+            ? args.suggestedPath.trim()
+            : typeof args?.localFilePath === 'string'
+              ? args.localFilePath.trim()
+              : '';
+        const fileName = suggested
+          ? suggested.replace(/^.*[\\/]/, '') || suggested
+          : '';
         return await new Promise<unknown>((resolve) => {
           uploadWaiterRef.current = { resolve };
+          setUploadHint(fileName || null);
           setJsonUploadOpen(true);
         });
       }
@@ -146,13 +194,40 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
         if (!id || Number.isNaN(id)) {
           return { ok: false, error: 'settingParameterId / dataSetId required.' };
         }
-        const continueChatKey = chatKeyRef.current || undefined;
+        const hostId = Number(
+          props.hostContext.settingParameterId ?? props.hostContext.dataSetId ?? 0,
+        );
+        const hostMode = String(props.hostContext.mode || '').toLowerCase();
+        const alreadyOnThisEditor =
+          hostMode === 'editor' &&
+          hostId > 0 &&
+          hostId === id &&
+          (!props.hostContext.kind ||
+            String(props.hostContext.kind).toLowerCase() === kind ||
+            (kind === 'excel' && String(props.hostContext.kind).toLowerCase() === 'excel'));
+        if (alreadyOnThisEditor) {
+          return {
+            ok: true,
+            opened: false,
+            alreadyOpen: true,
+            kind,
+            id,
+            note: 'Import Setting editor is already open on the left. Do not offer "open editor" again; refine mapping in chat or tell the user to use the left pane.',
+          };
+        }
+        const continueChatKey =
+          (chatKeyRef.current || '').trim() ||
+          (genericAgentSvc.currentChatSessionKey || '').trim() ||
+          undefined;
+        if (continueChatKey) {
+          stashImportConfigChatHandoff(continueChatKey, true);
+        }
         try {
           if (kind === 'excel') {
             addTabAndNavigate(
               'excel-table-import-editor',
               `Excel Import ${id}`,
-              { id, continueChatKey },
+              { id, continueChatKey: continueChatKey || undefined },
               true,
             );
           } else {
@@ -160,18 +235,19 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
             addTabAndNavigate(
               'rest-api-import-editor',
               jsonFileImport ? `JSON Import ${id}` : `API Import ${id}`,
-              { id, jsonFileImport, continueChatKey },
+              { id, jsonFileImport, continueChatKey: continueChatKey || undefined },
               true,
             );
           }
           return {
             ok: true,
             opened: true,
+            handedOff: true,
             kind,
             id,
             continuedChat: !!continueChatKey,
             note: continueChatKey
-              ? 'Editor opened with the same Configurator conversation.'
+              ? 'Editor opened and Configurator chat handed off. Do NOT continue tools on the list — the editor dock will propose mapping plans. This list run will stop.'
               : 'Editor opened; conversation may start fresh if no prior chat key.',
           };
         } catch (e: any) {
@@ -180,7 +256,13 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
       }
       return { ok: false, error: `${toolName} is not an Import Setting host tool.` };
     },
-    [addTabAndNavigate, props.hostContext.kind],
+    [
+      addTabAndNavigate,
+      props.hostContext.kind,
+      props.hostContext.mode,
+      props.hostContext.settingParameterId,
+      props.hostContext.dataSetId,
+    ],
   );
 
   const handleJsonUploaded = useCallback(
@@ -308,6 +390,8 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
             getHostContext={() => hostContextJson}
             onHostTool={handleHostTool}
             onRunComplete={handleRunComplete}
+            autoContinueMessage={autoContinueMessage}
+            onAutoRunStarted={() => setAutoContinueMessage(null)}
           />
         )}
       </div>
@@ -319,6 +403,7 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
             finishUploadWait({ ok: false, cancelled: true, error: 'User cancelled file upload.' });
           } else {
             setJsonUploadOpen(false);
+            setUploadHint(null);
           }
         }}
         mode="appFile"
@@ -327,6 +412,7 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
         accept=".json,application/json,text/json,*/*"
         title="Upload JSON sample for Import Setting"
         queueLimit={1}
+        hint={uploadHint}
         onUploaded={handleJsonUploaded}
       />
     </div>

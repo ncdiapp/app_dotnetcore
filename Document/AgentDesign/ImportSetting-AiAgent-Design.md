@@ -230,8 +230,8 @@ HITL on every durable write: **Preview → `ask_user` → `confirmed=true`**.
 | ToolName | Purpose |
 |----------|---------|
 | `import_cfg_create_from_api` | ApiTableImportSetting from API Operation |
-| `import_cfg_pick_json_sample` | Host: browser file picker → upload AppFile → return `fileId` (use when user names a local/Downloads path; **never** ask to paste JSON) |
-| `import_cfg_create_from_json_file` | JsonFileTableImportSetting from `fileId` (preferred), server `localFilePath`, or small `sampleJson` |
+| `import_cfg_pick_json_sample` | Pass `suggestedPath` when user gave an absolute path: if APP server can read it → return `localFilePath` (no dialog); else host picker with file-name hint (browsers cannot auto-fill `<input type=file>` from a path). **Never** ask to paste JSON |
+| `import_cfg_create_from_json_file` | JsonFileTableImportSetting from `fileId` (preferred), server `localFilePath`, or `sampleJson` |
 | `import_cfg_propose_mapping` | Patch proposal (lean/full preference); read-only |
 | `import_cfg_apply_mapping_patch` | Apply patches + optional `tablePrefix`; sets `RollUpToParentNodeName` |
 | `import_cfg_reset_from_sample` | UI “Reset To Default Mapping” |
@@ -259,11 +259,12 @@ HITL on every durable write: **Preview → `ask_user` → `confirmed=true`**.
 
 ## 9. Skill playbook (SystemPrompt)
 
-0. User has a local JSON file → **`import_cfg_pick_json_sample`** (upload) → **`create_from_json_file(fileId)`**. Do not ask to paste file contents. Client `C:\Users\…\Downloads\…` paths are not readable by the API unless it runs on that same machine — prefer pick/upload.
-1. **Analyze** → in chat show a **short structure tree** (node · Object/Array · suggested ProcessMode · reason). Never `ask_user` with only opaque “Standard / Full”.
-2. **Propose** → `ask_user` options that **name nodes** (e.g. products+variants CreateTable; images Ignore) + optional `open_editor_refine`.
-3. **`apply_mapping_patch`** → **`ensure_tables`** → **`test_import`**.
-4. **Editor handoff (recommended timing):** after `settingParameterId` exists and a plan is chosen (or user wants visual fine-tune) → **`import_cfg_open`**. Host opens Import Setting Editor and passes **`continueChatKey`** so the Configurator **inherits the same conversation**. Prefer open after create+patch so the left pane shows mapping UI while chat continues on the right.
+0. User has a local JSON path → **`import_cfg_pick_json_sample(suggestedPath)`** → **`create_from_json_file`**. Do not ask to paste.
+1. After create: brief structure note only (no multi-plan dump yet).
+2. **Gate (exactly 2 options)** when `mode=list`: **A) Open Import Setting Editor** · **B) Auto-suggest mapping here**.
+3A. **A** → **`import_cfg_open`** (same chat) → **`propose_mapping`** → `ask_user` with 2–3 best node-named plans + final **configure myself in the editor**.
+3B. **B** (or already `mode=editor`) → **`propose_mapping`** → `ask_user` with 2–3 best plans only (no Open-editor); in editor last may be configure-myself in left pane.
+4. **`apply_mapping_patch`** → **`ensure_tables`** → **`test_import`**.
 5. Optional Workflow bind (66/76 / 71).
 6. **`request_import_setting_reload`** when already in the editor after durable writes.
 
@@ -349,3 +350,10 @@ List pages default dock **closed** (`defaultOpen={false}`); editors default **op
 | 2026-12-07 | Initial design + implementation: dedicated agent, summary tools, JSON/API write path, docks, Workflow 66/76 + importPaths Path C, Excel Phase 2 list/get/test, V107 seed. |
 | 2026-12-07 | `import_cfg_pick_json_sample` host upload; create supports `localFilePath`; prompt forbids paste-for-file. |
 | 2026-12-07 | Richer mapping ask_user (node tree); `import_cfg_open` continues chat via `continueChatKey` into Import Setting Editor. |
+| 2026-12-07 | `pick_json_sample(suggestedPath)`: server-disk skip upload; else picker with file-name hint (no browser auto-fill of file input). |
+| 2026-12-07 | HostContext `mode=editor` + `editorAlreadyOpen`; no “open editor” ask_user option when already in editor; `import_cfg_open` no-ops if same setting open. |
+| 2026-12-07 | Two-step UX: gate Open-editor vs Auto-suggest (2 options); mapping plans only after choice; editor path continues chat then plans + configure-myself. |
+| 2026-12-07 | Create confirm: omit Table Prefix in ask_user; confirm label = Confirm & Start Creating Import Setting. |
+| 2026-12-07 | After create on list: `request_import_setting_reload` refreshes management list immediately (no confirm wait). |
+| 2026-12-07 | Editor open handoff: sessionStorage + `currentChatSessionKey` backup; auto-continue mapping ask; `localFilePath` create sets Original File (`ExternalFieldName`). |
+| 2026-12-07 | After user picks mapping plan: `apply_mapping_patch(confirmed=true)` immediately — no second Confirm Mapping Patches. |

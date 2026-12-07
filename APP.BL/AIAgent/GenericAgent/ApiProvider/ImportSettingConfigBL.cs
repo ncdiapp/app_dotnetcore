@@ -282,7 +282,11 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                 preference = preference,
                 patchCount = patches.Count,
                 patches,
-                next = "Show user, then import_cfg_apply_mapping_patch with patchesJson (array) after ask_user / confirmed=true."
+                next = "ask_user with 2–3 BEST concrete node-named plans (e.g. all CreateTable; products+variants only). " +
+                       "Do NOT include Open-editor here — that is a separate prior gate. " +
+                       "If already in editor, last option may be configure-myself in the left pane. " +
+                       "When user picks a plan: import_cfg_apply_mapping_patch(..., confirmed=true) immediately — " +
+                       "NO second 'Confirm Mapping Patches' ask_user."
             };
         }
 

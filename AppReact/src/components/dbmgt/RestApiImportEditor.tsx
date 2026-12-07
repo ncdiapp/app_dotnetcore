@@ -667,6 +667,7 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
       banner={pageTitle}
       hostContext={{
         surface: 'import-setting',
+        mode: 'editor',
         kind: importKind,
         settingParameterId: importSettingId,
         actionCode: importSetting?.ActionCode ?? null,

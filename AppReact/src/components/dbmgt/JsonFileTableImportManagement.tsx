@@ -238,11 +238,12 @@ const JsonFileTableImportManagement: React.FC<JsonFileTableImportManagementProps
       closeContextMenu();
       return;
     }
-    const ok = window.confirm(`Please confirm to delete:\n${selectedRowData.ActionCode ?? 'Import Setting'}`);
+    const id = selectedRowData.Id;
+    const label = selectedRowData.ActionCode ?? 'Import Setting';
+    closeContextMenu();
+    const ok = window.confirm(`Please confirm to delete:\n${label}`);
     if (ok) {
-      deleteById(selectedRowData.Id);
-    } else {
-      closeContextMenu();
+      void deleteById(id);
     }
   }, [selectedRowData, deleteById, closeContextMenu]);
 

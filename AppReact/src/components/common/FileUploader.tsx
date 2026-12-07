@@ -37,6 +37,8 @@ export interface FileUploaderProps {
   /** Max files to select (default 1 for folder, 10 for appFile). */
   queueLimit?: number;
   title?: string;
+  /** Hint under the drop zone (e.g. file name the agent wants the user to pick). */
+  hint?: string | null;
 }
 
 const DEFAULT_ACCEPT_IMAGE = 'image/jpeg,image/png,image/gif,image/bmp';
@@ -52,6 +54,7 @@ const FileUploader: React.FC<FileUploaderProps> = ({
   accept,
   queueLimit,
   title = 'Upload File',
+  hint,
 }) => {
   const { theme } = useTheme();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -193,6 +196,11 @@ const FileUploader: React.FC<FileUploaderProps> = ({
             <p className={`text-xs ${theme.label}`}>
               Drop files here or click to select (max {effectiveQueueLimit})
             </p>
+            {!!hint && (
+              <p className={`text-xs mt-2 break-all ${theme.title}`}>
+                Please select: <span className="font-medium">{hint}</span>
+              </p>
+            )}
           </div>
 
           {selectedFiles.length > 0 && (

@@ -250,27 +250,56 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     actionCode = dto.ActionCode,
                     tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList,
                     tablesNote,
-                    next = "import_cfg_analyze_sample / propose_mapping → ensure_tables → test_import; Workflow add_task 71 with restApiDbImportSettingId."
+                    next = "If HostContext.mode=list: request_import_setting_reload so the management list shows this row. " +
+                           "Then GATE / propose_mapping → ensure_tables → test_import; Workflow add_task 71 with restApiDbImportSettingId."
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
         [AgentTool("import_cfg_pick_json_sample",
-            "Host tool: open the browser file picker, upload a JSON sample as AppFile, return fileId. " +
-            "USE THIS when the user names a local file / Downloads path — do NOT ask them to paste JSON. " +
-            "Then call import_cfg_create_from_json_file(fileId=...). Only works inside Import Configurator dock.")]
-        public async Task<string> PickJsonSample(AgentToolContext context = null)
+            "Resolve a JSON sample for create_from_json_file. Pass suggestedPath when the user gave an absolute path " +
+            "(e.g. C:\\Users\\…\\file.json): if the APP server can read that path, returns localFilePath without opening the upload dialog; " +
+            "otherwise opens the browser picker (browsers cannot auto-select a file from a path string — user must pick). " +
+            "Do NOT ask the user to paste JSON. Then create_from_json_file(fileId or localFilePath). Dock only.")]
+        public async Task<string> PickJsonSample(
+            AgentToolContext context = null,
+            [AgentParam("Absolute path the user named (Downloads / desktop). Prefer passing this whenever they gave a path.")] string suggestedPath = null)
         {
+            // Same-machine / server-readable path: skip the upload dialog entirely.
+            if (!string.IsNullOrWhiteSpace(suggestedPath))
+            {
+                var path = suggestedPath.Trim().Trim('"');
+                if (System.IO.File.Exists(path))
+                {
+                    var fi = new System.IO.FileInfo(path);
+                    return ApiIntegrationConfigBL.Ok(new
+                    {
+                        ok = true,
+                        source = "server-disk",
+                        localFilePath = path,
+                        fileName = fi.Name,
+                        bytes = fi.Length,
+                        next = "Call import_cfg_create_from_json_file(localFilePath=this path) — preview → ask_user → confirmed=true. No browser upload needed."
+                    });
+                }
+            }
+
             var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
             if (callbacks?.OnHostTool == null)
                 return ApiIntegrationConfigBL.Fail(
-                    "File picker only works inside the Import Setting Configurator dock. Ask the user to open JSON File Import (or the editor) so the dock can upload, or pass an existing AppFile fileId.");
+                    "File picker only works inside the Import Setting Configurator dock. Ask the user to open JSON File Import (or the editor) so the dock can upload, or pass an existing AppFile fileId."
+                    + (string.IsNullOrWhiteSpace(suggestedPath)
+                        ? ""
+                        : " suggestedPath was not found on the APP server: " + suggestedPath.Trim().Trim('"')));
             var evt = new FormHostToolEvent
             {
                 RequestId = Guid.NewGuid().ToString("N"),
                 ToolName = "import_cfg_pick_json_sample",
-                ArgsJson = "{}"
+                ArgsJson = JsonConvert.SerializeObject(new
+                {
+                    suggestedPath = string.IsNullOrWhiteSpace(suggestedPath) ? null : suggestedPath.Trim().Trim('"')
+                })
             };
             try
             {
@@ -283,7 +312,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         [AgentTool("import_cfg_create_from_json_file",
             "Create JsonFileTableImportSetting from AppFile fileId (preferred after import_cfg_pick_json_sample), " +
             "or localFilePath readable on the APP server, or small sampleJson. " +
-            "Optional tablePrefix (default JsonImport), dataSourceId. Preview → ask_user → confirmed=true. Prefer fileId — never ask the user to paste multi-KB JSON.")]
+            "Optional tablePrefix (default JsonImport; do not surface in ask_user unless user asked to change it), dataSourceId. " +
+            "Preview → ask_user → confirmed=true. ask_user: omit Table Prefix; confirm button = 'Confirm & Start Creating Import Setting' (+ Cancel). Prefer fileId — never paste multi-KB JSON.")]
         public string CreateFromJsonFile(
             AgentToolContext context = null,
             [AgentParam("AppFile id of a JSON sample (from import_cfg_pick_json_sample).")] int? fileId = null,
@@ -310,14 +340,16 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                             "localFilePath not found on the APP server: " + path
                             + ". Browser/client paths (e.g. C:\\Users\\…\\Downloads) are not readable unless API runs on that same machine. Call import_cfg_pick_json_sample to upload instead.");
                     var fi = new System.IO.FileInfo(path);
-                    if (fi.Length > 500_000)
+                    // Match AppFile create path: allow larger samples when reading from server disk.
+                    const long maxLocalBytes = 20_000_000;
+                    if (fi.Length > maxLocalBytes)
                         return ApiIntegrationConfigBL.Fail(
-                            "File is " + fi.Length + " bytes (>500KB). For large JSON: import_cfg_pick_json_sample (upload) then create_from_json_file(fileId), or use a smaller structure sample.");
+                            "File is " + fi.Length + " bytes (>" + maxLocalBytes + "). Use a smaller structure sample, or import_cfg_pick_json_sample then create_from_json_file(fileId).");
                     sampleJson = System.IO.File.ReadAllText(path);
                 }
 
-                if (!string.IsNullOrWhiteSpace(sampleJson) && sampleJson.Length > 500_000)
-                    return ApiIntegrationConfigBL.Fail("sampleJson too large (>500KB). Upload via import_cfg_pick_json_sample then create with fileId.");
+                if (!string.IsNullOrWhiteSpace(sampleJson) && sampleJson.Length > 20_000_000)
+                    return ApiIntegrationConfigBL.Fail("sampleJson too large (>20MB). Upload via import_cfg_pick_json_sample then create with fileId, or use a smaller structure sample.");
 
                 var preview = new
                 {
@@ -332,7 +364,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     actionCode
                 };
                 if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
-                    return ApiIntegrationConfigBL.Preview(preview, "Will create JsonFileTableImportSetting. ask_user then confirmed=true.");
+                    return ApiIntegrationConfigBL.Preview(preview,
+                        "Will create a blank JsonFileTableImportSetting from the sample. " +
+                        "ask_user: do NOT mention Table Prefix (default applies). " +
+                        "Options: 'Confirm & Start Creating Import Setting' | Cancel. Then confirmed=true.");
 
                 AppIntergrationSettingParameterExDto dto;
                 if (fileId.HasValue && fileId.Value > 0)
@@ -345,12 +380,20 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
                 else
                 {
+                    var pathForName = string.IsNullOrWhiteSpace(localFilePath) ? null : localFilePath.Trim().Trim('"');
+                    var originalFileName = !string.IsNullOrWhiteSpace(pathForName)
+                        ? System.IO.Path.GetFileName(pathForName)
+                        : null;
+                    var defaultAction = !string.IsNullOrWhiteSpace(originalFileName)
+                        ? System.IO.Path.GetFileNameWithoutExtension(originalFileName) + "_json"
+                        : "JsonImport_" + DateTime.UtcNow.ToString("yyyyMMddHHmmss");
                     var neo = new AppIntergrationSettingParameterExDto
                     {
                         JsonSampleData = sampleJson,
                         DataSourceId = dataSourceId,
-                        ActionCode = string.IsNullOrWhiteSpace(actionCode) ? "JsonImport_" + DateTime.UtcNow.ToString("yyyyMMddHHmmss") : actionCode.Trim(),
-                        TablePrefix = string.IsNullOrWhiteSpace(tablePrefix) ? "JsonImport" : tablePrefix.Trim()
+                        ActionCode = string.IsNullOrWhiteSpace(actionCode) ? defaultAction : actionCode.Trim(),
+                        TablePrefix = string.IsNullOrWhiteSpace(tablePrefix) ? "JsonImport" : tablePrefix.Trim(),
+                        ExternalFieldName = originalFileName ?? ""
                     };
                     var create = AppIntergrationSettingBL.CreateJsonDatabaseTableImportSettingFromJsonText(neo);
                     if (!create.IsSuccessfulWithResult || create.Object?.Id == null)
@@ -397,7 +440,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     tablePrefix = dto.TablePrefix,
                     tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList,
                     tablesNote,
-                    next = "import_cfg_analyze_sample → propose_mapping → ask_user → apply_mapping_patch → ensure_tables → test_import (filePath/folder). Workflow Type 66/76 with jsonImportSettingId."
+                    next = "If HostContext.mode=list: call request_import_setting_reload NOW so the management list shows this new row. " +
+                           "Then brief structure note → GATE ask_user (exactly 2): Open Import Setting Editor vs Auto-suggest mapping. " +
+                           "If Open → import_cfg_open then propose_mapping + plans (+ configure-myself). If Auto (or already editor) → propose_mapping + plans only. " +
+                           "Then apply_mapping_patch → ensure_tables → test_import. Workflow 66/76 jsonImportSettingId."
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
@@ -407,9 +453,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("import_cfg_propose_mapping",
             "Propose ProcessMode patches from current mapping + optional preference (lean/minimal/full). " +
-            "Returns patch array with node + reason. BEFORE ask_user: show a short tree in chat " +
-            "(node / kind / suggested mode) — never only two opaque plan labels. ask_user options must name nodes " +
-            "(e.g. products+variants CreateTable; images Ignore) and may include open_editor_refine. Read-only.")]
+            "Call AFTER the 2-option gate (Open editor vs Auto-suggest) or when already in editor. " +
+            "Returns patch array with node + reason. ask_user: 2–3 BEST concrete node-named plans " +
+            "(never opaque Standard/Full only). Do NOT mix 'Open Import Setting Editor' into this ask — " +
+            "that belongs only in the earlier gate. In editor, last option may be configure-myself. Read-only.")]
         public string ProposeMapping(
             AgentToolContext context = null,
             [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
@@ -427,13 +474,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("import_cfg_apply_mapping_patch",
             "Apply mapping patches: processMode, rollUpToParentNodeName (required for Aggregate), mappingToTableName, column flags; optional tablePrefix. " +
-            "Preview → ask_user → confirmed=true. Does NOT return full SchemaDataSetMapping.")]
+            "When the user JUST chose a concrete mapping plan via ask_user, call with confirmed=true immediately — " +
+            "do NOT ask again 'Confirm Mapping Patches'. Otherwise preview → ask_user → confirmed=true. " +
+            "Does NOT return full SchemaDataSetMapping.")]
         public string ApplyMappingPatch(
             AgentToolContext context = null,
             [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
             [AgentParam("JSON array of {node, processMode, rollUpToParentNodeName?, mappingToTableName?, columns?}.")] string patchesJson = null,
             [AgentParam("Optional TablePrefix override.")] string tablePrefix = null,
-            [AgentParam("true after ask_user")] bool? confirmed = null,
+            [AgentParam("true = apply now (use true right after user picked a mapping plan).")] bool? confirmed = null,
             [AgentParam("true = preview only")] bool? dryRun = null)
         {
             _ = context;
@@ -458,7 +507,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     sample = patches?.Take(5)
                 };
                 if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
-                    return ApiIntegrationConfigBL.Preview(preview, "Will save SchemaDataSetMapping patches (incl. RollUpToParentNodeName). ask_user then confirmed=true.");
+                    return ApiIntegrationConfigBL.Preview(preview,
+                        "Will save SchemaDataSetMapping patches. " +
+                        "If the user already picked a mapping plan in ask_user, call again with confirmed=true NOW — do not ask 'Confirm Mapping Patches' again.");
 
                 var fail = ImportSettingConfigBL.ApplyMappingPatch(dto, patches, tablePrefix, out var applied);
                 if (fail != null) return ApiIntegrationConfigBL.Fail(fail);
@@ -785,8 +836,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("import_cfg_open",
-            "Host tool: open the Import Setting EDITOR for an existing setting (kind=json|api|excel) and continue the SAME Configurator chat. " +
-            "Call AFTER create + chosen mapping plan (or when user asks to refine ProcessMode visually). Do not open before a settingParameterId exists.")]
+            "Host tool: open Import Setting EDITOR (kind=json|api|excel) and hand off the Configurator chat. " +
+            "Call when user picks Open-editor in the 2-option gate (list surface). " +
+            "After success (handedOff=true): STOP — do not call more tools on the list; the editor dock auto-continues with mapping plans. " +
+            "If HostContext.mode=editor / alreadyOpen, do NOT call.")]
         public async Task<string> OpenImportSetting(
             AgentToolContext context = null,
             [AgentParam("SettingParameterId (JSON/API) or Excel dataSetId.")] int? settingParameterId = null,
@@ -810,7 +863,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("request_import_setting_reload",
-            "After durable import_cfg_* writes, ask the open Import Setting editor to reload. Soft no-op outside the dock.")]
+            "After durable import_cfg_* writes (especially create_from_json_file / create_from_api on the management LIST), " +
+            "reload the host. On mode=list refreshes the Import Setting list immediately so the new item appears. " +
+            "On mode=editor prompts to reload the open setting. Call right after successful create when HostContext.mode=list.")]
         public async Task<string> RequestImportSettingReload(AgentToolContext context = null)
         {
             var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);

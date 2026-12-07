@@ -698,8 +698,11 @@ END";
                         newImportSettingDto.OtherSettingsDto.IsNeedToGenerateStagingTables = true;
                         newImportSettingDto.MappingInternalCode = EmAppIntergrationSettingParameterUsageType.JsonFileTableImportSetting.ToString();
                         newImportSettingDto.HttpMethd = EnumHttpMethod.Get.ToString();
-                        newImportSettingDto.TablePrefix = "JsonImport";
-                        newImportSettingDto.ExternalFieldName = "";
+                        if (string.IsNullOrWhiteSpace(newImportSettingDto.TablePrefix))
+                            newImportSettingDto.TablePrefix = "JsonImport";
+                        // Preserve caller-provided Original File name (e.g. from localFilePath); do not wipe it.
+                        if (newImportSettingDto.ExternalFieldName == null)
+                            newImportSettingDto.ExternalFieldName = "";
 
                         var generateResult = DataExchangeSettingBL.GenerateDefaultSchemaAndDataSetMappingFromSampleJson(newImportSettingDto);
 

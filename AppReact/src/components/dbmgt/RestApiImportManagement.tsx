@@ -217,13 +217,12 @@ const RestApiImportManagement: React.FC<RestApiImportManagementProps> = (props) 
       closeContextMenu();
       return;
     }
+    const id = selectedRowData.Id;
     const confirmMsg = `Please confirm to delete:\n${selectedRowData.ActionCode ?? 'Import Setting'}`;
-    // Simple browser confirm; for richer UX we could use AlertConfirmProvider later
+    closeContextMenu();
     const ok = window.confirm(confirmMsg);
     if (ok) {
-      deleteById(selectedRowData.Id);
-    } else {
-      closeContextMenu();
+      void deleteById(id);
     }
   }, [selectedRowData, deleteById, closeContextMenu]);
 

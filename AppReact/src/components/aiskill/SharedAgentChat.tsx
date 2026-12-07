@@ -324,6 +324,8 @@ interface Props {
     /** After a confirmed hand-off, run the seeded user summary once. */
     autoRunPendingUser?: boolean;
     onAutoRunStarted?: () => void;
+    /** After LoadChat, if idle, send once (e.g. Import Setting editor handoff). */
+    autoContinueMessage?: string | null;
     getHostContext?: () => string | undefined;
     onHostTool?: (toolName: string, args: any) => Promise<unknown>;
     /** Fired when a run ends (Done / Error) — polling already stopped. */
@@ -658,6 +660,7 @@ const SharedAgentChat: React.FC<Props> = ({
     onConversationChanged,
     autoRunPendingUser,
     onAutoRunStarted,
+    autoContinueMessage,
     getHostContext,
     onHostTool,
     onRunComplete,
@@ -770,6 +773,9 @@ const SharedAgentChat: React.FC<Props> = ({
     chatSessionKeyRef.current = chatSessionKey ?? null;
     const autoRunPendingUserRef = useRef(!!autoRunPendingUser);
     autoRunPendingUserRef.current = !!autoRunPendingUser;
+    const autoContinueMessageRef = useRef((autoContinueMessage || '').trim());
+    autoContinueMessageRef.current = (autoContinueMessage || '').trim();
+    const autoContinueFiredRef = useRef(false);
     const onAutoRunStartedRef = useRef(onAutoRunStarted);
     onAutoRunStartedRef.current = onAutoRunStarted;
     const isGeneralAgent = isGeneralAgentKey(skillKey);
@@ -1144,7 +1150,19 @@ const SharedAgentChat: React.FC<Props> = ({
                 }
                 return { ok: false, error: `Host tool "${tool || 'unknown'}" is not available in this chat (no page host).` };
             }
-            return await onHostToolRef.current(String(evt.ToolName || ''), args);
+            const result = await onHostToolRef.current(String(evt.ToolName || ''), args);
+            // Import Setting list → editor: stop list "Reasoning…" after open; editor auto-continues.
+            const handedOff =
+                result != null
+                && typeof result === 'object'
+                && (result as { handedOff?: boolean }).handedOff === true;
+            if (handedOff) {
+                const sid = sessionIdRef.current || genericAgentSvc.currentSessionId;
+                window.setTimeout(() => {
+                    void genericAgentSvc.CancelRun(sid).catch(() => {});
+                }, 250);
+            }
+            return result;
         },
         onAskUser: (ask: AskUserEvent) => {
             if (!mountedRef.current) return;
@@ -1250,11 +1268,33 @@ const SharedAgentChat: React.FC<Props> = ({
         mountedRef.current = true;
         setHistoryReady(false);
         historyReadyRef.current = false;
+        autoContinueFiredRef.current = false;
 
         const markHistoryReady = () => {
             if (cancelled) return;
             historyReadyRef.current = true;
             setHistoryReady(true);
+        };
+
+        const maybeAutoContinue = (attempt = 0) => {
+            if (cancelled || autoContinueFiredRef.current) return;
+            const msg = autoContinueMessageRef.current;
+            if (!msg) return;
+            // List run may still be cancelling after import_cfg_open handoff — retry briefly.
+            if (pendingAskUserRef.current || isRunningRef.current || genericAgentSvc.isPolling()) {
+                if (attempt < 40) {
+                    window.setTimeout(() => maybeAutoContinue(attempt + 1), 250);
+                }
+                return;
+            }
+            autoContinueFiredRef.current = true;
+            queueMicrotask(() => {
+                if (cancelled) return;
+                void runAgentTurnRef.current({
+                    userMessage: msg,
+                    hideUserBubble: true,
+                });
+            });
         };
 
         const applySnapshot = (): boolean => {
@@ -1594,6 +1634,8 @@ const SharedAgentChat: React.FC<Props> = ({
                 if (!cancelled) fireSessionStartIfAllowed(mode, allowFirstTurn);
             } finally {
                 markHistoryReady();
+                // List→editor handoff: resume proposing mapping after history is ready.
+                queueMicrotask(() => maybeAutoContinue());
             }
         };
 
