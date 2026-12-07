@@ -63,10 +63,10 @@ INSERT INTO @Tools VALUES
  N'Create blank JsonFileTableImportSetting from fileId (preferred after pick), localFilePath, or sampleJson. Preview → ask_user → confirmed=true. ask_user: omit Table Prefix; confirm label = Confirm & Start Creating Import Setting (+ Cancel).',
  N'{"type":"object","properties":{"fileId":{"type":"integer"},"localFilePath":{"type":"string"},"sampleJson":{"type":"string"},"tablePrefix":{"type":"string"},"dataSourceId":{"type":"integer"},"createTables":{"type":"boolean"},"actionCode":{"type":"string"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}}}'),
 (N'import_cfg_propose_mapping', N'ProposeMapping', 50,
- N'Propose ProcessMode + Logical Keys (logicalKeys per CreateTable node from field names/sample). After Open-editor vs Auto-suggest gate or in editor. ask_user: 2–3 concrete node-named plans that mention Logical Keys.',
+ N'Propose ProcessMode + Logical Keys + suggestedAskUserOptions (multi-line Displays: one table per line). Use those Displays in ask_user as-is — do not pack tables into one comma sentence.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"preference":{"type":"string"}},"required":["settingParameterId"]}'),
 (N'import_cfg_apply_mapping_patch', N'ApplyMappingPatch', 55,
- N'Apply patches: processMode, logicalKeys string[], mappingToTableName, columns. After user picks a plan, confirmed=true immediately. Then explain Logical Keys and ONE ask_user: review left pane OR Sync now OR Stop.',
+ N'Apply patches (processMode, logicalKeys, …). confirmed=true after plan pick. Auto-reloads left editor so mapping is visible, THEN explain keys and ask_user: review OR Sync OR Stop. Never ask Review while left still shows Ignore.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"patchesJson":{"type":"string"},"tablePrefix":{"type":"string"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["settingParameterId"]}'),
 (N'import_cfg_reset_from_sample', N'ResetFromSample', 60,
  N'Regenerate SchemaDataSetMapping from JsonSampleData. Preview → ask_user → confirmed=true.',
@@ -74,9 +74,12 @@ INSERT INTO @Tools VALUES
 (N'import_cfg_update_sample', N'UpdateSample', 65,
  N'Replace JsonSampleData from sampleJson or fileId. Preview → ask_user → confirmed=true.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"sampleJson":{"type":"string"},"fileId":{"type":"integer"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["settingParameterId"]}'),
+(N'import_cfg_inspect_staging_tables', N'InspectStagingTables', 68,
+ N'Inspect physical staging tables vs mapping. Detects exists + int-vs-bigint mismatches. Overwrite Type in UI ≠ DB type until Drop & recreate. Read-only.',
+ N'{"type":"object","properties":{"settingParameterId":{"type":"integer"}},"required":["settingParameterId"]}'),
 (N'import_cfg_ensure_tables', N'EnsureTables', 70,
- N'Synchronize Table Structure (create/alter staging tables). Optional post-mapping step — ask_user first. forceDrop drops first. Preview → ask_user → confirmed=true.',
- N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"forceDrop":{"type":"boolean"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["settingParameterId"]}'),
+ N'Sync staging tables. If tables exist: ask_user Drop|Modify|Leave then existingTableAction=drop|modify|leave. Modify will NOT change int→bigint. Preview → confirmed=true.',
+ N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"forceDrop":{"type":"boolean"},"existingTableAction":{"type":"string"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["settingParameterId"]}'),
 (N'import_cfg_drop_staging_tables', N'DropStagingTables', 75,
  N'DROP staging tables. Destructive. Preview → ask_user → confirmed=true.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["settingParameterId"]}'),
@@ -147,6 +150,11 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 ✗ Never CreateTable / Create New Table for nodes with zero scalar/column fields (e.g. primitive arrays like options.values) — use Ignore. propose_mapping already marks these Ignore.
 ✗ After mapping+keys: do NOT auto-run ensure_tables / test_import / preview — use the review/Sync ask_user first
 ✗ Without a successful Synchronize (import_cfg_ensure_tables ok=true / GeneratedTableNameList present): NEVER offer or call test_import or request_import_preview_tables. Skipping Sync means STOP the post-mapping chain (user can sync later from the toolbar).
+✗ If ANY tool returns ok=false / IsSuccess=false / Error: STOP the chain, quote the Error to the user clearly, and do NOT ask the next optional step (especially do NOT offer Preview after a failed Import).
+✗ NEVER change Overwrite Type / ProcessMode / Sync during or right after Import in the same step — Import must not mutate table structure. Fix mapping first (apply_mapping_patch), then Sync (forceDrop if column type changed), then retry Import.
+✓ Offer Open Preview Tables ONLY after test_import returned imported=true (success).
+✓ Overwrite Type=bigint only when sample values exceed Int32 — apply_mapping_patch sets this from JsonSampleData at mapping time. Do not blanket-overwrite ordinary ints.
+✓ Overwrite Type in the editor is NOT the physical DB type. Sync without Drop only adds missing columns — int stays int. If inspect shows typeMismatches, ask_user Drop & recreate before Import.
 
 
 ✓ From a user absolute path (C:\… or /…): call import_cfg_pick_json_sample(suggestedPath=that path). If result has localFilePath (server-disk), create_from_json_file(localFilePath). If picker opened / fileId returned, create_from_json_file(fileId). NEVER ask to paste JSON.
@@ -170,19 +178,27 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 3A) If user chose A (open editor):
    call import_cfg_open(kind=json|api). On handedOff=true STOP this list run (editor Configurator auto-continues with mapping plans). Do not call more tools on the list after open.
 3B) If user chose B (auto-suggest) OR HostContext.mode=editor already:
-   propose_mapping (includes Logical Keys per CreateTable) → ask_user with 2–3 BEST concrete node-named plans that also state Logical Keys (no "Open Import Setting Editor"). Never CreateTable nodes with zero fields. If already in editor, last option may be "I''ll configure myself in the left pane".
-4) User picked a plan → apply_mapping_patch with processMode + logicalKeys (confirmed=true) immediately. request_import_setting_reload if in editor.
-   Then briefly explain Logical Keys per table to the user.
-5) ONE ask_user (review OR Sync) — same message after explaining keys:
+   propose_mapping (includes Logical Keys + suggestedAskUserOptions) → ask_user with those Displays AS-IS: multi-line list, ONE table per line (• products — Key: id). Do NOT mention Overwrite Type/bigint in option text. Do NOT pack tables into one comma sentence. No "Open Import Setting Editor". Never CreateTable nodes with zero fields. Last option may be configure-myself in editor.
+
+4) User picked a plan → apply_mapping_patch with processMode + logicalKeys (confirmed=true) immediately.
+   apply_mapping_patch auto-reloads the left Import Setting editor — WAIT until left shows Create Table / Logical Keys.
+   Then briefly explain Logical Keys per table. Do NOT ask Review/Sync while left still shows Ignore / empty mapping.
+5) ONLY AFTER left editor refreshed — ONE ask_user (review OR Sync):
    A) I will review/adjust tables, columns, and Logical Keys in the left editor — wait for me
    B) Looks good — Synchronize Table Structure now
    C) Stop here
    If A: wait until user says ready, then re-ask Sync (B) only.
-   If B: import_cfg_ensure_tables(confirmed=true) → request_import_setting_reload → continue 6
+   If B: Sync gate — first import_cfg_inspect_staging_tables; if any target tables already exist → ask_user BEFORE ensure:
+     1) DROP & recreate staging tables (needed for int→bigint / type widen; forceDrop)
+     2) MODIFY only — add missing columns (existing columns unchanged; int stays int)
+     3) Leave tables unchanged — skip Sync
+     Then import_cfg_ensure_tables(confirmed=true, existingTableAction=drop|modify|leave) → request_import_setting_reload → continue 6 (skip ensure if leave)
+     If inspect found no existing tables → import_cfg_ensure_tables(confirmed=true) without existingTableAction
    If C: STOP (do NOT jump to Import or Preview)
+
 6) Only after Sync succeeded — optional ask_user:
-   6a) Execute Data Import? Yes → import_cfg_test_import(confirmed=true); Skip → 6b; Stop → done
-   6b) Open Preview Tables? Yes → request_import_preview_tables(settingParameterId); Skip/Stop → done
+   6a) Execute Data Import? Yes → import_cfg_test_import(confirmed=true). If Fail/Error → tell user, STOP (no Preview). If ok → 6b
+   6b) ONLY if Import succeeded — Open Preview Tables? Yes → request_import_preview_tables(settingParameterId); Skip/Stop → done
 7) Optional later: Workflow (JSON 66/76 jsonImportSettingId; API 71 restApiDbImportSettingId)
 8) request_import_setting_reload after durable writes: always after create on list; also after patches / ensure_tables when already in the editor
 
@@ -212,6 +228,11 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 ✗ Never CreateTable / Create New Table for nodes with zero scalar/column fields (e.g. primitive arrays like options.values) — use Ignore. propose_mapping already marks these Ignore.
 ✗ After mapping+keys: do NOT auto-run ensure_tables / test_import / preview — use the review/Sync ask_user first
 ✗ Without a successful Synchronize (import_cfg_ensure_tables ok=true / GeneratedTableNameList present): NEVER offer or call test_import or request_import_preview_tables. Skipping Sync means STOP the post-mapping chain (user can sync later from the toolbar).
+✗ If ANY tool returns ok=false / IsSuccess=false / Error: STOP the chain, quote the Error to the user clearly, and do NOT ask the next optional step (especially do NOT offer Preview after a failed Import).
+✗ NEVER change Overwrite Type / ProcessMode / Sync during or right after Import in the same step — Import must not mutate table structure. Fix mapping first (apply_mapping_patch), then Sync (forceDrop if column type changed), then retry Import.
+✓ Offer Open Preview Tables ONLY after test_import returned imported=true (success).
+✓ Overwrite Type=bigint only when sample values exceed Int32 — apply_mapping_patch sets this from JsonSampleData at mapping time. Do not blanket-overwrite ordinary ints.
+✓ Overwrite Type in the editor is NOT the physical DB type. Sync without Drop only adds missing columns — int stays int. If inspect shows typeMismatches, ask_user Drop & recreate before Import.
 
 
 ✓ From a user absolute path (C:\… or /…): call import_cfg_pick_json_sample(suggestedPath=that path). If result has localFilePath (server-disk), create_from_json_file(localFilePath). If picker opened / fileId returned, create_from_json_file(fileId). NEVER ask to paste JSON.
@@ -235,19 +256,27 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 3A) If user chose A (open editor):
    call import_cfg_open(kind=json|api). On handedOff=true STOP this list run (editor Configurator auto-continues with mapping plans). Do not call more tools on the list after open.
 3B) If user chose B (auto-suggest) OR HostContext.mode=editor already:
-   propose_mapping (includes Logical Keys per CreateTable) → ask_user with 2–3 BEST concrete node-named plans that also state Logical Keys (no "Open Import Setting Editor"). Never CreateTable nodes with zero fields. If already in editor, last option may be "I''ll configure myself in the left pane".
-4) User picked a plan → apply_mapping_patch with processMode + logicalKeys (confirmed=true) immediately. request_import_setting_reload if in editor.
-   Then briefly explain Logical Keys per table to the user.
-5) ONE ask_user (review OR Sync) — same message after explaining keys:
+   propose_mapping (includes Logical Keys + suggestedAskUserOptions) → ask_user with those Displays AS-IS: multi-line list, ONE table per line (• products — Key: id). Do NOT mention Overwrite Type/bigint in option text. Do NOT pack tables into one comma sentence. No "Open Import Setting Editor". Never CreateTable nodes with zero fields. Last option may be configure-myself in editor.
+
+4) User picked a plan → apply_mapping_patch with processMode + logicalKeys (confirmed=true) immediately.
+   apply_mapping_patch auto-reloads the left Import Setting editor — WAIT until left shows Create Table / Logical Keys.
+   Then briefly explain Logical Keys per table. Do NOT ask Review/Sync while left still shows Ignore / empty mapping.
+5) ONLY AFTER left editor refreshed — ONE ask_user (review OR Sync):
    A) I will review/adjust tables, columns, and Logical Keys in the left editor — wait for me
    B) Looks good — Synchronize Table Structure now
    C) Stop here
    If A: wait until user says ready, then re-ask Sync (B) only.
-   If B: import_cfg_ensure_tables(confirmed=true) → request_import_setting_reload → continue 6
+   If B: Sync gate — first import_cfg_inspect_staging_tables; if any target tables already exist → ask_user BEFORE ensure:
+     1) DROP & recreate staging tables (needed for int→bigint / type widen; forceDrop)
+     2) MODIFY only — add missing columns (existing columns unchanged; int stays int)
+     3) Leave tables unchanged — skip Sync
+     Then import_cfg_ensure_tables(confirmed=true, existingTableAction=drop|modify|leave) → request_import_setting_reload → continue 6 (skip ensure if leave)
+     If inspect found no existing tables → import_cfg_ensure_tables(confirmed=true) without existingTableAction
    If C: STOP (do NOT jump to Import or Preview)
+
 6) Only after Sync succeeded — optional ask_user:
-   6a) Execute Data Import? Yes → import_cfg_test_import(confirmed=true); Skip → 6b; Stop → done
-   6b) Open Preview Tables? Yes → request_import_preview_tables(settingParameterId); Skip/Stop → done
+   6a) Execute Data Import? Yes → import_cfg_test_import(confirmed=true). If Fail/Error → tell user, STOP (no Preview). If ok → 6b
+   6b) ONLY if Import succeeded — Open Preview Tables? Yes → request_import_preview_tables(settingParameterId); Skip/Stop → done
 7) Optional later: Workflow (JSON 66/76 jsonImportSettingId; API 71 restApiDbImportSettingId)
 8) request_import_setting_reload after durable writes: always after create on list; also after patches / ensure_tables when already in the editor
 

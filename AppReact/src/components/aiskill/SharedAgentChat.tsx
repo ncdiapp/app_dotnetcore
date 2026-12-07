@@ -390,6 +390,12 @@ const formatAskUserAnswerSummary = (
     return freeText.trim() || '(empty)';
 };
 
+/** Normalize ask_user option Display so multi-line lists render (real newlines or literal \n). */
+const formatAskUserOptionDisplay = (raw?: string | null, fallback = ''): string => {
+    const s = (raw ?? fallback ?? '').replace(/\r\n/g, '\n').replace(/\\n/g, '\n');
+    return s.trimEnd();
+};
+
 /** Short title / first line for long ask_user prompts (expand UI later). */
 const formatAskUserQuestionSummary = (prompt?: string | null, maxLen = 220): string => {
     if (!prompt || !prompt.trim()) return '(question)';
@@ -2878,8 +2884,8 @@ const SharedAgentChat: React.FC<Props> = ({
                                         const id = String(opt.Id ?? '');
                                         const isCancelish = /^(cancel|done|stop)$/i.test(id);
                                         const cardClass = askLayout === 'horizontal'
-                                            ? `${btn} ${isCancelish ? 'opacity-80' : ''}`
-                                            : (optIdx === 0 && !isCancelish ? choiceCardPrimary : choiceCardBase);
+                                            ? `${btn} ${isCancelish ? 'opacity-80' : ''} whitespace-pre-wrap text-left`
+                                            : `${(optIdx === 0 && !isCancelish ? choiceCardPrimary : choiceCardBase)} whitespace-pre-wrap text-left`;
                                         return (
                                             <button
                                                 key={id}
@@ -2887,7 +2893,7 @@ const SharedAgentChat: React.FC<Props> = ({
                                                 className={cardClass}
                                                 onClick={() => handleConfirmAskUser(false, [id])}
                                             >
-                                                {opt.Display || id}
+                                                {formatAskUserOptionDisplay(opt.Display, id)}
                                             </button>
                                         );
                                     })}
@@ -2904,7 +2910,7 @@ const SharedAgentChat: React.FC<Props> = ({
                                     {pendingAskUser.Options!.map(opt => {
                                         const id = String(opt.Id ?? '');
                                         return (
-                                            <option key={id} value={id}>{opt.Display || id}</option>
+                                            <option key={id} value={id}>{formatAskUserOptionDisplay(opt.Display, id).replace(/\n/g, ' · ')}</option>
                                         );
                                     })}
                                 </select>
@@ -2915,14 +2921,15 @@ const SharedAgentChat: React.FC<Props> = ({
                                     {pendingAskUser.Options!.map(opt => {
                                         const id = String(opt.Id ?? '');
                                         return (
-                                        <label key={id} className={`flex items-center gap-2 text-xs cursor-pointer ${theme.label}`}>
+                                        <label key={id} className={`flex items-start gap-2 text-xs cursor-pointer ${theme.label}`}>
                                             <input
                                                 type="radio"
                                                 name="ask-user-single"
+                                                className="mt-0.5"
                                                 checked={askSelectedIds[0] === id}
                                                 onChange={() => setAskSelectedIds([id])}
                                             />
-                                            <span>{opt.Display || id}</span>
+                                            <span className="whitespace-pre-wrap text-left">{formatAskUserOptionDisplay(opt.Display, id)}</span>
                                         </label>
                                         );
                                     })}
@@ -2935,15 +2942,16 @@ const SharedAgentChat: React.FC<Props> = ({
                                         const id = String(opt.Id ?? '');
                                         const checked = askSelectedIds.includes(id);
                                         return (
-                                            <label key={id} className={`flex items-center gap-2 text-xs cursor-pointer ${theme.label}`}>
+                                            <label key={id} className={`flex items-start gap-2 text-xs cursor-pointer ${theme.label}`}>
                                                 <input
                                                     type="checkbox"
+                                                    className="mt-0.5"
                                                     checked={checked}
                                                     onChange={() => setAskSelectedIds(prev =>
                                                         checked ? prev.filter(x => x !== id) : [...prev, id]
                                                     )}
                                                 />
-                                                <span>{opt.Display || id}</span>
+                                                <span className="whitespace-pre-wrap text-left">{formatAskUserOptionDisplay(opt.Display, id)}</span>
                                             </label>
                                         );
                                     })}

@@ -20,15 +20,20 @@ import {
 export const IMPORT_CONFIG_SKILL_KEY = 'app-import-configurator';
 
 const EDITOR_AUTO_CONTINUE =
-  'Import Setting Editor is open. Propose 2-3 best mapping plans via ask_user (node-named, include Logical Keys). ' +
-  'Last option: I will configure myself in the editor. Do not offer Open Import Setting Editor again. ' +
+  'Import Setting Editor is open. Propose 2-3 best mapping plans via ask_user. ' +
+  'Use propose_mapping suggestedAskUserOptions Display as-is (multi-line: title then one table per line like "• products — Key: id"). ' +
+  'Do NOT pack tables into one comma sentence. Last option: I will configure myself in the editor. Do not offer Open Import Setting Editor again. ' +
   'When the user picks a plan, call import_cfg_apply_mapping_patch with processMode + logicalKeys and confirmed=true immediately — ' +
-  'do not ask Confirm Mapping Patches again. ' +
+  'do not ask Confirm Mapping Patches again. apply_mapping_patch reloads the left editor; wait until left shows Create Table + Logical Keys. ' +
   'Then briefly explain Logical Keys per table, and ONE ask_user: ' +
   '(A) Review/adjust tables, columns, Logical Keys in the left editor — wait for me; ' +
   '(B) Looks good — Synchronize Table Structure now; (C) Stop here. ' +
+  'Never ask Review/Sync before the left mapping UI has been refreshed. ' +
   'If user skips Sync → STOP (do not offer Import or Preview). ' +
-  'Only after Sync succeeds: optionally ask Execute Data Import then Open Preview Tables. ' +
+  'Only after Sync succeeds: optionally ask Execute Data Import. ' +
+  'If Import fails (ok=false/Error): tell the user the error and STOP — do NOT ask Preview; do NOT patch Overwrite Type during Import. ' +
+  'Fix mapping (bigint from sample) then Sync forceDrop then retry Import. ' +
+  'Only after Import succeeds: optionally ask Open Preview Tables. ' +
   'Never auto-run Sync/Import/Preview without ask_user.';
 
 export type ImportHostContext = {
@@ -167,17 +172,20 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
           return { ok: false, error: 'Reload is not wired on this host.' };
         }
         const mode = String(props.hostContext.mode || '').toLowerCase();
-        // List/management page: refresh immediately so the new row appears (do not wait for run end / confirm).
-        if (mode === 'list' || args?.immediate === true) {
-          try {
-            await onReloadRef.current();
-            return { ok: true, reloaded: true, immediate: true, surface: 'list' };
-          } catch (e: any) {
-            return { ok: false, error: e?.message || 'List reload failed.' };
-          }
+        // Always reload immediately so mapping/Sync results appear on the left BEFORE the next ask_user
+        // (deferred-until-run-end left the editor looking empty/Ignore while asking user to review).
+        try {
+          await onReloadRef.current();
+          pendingReloadRef.current = false;
+          return {
+            ok: true,
+            reloaded: true,
+            immediate: true,
+            surface: mode === 'list' ? 'list' : 'editor',
+          };
+        } catch (e: any) {
+          return { ok: false, error: e?.message || 'Reload failed.' };
         }
-        pendingReloadRef.current = true;
-        return { ok: true, deferredPrompt: true };
       }
       if (toolName === 'request_import_preview_tables') {
         const mode = String(props.hostContext.mode || '').toLowerCase();

@@ -473,11 +473,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("import_cfg_apply_mapping_patch",
-            "Apply mapping patches: processMode, rollUpToParentNodeName (required for Aggregate), mappingToTableName, column flags; optional tablePrefix. " +
-            "When the user JUST chose a concrete mapping plan via ask_user, call with confirmed=true immediately — " +
-            "do NOT ask again 'Confirm Mapping Patches'. Otherwise preview → ask_user → confirmed=true. " +
+            "Apply mapping patches: processMode, logicalKeys, rollUpToParentNodeName, mappingToTableName, columns; optional tablePrefix. " +
+            "When the user JUST chose a mapping plan via ask_user, call with confirmed=true immediately — " +
+            "do NOT ask again 'Confirm Mapping Patches'. After save, auto-reloads the left Import Setting editor " +
+            "so Process Mode / Logical Keys are visible BEFORE you ask Review vs Sync. " +
             "Does NOT return full SchemaDataSetMapping.")]
-        public string ApplyMappingPatch(
+        public async Task<string> ApplyMappingPatch(
             AgentToolContext context = null,
             [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
             [AgentParam("JSON array of {node, processMode, rollUpToParentNodeName?, mappingToTableName?, logicalKeys?: string[], columns?}. logicalKeys sets Is Logical Key (clears others on that node).")] string patchesJson = null,
@@ -485,7 +486,6 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("true = apply now (use true right after user picked a mapping plan).")] bool? confirmed = null,
             [AgentParam("true = preview only")] bool? dryRun = null)
         {
-            _ = context;
             try
             {
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
@@ -511,25 +511,58 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         "Will save SchemaDataSetMapping patches. " +
                         "If the user already picked a mapping plan in ask_user, call again with confirmed=true NOW — do not ask 'Confirm Mapping Patches' again.");
 
-                var fail = ImportSettingConfigBL.ApplyMappingPatch(dto, patches, tablePrefix, out var applied);
+                var fail = ImportSettingConfigBL.ApplyMappingPatch(dto, patches, tablePrefix, out var applied, out var bigintOverwrites);
                 if (fail != null) return ApiIntegrationConfigBL.Fail(fail);
 
                 var fresh = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(dto.Id);
+
+                // Reload left editor NOW so Create Table / Logical Keys / bigint Overwrite are visible before Review/Sync ask_user.
+                object hostReload = null;
+                var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
+                if (callbacks?.OnHostTool != null)
+                {
+                    try
+                    {
+                        var reloadEvt = new FormHostToolEvent
+                        {
+                            RequestId = Guid.NewGuid().ToString("N"),
+                            ToolName = "request_import_setting_reload",
+                            ArgsJson = JsonConvert.SerializeObject(new { immediate = true })
+                        };
+                        var hostRaw = await callbacks.OnHostTool(reloadEvt).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(hostRaw))
+                        {
+                            try { hostReload = JsonConvert.DeserializeObject(hostRaw); }
+                            catch { hostReload = hostRaw; }
+                        }
+                    }
+                    catch (Exception hex)
+                    {
+                        hostReload = new { ok = false, error = hex.Message };
+                    }
+                }
+
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     applied = true,
                     settingParameterId = Convert.ToInt32(dto.Id),
                     patchesApplied = applied,
                     tablePrefix = fresh?.TablePrefix,
+                    bigintOverwritesFromSample = bigintOverwrites,
                     summary = ImportSettingConfigBL.MappingSummary(fresh ?? dto, null, 40),
-                    next = "Explain the Logical Keys applied per CreateTable node (from summary.nodes[].logicalKeys). " +
-                           "Then ONE ask_user with exactly these choices: " +
-                           "(A) I will review/adjust tables, columns, and Logical Keys in the left editor — wait for me; " +
+                    leftEditorReloaded = hostReload,
+                    next = "Left editor reloaded — Process Mode, Logical Keys, and sample-driven Overwrite Types must show in the left grid NOW. " +
+                           "Do NOT put Overwrite Type details into mapping-plan ask_user options. " +
+                           "Briefly note Logical Keys; Overwrite Type is already applied for ALL columns that need it from sample (see bigintOverwritesFromSample). " +
+                           "ONLY THEN ONE ask_user: " +
+                           "(A) I will review/adjust tables, columns, Logical Keys in the left editor — wait for me; " +
                            "(B) Looks good — Synchronize Table Structure now; " +
                            "(C) Stop here. " +
-                           "If A: wait until user says ready, then ask Sync again. " +
-                           "If B: import_cfg_ensure_tables(confirmed=true) → request_import_setting_reload. " +
-                           "If C / skip Sync: STOP — do NOT offer Import or Preview."
+                           "Do NOT ask Review/Sync before the left pane reflects mapping. " +
+                           "NEVER change Overwrite Type / mapping during Import — fix at mapping step, then Sync, then Import. " +
+                           "If B: import_cfg_inspect_staging_tables; if tables exist or int≠bigint mismatches, ask_user Drop|Modify|Leave then " +
+                           "import_cfg_ensure_tables(existingTableAction=..., confirmed=true) → request_import_setting_reload. " +
+                           "If C: STOP."
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
@@ -634,13 +667,33 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         // ─── Lifecycle ───────────────────────────────────────────────────────
 
+        [AgentTool("import_cfg_inspect_staging_tables",
+            "Inspect physical staging tables vs mapping (exists? column types?). " +
+            "Detects int-vs-bigint mismatches: Overwrite Type=bigint in the editor does NOT change an existing int column unless Drop & recreate. Read-only.")]
+        public string InspectStagingTables(
+            AgentToolContext context = null,
+            [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null)
+        {
+            _ = context;
+            try
+            {
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
+                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                return ApiIntegrationConfigBL.Ok(ImportSettingConfigBL.InspectStagingTablesVsMapping(dto));
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
         [AgentTool("import_cfg_ensure_tables",
-            "Generate runtime schema and create/alter staging tables + scripts for JSON or API Import Setting. " +
-            "forceDrop=true sets IsForceRecreateStagingTables (destructive). Preview → ask_user → confirmed=true.")]
+            "Synchronize staging tables from mapping. If tables already exist, MUST ask_user first: " +
+            "Drop & recreate (existingTableAction=drop) | Modify add-columns-only (modify) | Leave unchanged (leave). " +
+            "IMPORTANT: Sync without drop does NOT alter int→bigint — Overwrite Type in UI ≠ physical column type. " +
+            "Preview → ask_user → confirmed=true + existingTableAction when needed.")]
         public string EnsureTables(
             AgentToolContext context = null,
             [AgentParam("Import Setting SettingParameterId.", isRequired: true)] int? settingParameterId = null,
-            [AgentParam("Drop existing staging tables before recreate.")] bool? forceDrop = null,
+            [AgentParam("Legacy: Drop existing staging tables before recreate. Prefer existingTableAction=drop.")] bool? forceDrop = null,
+            [AgentParam("When staging tables already exist: drop | modify | leave (required after ask_user).")] string existingTableAction = null,
             [AgentParam("true after ask_user")] bool? confirmed = null,
             [AgentParam("true = preview only")] bool? dryRun = null)
         {
@@ -649,19 +702,81 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             {
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+
+                var inspection = ImportSettingConfigBL.InspectStagingTablesVsMapping(dto);
+                var inspJo = JObject.FromObject(inspection);
+                bool hasExisting = inspJo.Value<bool?>("hasExistingTables") == true;
+                bool hasMismatch = inspJo.Value<bool?>("hasTypeMismatches") == true;
+
+                var action = (existingTableAction ?? "").Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(action) && forceDrop == true)
+                    action = "drop";
+
                 var preview = new
                 {
                     action = "ensure_tables",
                     settingParameterId = Convert.ToInt32(dto.Id),
                     kind = ImportSettingConfigBL.KindOf(dto),
-                    forceDrop = forceDrop == true,
-                    tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList,
-                    warning = forceDrop == true ? "Will DROP existing staging tables then recreate." : null
+                    existingTableAction = string.IsNullOrEmpty(action) ? null : action,
+                    forceDrop = action == "drop",
+                    inspection,
+                    warning = hasMismatch
+                        ? "Mapping shows bigint but database still has int on some columns. Only Drop & recreate will apply the type change."
+                        : (hasExisting
+                            ? "Staging tables already exist. Choose Drop / Modify / Leave before Sync."
+                            : null)
                 };
-                if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
-                    return ApiIntegrationConfigBL.Preview(preview, "Will create/alter staging tables. ask_user then confirmed=true.");
 
-                if (forceDrop == true)
+                if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
+                {
+                    var msg = hasExisting || hasMismatch
+                        ? "Staging tables already exist (and/or int≠bigint mismatches). ask_user: " +
+                          "(A) Drop & recreate — applies bigint; (B) Modify — add missing columns only (will NOT change int→bigint); " +
+                          "(C) Leave unchanged. Then confirmed=true with existingTableAction=drop|modify|leave."
+                        : "Will create staging tables from mapping. ask_user then confirmed=true.";
+                    return ApiIntegrationConfigBL.Preview(preview, msg);
+                }
+
+                if (hasExisting && string.IsNullOrEmpty(action))
+                {
+                    return ApiIntegrationConfigBL.Fail(
+                        "Staging tables already exist. ask_user Drop / Modify / Leave, then call again with existingTableAction=drop|modify|leave.",
+                        "STOP. Show inspection.typeMismatches to the user. ask_user: (A) Drop & recreate (B) Modify add-columns-only (C) Leave. " +
+                        "Then import_cfg_ensure_tables(..., existingTableAction=..., confirmed=true). Do NOT Import until Sync resolves type mismatches.");
+                }
+
+                if (action == "leave")
+                {
+                    return ApiIntegrationConfigBL.Ok(new
+                    {
+                        ok = true,
+                        skipped = true,
+                        existingTableAction = "leave",
+                        settingParameterId = Convert.ToInt32(dto.Id),
+                        inspection,
+                        next = hasMismatch
+                            ? "Tables left unchanged but type mismatches remain — Import will likely fail with int overflow. Ask user to Drop & recreate if they need bigint."
+                            : "Tables left unchanged. Optional: Execute Data Import / Preview only if schema already matches."
+                    });
+                }
+
+                if (action == "modify" && hasMismatch)
+                {
+                    // Still allow modify, but warn strongly — physical int columns will remain.
+                    // Agent must tell user Import may still overflow.
+                }
+
+                // OverwirtType must be "long" (UI) for SQL bigint. Legacy "bigint" was ignored by the generator → int columns after Drop/recreate.
+                if (ImportSettingConfigBL.NormalizeOverwriteTypesForSqlGenerator(dto) > 0)
+                {
+                    dto.IsModified = true;
+                    var normSave = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto);
+                    if (normSave.IsSuccessfulWithResult)
+                        dto = normSave.Object ?? dto;
+                }
+
+                bool doDrop = action == "drop";
+                if (doDrop)
                 {
                     dto.OtherSettingsDto ??= new AppIntergrationParameterOtherSettingsDto();
                     dto.OtherSettingsDto.IsForceRecreateStagingTables = true;
@@ -671,19 +786,49 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(save.ValidationResult) ?? "Could not set forceDrop flag.");
                     dto = save.Object ?? dto;
                 }
+                else
+                {
+                    // Ensure flag is off for modify / first create
+                    if (dto.OtherSettingsDto != null && dto.OtherSettingsDto.IsForceRecreateStagingTables)
+                    {
+                        dto.OtherSettingsDto.IsForceRecreateStagingTables = false;
+                        dto.IsModified = true;
+                        var saveOff = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto);
+                        if (saveOff.IsSuccessfulWithResult)
+                            dto = saveOff.Object ?? dto;
+                    }
+                }
 
                 var result = DataExchangeSettingBL.GenerateTableAndScriptsFromSchemaDataSetMappingDto(dto);
                 if (!result.IsSuccessfulWithResult)
                     return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(result.ValidationResult) ?? "Table generation failed.");
                 var saved = result.Object ?? AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(dto.Id);
+
+                // Clear force-recreate so the next Sync does not keep dropping.
+                if (doDrop && saved?.OtherSettingsDto != null && saved.OtherSettingsDto.IsForceRecreateStagingTables)
+                {
+                    saved.OtherSettingsDto.IsForceRecreateStagingTables = false;
+                    saved.IsModified = true;
+                    var clear = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(saved);
+                    if (clear.IsSuccessfulWithResult)
+                        saved = clear.Object ?? saved;
+                }
+
+                var postInspect = ImportSettingConfigBL.InspectStagingTablesVsMapping(saved);
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     ok = true,
                     settingParameterId = Convert.ToInt32(saved.Id),
+                    existingTableAction = string.IsNullOrEmpty(action) ? "create" : action,
                     tables = saved.SchemaDataSetMappingDto?.GeneratedTableNameList,
-                    next = "request_import_setting_reload. Sync succeeded — now OPTIONAL ask_user: Execute Data Import? " +
-                           "Yes → import_cfg_test_import(confirmed=true); Skip → ask Open Preview Tables; Stop → done. " +
-                           "Import/Preview only valid after this Sync."
+                    inspectionAfter = postInspect,
+                    warning = action == "modify" && hasMismatch
+                        ? "Modify completed but int→bigint mismatches were NOT applied. Use Drop & recreate before Import if ids exceed Int32."
+                        : null,
+                    next = "request_import_setting_reload. " +
+                           (action == "modify" && hasMismatch
+                               ? "Tell user physical columns may still be int. Offer Drop & recreate before Import."
+                               : "OPTIONAL ask_user: Execute Data Import? Yes → import_cfg_test_import(confirmed=true); Skip → Preview; Stop → done.")
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
@@ -778,6 +923,16 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
                     return ApiIntegrationConfigBL.Preview(preview, "Will run test import into staging tables. ask_user then confirmed=true.");
 
+                const string importFailNext =
+                    "STOP. Tell the user the import FAILED and quote the Error. Do NOT ask Open Preview Tables. " +
+                    "Do NOT call apply_mapping_patch / ensure_tables in the same breath as Import — never change table structure while importing. " +
+                    "If int overflow: ask_user to fix Overwrite Type=bigint (only columns with sample values > Int32) in the left editor or via apply_mapping_patch, " +
+                    "THEN ensure_tables(forceDrop=true) to recreate columns, THEN retry test_import.";
+                const string importOkNextPreview =
+                    "Import succeeded. ONLY NOW optional ask_user: Open Preview Tables? " +
+                    "Yes → request_import_preview_tables(settingParameterId); Skip/Stop → done. " +
+                    "Never offer Preview after a failed import.";
+
                 if (kind == ImportSettingConfigBL.KindApi)
                 {
                     var result = AppIntergrationSettingBL.ExecuteDataImportOnJsonFileTableImportSetting(
@@ -786,15 +941,16 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         path != null && path.Count > 0 ? path : null,
                         null);
                     if (!result.IsSuccessful)
-                        return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(result.ValidationResult) ?? "Import failed.");
+                        return ApiIntegrationConfigBL.Fail(
+                            ApiIntegrationConfigBL.ValidationMessages(result.ValidationResult) ?? "Import failed.",
+                            importFailNext);
                     return ApiIntegrationConfigBL.Ok(new
                     {
                         imported = true,
                         kind,
                         settingParameterId = Convert.ToInt32(dto.Id),
                         message = "Execution Completed",
-                        next = "OPTIONAL ask_user: Open Preview Tables? Yes → request_import_preview_tables; Skip/Stop → done. " +
-                               "Optional later: Workflow add_task 71 with restApiDbImportSettingId=" + dto.Id + "."
+                        next = importOkNextPreview + " Optional later: Workflow add_task 71 with restApiDbImportSettingId=" + dto.Id + "."
                     });
                 }
 
@@ -802,25 +958,30 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (!string.IsNullOrWhiteSpace(folderPath))
                 {
                     if (!System.IO.Directory.Exists(folderPath))
-                        return ApiIntegrationConfigBL.Fail("folderPath does not exist: " + folderPath);
-                    int ok = 0;
+                        return ApiIntegrationConfigBL.Fail("folderPath does not exist: " + folderPath, importFailNext);
+                    int okCount = 0;
                     var errors = new List<string>();
                     foreach (var file in System.IO.Directory.GetFiles(folderPath, "*.json"))
                     {
                         var one = AppIntergrationSettingBL.UpdateStagingTableDataFromJsonFilePath(Convert.ToInt32(dto.Id), file);
-                        if (one.IsSuccessful) ok++;
+                        if (one.IsSuccessful) okCount++;
                         else errors.Add(file + ": " + (ApiIntegrationConfigBL.ValidationMessages(one.ValidationResult) ?? "fail"));
                         if (errors.Count >= 5) break;
                     }
+                    if (okCount == 0)
+                        return ApiIntegrationConfigBL.Fail(
+                            errors.Count > 0 ? string.Join("; ", errors) : "Folder import failed — no files imported.",
+                            importFailNext);
                     return ApiIntegrationConfigBL.Ok(new
                     {
                         imported = true,
                         kind,
                         settingParameterId = Convert.ToInt32(dto.Id),
-                        filesOk = ok,
+                        filesOk = okCount,
                         errors,
-                        next = "OPTIONAL ask_user: Open Preview Tables? Yes → request_import_preview_tables; Skip/Stop → done. " +
-                               "Optional later: Workflow Type 66/76 with jsonImportSettingId=" + dto.Id
+                        next = errors.Count > 0
+                            ? "Partial import (" + okCount + " ok, errors present). Tell user the errors. Optional Preview only if useful; prefer fix then retry."
+                            : importOkNextPreview + " Optional later: Workflow Type 66/76 with jsonImportSettingId=" + dto.Id
                     });
                 }
 
@@ -829,29 +990,31 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     var one = AppIntergrationSettingBL.UpdateStagingTableDataFromJsonFilePath(
                         Convert.ToInt32(dto.Id), filePath, ftpUserName ?? "", ftpPassword ?? "");
                     if (!one.IsSuccessful)
-                        return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(one.ValidationResult) ?? "File import failed.");
+                        return ApiIntegrationConfigBL.Fail(
+                            ApiIntegrationConfigBL.ValidationMessages(one.ValidationResult) ?? "File import failed.",
+                            importFailNext);
                     return ApiIntegrationConfigBL.Ok(new
                     {
                         imported = true,
                         kind,
                         settingParameterId = Convert.ToInt32(dto.Id),
                         filePath,
-                        next = "OPTIONAL ask_user: Open Preview Tables? Yes → request_import_preview_tables; Skip/Stop → done. " +
-                               "Optional later: Workflow Type 66 with jsonImportSettingId=" + dto.Id
+                        next = importOkNextPreview + " Optional later: Workflow Type 66 with jsonImportSettingId=" + dto.Id
                     });
                 }
 
                 var sampleImport = AppIntergrationSettingBL.ExecuteDataImportOnJsonFileTableImportSetting(Convert.ToInt32(dto.Id));
                 if (!sampleImport.IsSuccessful)
-                    return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(sampleImport.ValidationResult) ?? "Sample import failed.");
+                    return ApiIntegrationConfigBL.Fail(
+                        ApiIntegrationConfigBL.ValidationMessages(sampleImport.ValidationResult) ?? "Sample import failed.",
+                        importFailNext);
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     imported = true,
                     kind,
                     settingParameterId = Convert.ToInt32(dto.Id),
                     message = "Imported from saved JsonSampleData",
-                    next = "OPTIONAL ask_user: Open Preview Tables? Yes → request_import_preview_tables; Skip/Stop → done. " +
-                           "Optional later: Workflow Type 66/76 with jsonImportSettingId=" + dto.Id
+                    next = importOkNextPreview + " Optional later: Workflow Type 66/76 with jsonImportSettingId=" + dto.Id
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }

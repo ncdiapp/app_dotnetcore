@@ -264,7 +264,12 @@ namespace ExchangeBL
                 return isNullable ? "byte" : "byte";
             }
 
-            if (schema.Format == JsonFormatStrings.Long || schema.Format == "long")
+            // UI / mapping Overwrite Type uses "long"; some agents historically wrote "bigint".
+            // Both must produce SQL bigint — unrecognized format falls through to int.
+            if (schema.Format == JsonFormatStrings.Long
+                || string.Equals(schema.Format, "long", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(schema.Format, "bigint", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(schema.Format, "int64", StringComparison.OrdinalIgnoreCase))
             {
                 return isNullable ? "bigint" : "bigint";
             }

@@ -243,6 +243,183 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             return true;
         }
 
+        static bool LooksLikeIntegerType(string type) =>
+            string.Equals((type ?? "").Trim(), "Integer", StringComparison.OrdinalIgnoreCase)
+            || string.Equals((type ?? "").Trim(), "Int", StringComparison.OrdinalIgnoreCase)
+            || string.Equals((type ?? "").Trim(), "Long", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>True when a JSON number/string integer is outside SQL int (Int32) range.</summary>
+        static bool JsonIntegerExceedsInt32(JToken tok)
+        {
+            if (tok == null || tok.Type == JTokenType.Null) return false;
+            if (tok.Type == JTokenType.Integer)
+            {
+                try
+                {
+                    var v = tok.Value<long>();
+                    return v > int.MaxValue || v < int.MinValue;
+                }
+                catch
+                {
+                    return true;
+                }
+            }
+            if (tok.Type == JTokenType.Float)
+            {
+                try
+                {
+                    var d = tok.Value<double>();
+                    return d > int.MaxValue || d < int.MinValue;
+                }
+                catch { return false; }
+            }
+            if (tok.Type == JTokenType.String
+                && long.TryParse(tok.ToString(), System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+            {
+                return parsed > int.MaxValue || parsed < int.MinValue;
+            }
+            return false;
+        }
+
+        static void ScanTreeForBigintPropertyNames(JToken token, HashSet<string> need, int depth, int maxDepth = 10)
+        {
+            if (token == null || depth > maxDepth || need.Count > 80) return;
+            if (token is JObject obj)
+            {
+                foreach (var p in obj.Properties())
+                {
+                    if (JsonIntegerExceedsInt32(p.Value))
+                        need.Add(p.Name);
+                    else
+                        ScanTreeForBigintPropertyNames(p.Value, need, depth + 1, maxDepth);
+                }
+            }
+            else if (token is JArray arr)
+            {
+                foreach (var item in arr.Take(40))
+                    ScanTreeForBigintPropertyNames(item, need, depth + 1, maxDepth);
+            }
+        }
+
+        /// <summary>
+        /// From sample JSON: which properties on a node need Overwrite Type=bigint
+        /// (any observed value outside Int32). Most ints stay default — do NOT blanket-bigint.
+        /// </summary>
+        static HashSet<string> PropertiesNeedingBigintFromSample(string nodeName, string sampleJson, int maxObjects = 40)
+        {
+            var need = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(sampleJson) || string.IsNullOrWhiteSpace(nodeName)) return need;
+            JToken root;
+            try { root = JToken.Parse(sampleJson); }
+            catch { return need; }
+
+            var leaf = nodeName;
+            var idx = leaf.LastIndexOf("___", StringComparison.Ordinal);
+            if (idx >= 0) leaf = leaf.Substring(idx + 3);
+
+            var objects = new List<JObject>();
+            CollectNamedArrayObjects(root, leaf, objects, 0, maxObjects);
+            if (objects.Count == 0 && root is JArray rootArr)
+            {
+                foreach (var item in rootArr.OfType<JObject>().Take(maxObjects))
+                    objects.Add(item);
+            }
+            if (objects.Count == 0 && root is JObject rootObj)
+                objects.Add(rootObj);
+
+            foreach (var o in objects)
+            {
+                foreach (var p in o.Properties())
+                {
+                    if (need.Contains(p.Name)) continue;
+                    if (JsonIntegerExceedsInt32(p.Value))
+                        need.Add(p.Name);
+                }
+            }
+
+            // Fallback only if this node had no sample objects: scan tree, but caller still filters by Integer-typed props.
+            if (need.Count == 0 && objects.Count == 0)
+                ScanTreeForBigintPropertyNames(root, need, 0);
+
+            return need;
+        }
+
+        /// <summary>
+        /// TSql generator recognizes Overwrite Type "long" (UI: Long Integer) → SQL bigint.
+        /// Legacy agent writes used "bigint", which previously fell through to int — normalize both to "long".
+        /// </summary>
+        public static int NormalizeOverwriteTypesForSqlGenerator(AppIntergrationSettingParameterExDto dto)
+        {
+            int fixedCount = 0;
+            var nodes = dto?.SchemaDataSetMappingDto?.NodeSettingDtoList;
+            if (nodes == null) return 0;
+            foreach (var n in nodes)
+            {
+                if (n?.Properties == null) continue;
+                foreach (var prop in n.Properties)
+                {
+                    var ow = (prop.OverwirtType ?? "").Trim();
+                    if (string.Equals(ow, "bigint", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ow, "int64", StringComparison.OrdinalIgnoreCase))
+                    {
+                        prop.OverwirtType = "long";
+                        fixedCount++;
+                    }
+                }
+            }
+            return fixedCount;
+        }
+
+        /// <summary>
+        /// At mapping-apply time: set OverwirtType=long (UI Long Integer → SQL bigint) for CreateTable columns
+        /// whose sample values exceed Int32. Must happen here (not during Import). Returns "node.column" applied.
+        /// </summary>
+        public static List<string> ApplySampleDrivenBigintOverwrites(AppIntergrationSettingParameterExDto dto)
+        {
+            var applied = new List<string>();
+            var sample = dto?.JsonSampleData;
+            var nodes = dto?.SchemaDataSetMappingDto?.NodeSettingDtoList;
+            if (string.IsNullOrWhiteSpace(sample) || nodes == null) return applied;
+
+            NormalizeOverwriteTypesForSqlGenerator(dto);
+
+            foreach (var n in nodes)
+            {
+                if (string.IsNullOrWhiteSpace(n.NodeName) || n.Properties == null) continue;
+                var mode = n.ProcessMode.GetValueOrDefault(0);
+                if (mode != (int)EmAppSchemaDataSetMappingNodeProcessMode.CreateTable
+                    && mode != (int)EmAppSchemaDataSetMappingNodeProcessMode.MapToExistingTable)
+                    continue;
+
+                var needBigint = PropertiesNeedingBigintFromSample(n.NodeName, sample);
+                if (needBigint.Count == 0) continue;
+
+                foreach (var prop in n.Properties.Where(IsColumnWorthyProperty))
+                {
+                    if (!needBigint.Contains(prop.PropertyName)) continue;
+                    // Only upgrade integer-like defaults; leave string/max alone.
+                    if (!LooksLikeIntegerType(prop.Type) && !string.IsNullOrWhiteSpace(prop.Type)
+                        && !string.Equals(prop.Type, "Number", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var ow = (prop.OverwirtType ?? "").Trim();
+                    if (string.Equals(ow, "long", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ow, "bigint", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (!string.IsNullOrWhiteSpace(ow)
+                        && !string.Equals(ow, "int", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(ow, "integer", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    // Must be "long" — UI PROPERTY_FORMAT_LIST Id and TSqlTypeResolver.ResolveInteger.
+                    prop.OverwirtType = "long";
+                    applied.Add(n.NodeName + "." + prop.PropertyName);
+                }
+            }
+            return applied;
+        }
+
         static readonly string[] PreferredLogicalKeyNames =
         {
             "id", "sku", "handle", "code", "key", "uuid", "guid",
@@ -362,6 +539,14 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
 
             var patches = new List<object>();
             var logicalKeyPlan = new List<object>();
+            var createTableLines = new List<string>();
+            var ignoreLeafNames = new List<string>();
+            string LeafName(string node)
+            {
+                if (string.IsNullOrWhiteSpace(node)) return node ?? "";
+                var i = node.LastIndexOf("___", StringComparison.Ordinal);
+                return i >= 0 ? node.Substring(i + 3) : node;
+            }
             foreach (var n in nodes)
             {
                 if (string.IsNullOrWhiteSpace(n.NodeName)) continue;
@@ -421,6 +606,7 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
 
                 List<string> logicalKeys = null;
                 string keyReason = null;
+                List<object> columnPatches = null;
                 if (mode == (int)EmAppSchemaDataSetMappingNodeProcessMode.CreateTable)
                 {
                     logicalKeys = ProposeLogicalKeysForNode(n, sampleJson);
@@ -428,6 +614,38 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                         ? "Logical Key candidate(s): " + string.Join(", ", logicalKeys) + " (from field names / sample uniqueness — verify before Sync)."
                         : "No Logical Key candidate — user must set Is Logical Key before Sync/Import.";
                     reason = reason + " " + keyReason;
+
+                    // ALL columns: Overwrite Type=long (UI Long Integer → SQL bigint) when sample exceeds Int32.
+                    var bigintFromSample = PropertiesNeedingBigintFromSample(n.NodeName, sampleJson);
+                    columnPatches = new List<object>();
+                    foreach (var prop in (n.Properties ?? new List<SchemaDataSetMappingDefinitionPropertyDto>()).Where(IsColumnWorthyProperty))
+                    {
+                        bool isKey = logicalKeys != null
+                            && logicalKeys.Any(k => string.Equals(k, prop.PropertyName, StringComparison.OrdinalIgnoreCase));
+                        bool needsBigint = bigintFromSample.Contains(prop.PropertyName);
+                        if (!isKey && !needsBigint) continue;
+                        if (needsBigint)
+                        {
+                            columnPatches.Add(new
+                            {
+                                name = prop.PropertyName,
+                                isLogicalKey = isKey,
+                                overwriteType = "long"
+                            });
+                        }
+                        else if (isKey)
+                        {
+                            columnPatches.Add(new
+                            {
+                                name = prop.PropertyName,
+                                isLogicalKey = true
+                            });
+                        }
+                    }
+                    if (columnPatches.Count == 0) columnPatches = null;
+                    else if (bigintFromSample.Count > 0)
+                        reason += " Sample values exceed Int32 → Overwrite Type long (SQL bigint) for: "
+                            + string.Join(", ", bigintFromSample.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)) + ".";
                 }
 
                 patches.Add(new
@@ -438,8 +656,26 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                     rollUpToParentNodeName = parent,
                     mappingToTableName = table,
                     logicalKeys,
+                    columns = columnPatches,
                     reason
                 });
+
+                if (mode == (int)EmAppSchemaDataSetMappingNodeProcessMode.CreateTable)
+                {
+                    // ask_user option text: table + Logical Key only — do NOT mention Overwrite Type here.
+                    var keyLabel = logicalKeys != null && logicalKeys.Count > 0
+                        ? string.Join(", ", logicalKeys)
+                        : "(set manually)";
+                    createTableLines.Add("• " + LeafName(n.NodeName) + " — Key: " + keyLabel);
+                }
+                else if (mode == (int)EmAppSchemaDataSetMappingNodeProcessMode.Ignore
+                         && n.NodeName.IndexOf("___", StringComparison.Ordinal) >= 0
+                         && ignoreLeafNames.Count < 8)
+                {
+                    var leaf = LeafName(n.NodeName);
+                    if (!ignoreLeafNames.Contains(leaf, StringComparer.OrdinalIgnoreCase))
+                        ignoreLeafNames.Add(leaf);
+                }
 
                 if (logicalKeys != null && logicalKeys.Count > 0)
                 {
@@ -453,6 +689,20 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                 }
             }
 
+            var fullPlanDisplay = "Plan 1 (Full Normalized Relational):\n"
+                + string.Join("\n", createTableLines)
+                + (ignoreLeafNames.Count > 0
+                    ? "\nIgnore:\n" + string.Join("\n", ignoreLeafNames.Select(x => "• " + x))
+                    : "");
+
+            var coreOnly = createTableLines.Take(Math.Min(2, createTableLines.Count)).ToList();
+            var leanPlanDisplay = "Plan 2 (Core Entities Only):\n"
+                + string.Join("\n", coreOnly)
+                + (createTableLines.Count > coreOnly.Count
+                    ? "\nIgnore deeper tables:\n" + string.Join("\n",
+                        createTableLines.Skip(coreOnly.Count).Select(r => "• " + r.TrimStart('•', ' ').Split(new[] { " — Key:" }, StringSplitOptions.None)[0].Trim() + " (skipped)"))
+                    : "");
+
             return new
             {
                 settingParameterId = Convert.ToInt32(dto.Id),
@@ -460,20 +710,38 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                 patchCount = patches.Count,
                 patches,
                 logicalKeyPlan,
-                next = "ask_user with 2–3 BEST concrete node-named plans (include Logical Keys in the plan text). " +
+                suggestedAskUserOptions = new object[]
+                {
+                    new { id = "plan_full", display = fullPlanDisplay },
+                    new { id = "plan_core", display = leanPlanDisplay },
+                    new { id = "manual", display = "I will configure myself in the editor" }
+                },
+                next = "ask_user using suggestedAskUserOptions Display as-is (multi-line: title + ONE table per line '• products — Key: id'). " +
+                       "Do NOT mention Overwrite Type / bigint in option text — only table + Logical Key. " +
+                       "Do NOT pack tables into one comma-separated sentence. " +
                        "Never CreateTable nodes with zero scalar fields. " +
-                       "When user picks a plan: import_cfg_apply_mapping_patch with processMode + logicalKeys (confirmed=true) immediately. " +
-                       "Then explain Logical Keys to the user and ONE ask_user: " +
-                       "(A) Review/adjust tables, columns, Logical Keys in the left editor — wait for me; " +
-                       "(B) Looks good — Synchronize Table Structure now; " +
-                       "(C) Stop here. Do NOT offer Import/Preview until Sync succeeds."
+                       "When user picks a plan: import_cfg_apply_mapping_patch with processMode + logicalKeys + columns (confirmed=true) immediately " +
+                       "(apply also sample-drives Overwrite Type for ALL columns that need it, not only keys). " +
+                       "Wait until left shows Create Table + Logical Keys + Overwrite Types, then ONE ask_user: " +
+                       "(A) Review/adjust in left editor — wait for me; (B) Synchronize Table Structure now; (C) Stop. " +
+                       "Never ask Review/Sync while left still shows Ignore."
             };
         }
 
         /// <summary>Apply node patches. Returns null on success, else error message. Never returns full mapping.</summary>
         public static string ApplyMappingPatch(AppIntergrationSettingParameterExDto dto, JArray patches, string tablePrefix, out int appliedCount)
+            => ApplyMappingPatch(dto, patches, tablePrefix, out appliedCount, out _);
+
+        /// <summary>Apply node patches. Also applies sample-driven bigint Overwrite Types before save.</summary>
+        public static string ApplyMappingPatch(
+            AppIntergrationSettingParameterExDto dto,
+            JArray patches,
+            string tablePrefix,
+            out int appliedCount,
+            out List<string> bigintOverwrites)
         {
             appliedCount = 0;
+            bigintOverwrites = new List<string>();
             if (dto?.SchemaDataSetMappingDto?.NodeSettingDtoList == null)
                 return "Setting has no NodeSettingDtoList.";
             if ((patches == null || patches.Count == 0) && string.IsNullOrWhiteSpace(tablePrefix))
@@ -520,7 +788,8 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                     if (jo["rollUpToParentNodeName"] != null || jo["RollUpToParentNodeName"] != null)
                         n.RollUpToParentNodeName = (jo["rollUpToParentNodeName"] ?? jo["RollUpToParentNodeName"])?.ToString();
 
-                    // Shorthand: logicalKeys: ["id","sku"] — sets IsLogicalKey on those columns and clears others.
+                    // Shorthand: logicalKeys: ["id","sku"] — sets IsLogical Key on those columns and clears others.
+                    // Do NOT auto-bigint here — Overwrite Type comes from columns[].overwriteType (sample-driven).
                     var lkTok = jo["logicalKeys"] ?? jo["LogicalKeys"];
                     if (lkTok is JArray lkArr && n.Properties != null)
                     {
@@ -544,7 +813,15 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                             if (prop == null) continue;
                             if (c["isCreateColumn"] != null) prop.IsCreateColumn = c["isCreateColumn"].Value<bool>();
                             if (c["isLogicalKey"] != null) prop.IsLogicalKey = c["isLogicalKey"].Value<bool>();
-                            if (c["overwriteType"] != null) prop.OverwirtType = c["overwriteType"]?.ToString();
+                            if (c["overwriteType"] != null)
+                            {
+                                var ot = (c["overwriteType"]?.ToString() ?? "").Trim();
+                                // Generator + UI use "long"; coerce legacy "bigint".
+                                if (string.Equals(ot, "bigint", StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(ot, "int64", StringComparison.OrdinalIgnoreCase))
+                                    ot = "long";
+                                prop.OverwirtType = ot;
+                            }
                         }
                     }
                     appliedCount++;
@@ -556,6 +833,10 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
 
             if (appliedCount == 0 && string.IsNullOrWhiteSpace(tablePrefix))
                 return "No matching nodes to patch (check node names) and no tablePrefix.";
+
+            // Sample-driven Overwrite Type=long (SQL bigint) MUST be applied at mapping time (before Sync/Import).
+            // Do not rely on the agent remembering columns[].overwriteType — they often omit it.
+            bigintOverwrites = ApplySampleDrivenBigintOverwrites(dto);
 
             // Persist SchemaDataSetMapping as the same DTO JSON the editor Save uses (includes HierachyNodeNameList).
             // NEVER use GenerateSchemaDataSetMappingJsonStringFromMappingDto here — that NJsonSchema format
@@ -584,10 +865,162 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             return null;
         }
 
+        /// <summary>Full staging table names expected from CreateTable / MapToExisting mapping.</summary>
+        public static List<string> ExpectedStagingTableNames(AppIntergrationSettingParameterExDto dto)
+        {
+            var names = new List<string>();
+            var fromList = dto?.SchemaDataSetMappingDto?.GeneratedTableNameList;
+            if (fromList != null && fromList.Count > 0)
+                names.AddRange(fromList.Where(n => !string.IsNullOrWhiteSpace(n)));
+
+            var prefix = (dto?.TablePrefix ?? "").Trim();
+            var split = "___";
+            var nodes = dto?.SchemaDataSetMappingDto?.NodeSettingDtoList ?? new List<SchemaDataSetMappingDefinitionDto>();
+            foreach (var n in nodes)
+            {
+                var mode = n.ProcessMode.GetValueOrDefault(0);
+                if (mode != (int)EmAppSchemaDataSetMappingNodeProcessMode.CreateTable
+                    && mode != (int)EmAppSchemaDataSetMappingNodeProcessMode.MapToExistingTable)
+                    continue;
+                var leaf = string.IsNullOrWhiteSpace(n.MappingToTableName) ? n.NodeName : n.MappingToTableName;
+                if (string.IsNullOrWhiteSpace(leaf)) continue;
+                var full = string.IsNullOrWhiteSpace(prefix) ? leaf : (prefix + split + leaf);
+                if (!names.Contains(full, StringComparer.OrdinalIgnoreCase))
+                    names.Add(full);
+            }
+            return names.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        static bool MappingWantsBigint(SchemaDataSetMappingDefinitionPropertyDto prop)
+        {
+            var ow = (prop?.OverwirtType ?? "").Trim();
+            if (string.Equals(ow, "bigint", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ow, "long", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return false;
+        }
+
+        static bool DbTypeIsInt32Family(string dataType)
+        {
+            var t = (dataType ?? "").Trim().ToLowerInvariant();
+            return t == "int" || t == "integer" || t == "smallint" || t == "tinyint";
+        }
+
+        /// <summary>
+        /// Compare mapping (esp. Overwrite Type bigint) to physical staging tables.
+        /// Sync without forceDrop only ADDS missing columns — it does NOT change int→bigint.
+        /// </summary>
+        public static object InspectStagingTablesVsMapping(AppIntergrationSettingParameterExDto dto)
+        {
+            var expected = ExpectedStagingTableNames(dto);
+            var existing = new List<string>();
+            var missing = new List<string>();
+            var typeMismatches = new List<object>();
+
+            if (!dto.DataSourceId.HasValue)
+            {
+                return new
+                {
+                    dataSourceId = (int?)null,
+                    expectedTables = expected,
+                    existingTables = existing,
+                    missingTables = expected,
+                    typeMismatches,
+                    note = "DataSourceId missing — cannot inspect physical tables.",
+                    syncWithoutDropLimitation = "Without Drop & recreate, existing column types are NOT altered (int stays int even if mapping says bigint)."
+                };
+            }
+
+            Dictionary<string, Dictionary<string, string>> tableColumns = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var fixture = AppCacheManagerBL.GetOneDatabaseFixture(dto.DataSourceId.Value);
+                if (fixture != null && !string.IsNullOrWhiteSpace(fixture.ConnectionString))
+                {
+                    using var conn = new SqlConnection(fixture.ConnectionString);
+                    conn.Open();
+                    foreach (var tableName in expected)
+                    {
+                        using var cmd = new SqlCommand(@"
+SELECT COLUMN_NAME, DATA_TYPE
+FROM INFORMATION_SCHEMA.COLUMNS
+WHERE TABLE_NAME = @t", conn);
+                        cmd.Parameters.AddWithValue("@t", tableName);
+                        var cols = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        using var r = cmd.ExecuteReader();
+                        while (r.Read())
+                            cols[r.GetString(0)] = r.GetString(1);
+                        if (cols.Count > 0)
+                        {
+                            existing.Add(tableName);
+                            tableColumns[tableName] = cols;
+                        }
+                        else
+                            missing.Add(tableName);
+                    }
+                }
+                else
+                    missing.AddRange(expected);
+            }
+            catch
+            {
+                missing = expected.ToList();
+                existing.Clear();
+            }
+
+            var prefix = (dto.TablePrefix ?? "").Trim();
+            var split = "___";
+            var nodes = dto.SchemaDataSetMappingDto?.NodeSettingDtoList ?? new List<SchemaDataSetMappingDefinitionDto>();
+            foreach (var n in nodes)
+            {
+                var mode = n.ProcessMode.GetValueOrDefault(0);
+                if (mode != (int)EmAppSchemaDataSetMappingNodeProcessMode.CreateTable
+                    && mode != (int)EmAppSchemaDataSetMappingNodeProcessMode.MapToExistingTable)
+                    continue;
+                var leaf = string.IsNullOrWhiteSpace(n.MappingToTableName) ? n.NodeName : n.MappingToTableName;
+                if (string.IsNullOrWhiteSpace(leaf)) continue;
+                var full = string.IsNullOrWhiteSpace(prefix) ? leaf : (prefix + split + leaf);
+                if (!tableColumns.TryGetValue(full, out var cols)) continue;
+                foreach (var prop in (n.Properties ?? new List<SchemaDataSetMappingDefinitionPropertyDto>()).Where(IsColumnWorthyProperty))
+                {
+                    if (!MappingWantsBigint(prop)) continue;
+                    if (!cols.TryGetValue(prop.PropertyName, out var dbType)) continue;
+                    if (DbTypeIsInt32Family(dbType))
+                    {
+                        typeMismatches.Add(new
+                        {
+                            table = full,
+                            column = prop.PropertyName,
+                            mappingOverwriteType = prop.OverwirtType,
+                            databaseType = dbType,
+                            issue = "Mapping wants bigint but database column is still " + dbType + ". Sync without Drop will NOT widen the type — Import will overflow."
+                        });
+                    }
+                }
+            }
+
+            return new
+            {
+                dataSourceId = dto.DataSourceId,
+                expectedTables = expected,
+                existingTables = existing,
+                missingTables = missing,
+                typeMismatches,
+                hasExistingTables = existing.Count > 0,
+                hasTypeMismatches = typeMismatches.Count > 0,
+                syncWithoutDropLimitation = "Without Drop & recreate, existing column types are NOT altered (int stays int even if Overwrite Type shows bigint in the editor).",
+                askUserWhenExisting =
+                    "Staging tables already exist. ask_user ONE of: " +
+                    "(A) Drop & recreate staging tables — applies bigint and other type changes; " +
+                    "(B) Modify — add missing columns only (will NOT change int→bigint); " +
+                    "(C) Leave tables unchanged — skip Sync. " +
+                    "Then call import_cfg_ensure_tables with existingTableAction=drop|modify|leave and confirmed=true."
+            };
+        }
+
         public static List<object> ListStagingTables(AppIntergrationSettingParameterExDto dto)
         {
-            var names = dto?.SchemaDataSetMappingDto?.GeneratedTableNameList
-                ?? new List<string>();
+            var names = ExpectedStagingTableNames(dto);
             if (names.Count == 0 && !string.IsNullOrWhiteSpace(dto?.TablePrefix))
             {
                 // Fallback: prefix match via INFORMATION_SCHEMA when list empty
