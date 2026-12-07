@@ -110,6 +110,10 @@ try
 
     // IOcrService — LLM-vision OCR (replaces Tesseract; Phase 6)
     builder.Services.AddHttpClient();
+    builder.Services.AddScoped<WorkflowRuntimeRunStartService>();
+    builder.Services.AddScoped<WorkflowSchedulerLeaseService>();
+    builder.Services.AddScoped<WorkflowSchedulerJobService>();
+    builder.Services.AddHostedService<WorkflowSchedulerHostedService>();
     builder.Services.AddScoped<IOcrService, LLMOcrService>();
     builder.Services.AddScoped<IPdfTechPackExtractor, PdfTechPackExtractor>();
 
