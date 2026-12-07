@@ -5,12 +5,9 @@ import TemplateControlLayout, {
     parseCardsHtmlFromSpec,
 } from '../TemplateControlLayout';
 import { adaptToChart, adaptToGrid, parseRows } from './adapters';
-import { DataRenderChartRecharts } from './DataRenderChartRecharts';
 import { DataRenderChartWijmo } from './DataRenderChartWijmo';
-import { DataRenderGridAg } from './DataRenderGridAg';
 import { DataRenderGridWijmo } from './DataRenderGridWijmo';
 import { DataRenderKpiRow } from './DataRenderKpiRow';
-import { DATA_RENDER_ENGINE } from './engine';
 import type { DataRenderAction, DataRenderBlock, DataRenderEvent } from './types';
 import { parseActions, parseActionsFromUnknown, parseBlocks, parseJsonSafe } from './types';
 
@@ -53,7 +50,6 @@ function DashboardBlockView(props: {
     block: DataRenderBlock;
     disabled?: boolean;
     btn: string;
-    useWijmo: boolean;
     onAction?: (actionId: string, selectionJson?: string) => void;
 }) {
     const { theme, t } = useTheme();
@@ -87,9 +83,7 @@ function DashboardBlockView(props: {
             metaJson: JSON.stringify(block.meta ?? {}),
             title: block.title,
         });
-        body = props.useWijmo
-            ? <DataRenderChartWijmo {...chartProps} />
-            : <DataRenderChartRecharts {...chartProps} />;
+        body = <DataRenderChartWijmo {...chartProps} />;
     } else if (block.type === 'grid') {
         const gridProps = adaptToGrid({
             dataJson: JSON.stringify(block.data ?? []),
@@ -97,9 +91,8 @@ function DashboardBlockView(props: {
             metaJson: JSON.stringify(block.meta ?? {}),
             title: block.title,
         });
-        const Grid = props.useWijmo ? DataRenderGridWijmo : DataRenderGridAg;
         body = (
-            <Grid
+            <DataRenderGridWijmo
                 {...gridProps}
                 onRowSelected={row => setSelectedRow(row)}
             />
@@ -151,7 +144,6 @@ export const DataRenderPanel: React.FC<Props> = ({ event, disabled, onAction, fi
         () => `px-3 py-1.5 text-sm rounded-[4px] border ${theme.button_default}`,
         [theme.button_default],
     );
-    const useWijmo = DATA_RENDER_ENGINE === 'wijmo';
     const labelClass = theme.label;
 
     // Stable adapt — chat keystrokes must not rebuild rowData arrays.
@@ -197,7 +189,6 @@ export const DataRenderPanel: React.FC<Props> = ({ event, disabled, onAction, fi
                             block={b}
                             disabled={disabled}
                             btn={btn}
-                            useWijmo={useWijmo}
                             onAction={fireAction}
                         />
                     ))}
@@ -214,20 +205,17 @@ export const DataRenderPanel: React.FC<Props> = ({ event, disabled, onAction, fi
             );
         }
         if (ui === 'chart') {
-            return useWijmo
-                ? <DataRenderChartWijmo {...chartProps} />
-                : <DataRenderChartRecharts {...chartProps} />;
+            return <DataRenderChartWijmo {...chartProps} />;
         }
         // fillHeight: single-control Result. Stacked page (grid+cards) must pass fillHeight={false}.
-        const Grid = useWijmo ? DataRenderGridWijmo : DataRenderGridAg;
         return (
-            <Grid
+            <DataRenderGridWijmo
                 {...gridProps}
                 fillHeight={fillHeight}
                 onRowSelected={onRowSelected}
             />
         );
-    }, [ui, useWijmo, blocks, disabled, btn, fireAction, labelClass, cardsHtml, chartProps, gridProps, onRowSelected, fillHeight]);
+    }, [ui, blocks, disabled, btn, fireAction, labelClass, cardsHtml, chartProps, gridProps, onRowSelected, fillHeight]);
 
     const handleAction = (actionId: string) => {
         if (disabled || !onAction) return;
