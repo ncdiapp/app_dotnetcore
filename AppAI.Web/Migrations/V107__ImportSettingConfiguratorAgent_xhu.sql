@@ -63,10 +63,10 @@ INSERT INTO @Tools VALUES
  N'Create blank JsonFileTableImportSetting from fileId (preferred after pick), localFilePath, or sampleJson. Preview → ask_user → confirmed=true. ask_user: omit Table Prefix; confirm label = Confirm & Start Creating Import Setting (+ Cancel).',
  N'{"type":"object","properties":{"fileId":{"type":"integer"},"localFilePath":{"type":"string"},"sampleJson":{"type":"string"},"tablePrefix":{"type":"string"},"dataSourceId":{"type":"integer"},"createTables":{"type":"boolean"},"actionCode":{"type":"string"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}}}'),
 (N'import_cfg_propose_mapping', N'ProposeMapping', 50,
- N'Propose ProcessMode patches. Used AFTER the Open-editor vs Auto-suggest gate (or when already in editor). ask_user options must be 2–3 concrete node-named plans; last option may be configure-myself when in editor. Do NOT mix Open-editor into this ask.',
+ N'Propose ProcessMode + Logical Keys (logicalKeys per CreateTable node from field names/sample). After Open-editor vs Auto-suggest gate or in editor. ask_user: 2–3 concrete node-named plans that mention Logical Keys.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"preference":{"type":"string"}},"required":["settingParameterId"]}'),
 (N'import_cfg_apply_mapping_patch', N'ApplyMappingPatch', 55,
- N'Apply mapping patches. After user picks a mapping plan via ask_user, call with confirmed=true immediately — do NOT ask Confirm Mapping Patches again.',
+ N'Apply patches: processMode, logicalKeys string[], mappingToTableName, columns. After user picks a plan, confirmed=true immediately. Then explain Logical Keys and ONE ask_user: review left pane OR Sync now OR Stop.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"patchesJson":{"type":"string"},"tablePrefix":{"type":"string"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["settingParameterId"]}'),
 (N'import_cfg_reset_from_sample', N'ResetFromSample', 60,
  N'Regenerate SchemaDataSetMapping from JsonSampleData. Preview → ask_user → confirmed=true.',
@@ -75,13 +75,13 @@ INSERT INTO @Tools VALUES
  N'Replace JsonSampleData from sampleJson or fileId. Preview → ask_user → confirmed=true.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"sampleJson":{"type":"string"},"fileId":{"type":"integer"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["settingParameterId"]}'),
 (N'import_cfg_ensure_tables', N'EnsureTables', 70,
- N'Create/alter staging tables. forceDrop drops first. Preview → ask_user → confirmed=true.',
+ N'Synchronize Table Structure (create/alter staging tables). Optional post-mapping step — ask_user first. forceDrop drops first. Preview → ask_user → confirmed=true.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"forceDrop":{"type":"boolean"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["settingParameterId"]}'),
 (N'import_cfg_drop_staging_tables', N'DropStagingTables', 75,
  N'DROP staging tables. Destructive. Preview → ask_user → confirmed=true.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["settingParameterId"]}'),
 (N'import_cfg_test_import', N'TestImport', 80,
- N'Test import JSON (sample/filePath/folderPath) or API (query/path). Writes tables. Preview → ask_user → confirmed=true.',
+ N'Execute Data Import. Requires prior successful Synchronize (ensure_tables). Do NOT call if user skipped Sync. ask_user first. Writes tables. Preview → confirmed=true.',
  N'{"type":"object","properties":{"settingParameterId":{"type":"integer"},"queryParamsJson":{"type":"string"},"pathParamsJson":{"type":"string"},"filePath":{"type":"string"},"folderPath":{"type":"string"},"ftpUserName":{"type":"string"},"ftpPassword":{"type":"string"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["settingParameterId"]}'),
 (N'import_cfg_open', N'OpenImportSetting', 85,
  N'Open Import Setting EDITOR from list after Open-editor gate. On handedOff=true STOP list run — editor dock auto-continues mapping plans. Do NOT call when mode=editor / editorAlreadyOpen.',
@@ -89,6 +89,9 @@ INSERT INTO @Tools VALUES
 (N'request_import_setting_reload', N'RequestImportSettingReload', 90,
  N'Host tool: after durable writes. On mode=list refreshes Import Setting management list immediately (call right after create). On mode=editor prompts editor reload.',
  N'{"type":"object","properties":{"immediate":{"type":"boolean"}}}'),
+(N'request_import_preview_tables', N'RequestImportPreviewTables', 95,
+ N'Host tool: open Tables Data Preview on EDITOR. Requires prior Sync (ensure_tables). Pass settingParameterId to verify. Do NOT call if Sync was skipped. Only after ask_user Yes.',
+ N'{"type":"object","properties":{"settingParameterId":{"type":"integer"}}}'),
 (N'import_cfg_list_excel_settings', N'ListExcelSettings', 100,
  N'List Excel table Import Settings. Read-only. Phase 2.',
  N'{"type":"object","properties":{"take":{"type":"integer"},"flatOnly":{"type":"boolean"}}}'),
@@ -139,7 +142,12 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 ✓ Every durable write: call without confirmed (preview) → ask_user → confirmed=true
   EXCEPTION — mapping plan: after user picks a concrete table/mapping plan via ask_user, call import_cfg_apply_mapping_patch(..., confirmed=true) immediately. NEVER ask a second time "Confirm Mapping Patches".
 ✓ Aggregate To Parent MUST set rollUpToParentNodeName (parent node path) via apply_mapping_patch
+✓ CreateTable nodes MUST get Logical Keys (patchesJson logicalKeys from propose_mapping). Explain keys to the user after apply.
 ✗ Do not ask_user Confirm Mapping Patches when the user just chose the mapping plan
+✗ Never CreateTable / Create New Table for nodes with zero scalar/column fields (e.g. primitive arrays like options.values) — use Ignore. propose_mapping already marks these Ignore.
+✗ After mapping+keys: do NOT auto-run ensure_tables / test_import / preview — use the review/Sync ask_user first
+✗ Without a successful Synchronize (import_cfg_ensure_tables ok=true / GeneratedTableNameList present): NEVER offer or call test_import or request_import_preview_tables. Skipping Sync means STOP the post-mapping chain (user can sync later from the toolbar).
+
 
 ✓ From a user absolute path (C:\… or /…): call import_cfg_pick_json_sample(suggestedPath=that path). If result has localFilePath (server-disk), create_from_json_file(localFilePath). If picker opened / fileId returned, create_from_json_file(fileId). NEVER ask to paste JSON.
 ✓ Create confirm ask_user: do NOT mention Table Prefix (user cannot change it here). Confirm option label MUST be exactly: Confirm & Start Creating Import Setting (plus Cancel). Question: ready to create a blank JSON Import Setting from the sample file — no Prefix parenthetical.
@@ -162,11 +170,22 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 3A) If user chose A (open editor):
    call import_cfg_open(kind=json|api). On handedOff=true STOP this list run (editor Configurator auto-continues with mapping plans). Do not call more tools on the list after open.
 3B) If user chose B (auto-suggest) OR HostContext.mode=editor already:
-   propose_mapping → ask_user with 2–3 BEST concrete node-named plans only (no "Open Import Setting Editor" option). If already in editor, last option may be "I''ll configure myself in the left pane".
-4) User picked a mapping plan → apply_mapping_patch(confirmed=true) immediately (skip Confirm Mapping Patches) → ensure_tables → test_import
+   propose_mapping (includes Logical Keys per CreateTable) → ask_user with 2–3 BEST concrete node-named plans that also state Logical Keys (no "Open Import Setting Editor"). Never CreateTable nodes with zero fields. If already in editor, last option may be "I''ll configure myself in the left pane".
+4) User picked a plan → apply_mapping_patch with processMode + logicalKeys (confirmed=true) immediately. request_import_setting_reload if in editor.
+   Then briefly explain Logical Keys per table to the user.
+5) ONE ask_user (review OR Sync) — same message after explaining keys:
+   A) I will review/adjust tables, columns, and Logical Keys in the left editor — wait for me
+   B) Looks good — Synchronize Table Structure now
+   C) Stop here
+   If A: wait until user says ready, then re-ask Sync (B) only.
+   If B: import_cfg_ensure_tables(confirmed=true) → request_import_setting_reload → continue 6
+   If C: STOP (do NOT jump to Import or Preview)
+6) Only after Sync succeeded — optional ask_user:
+   6a) Execute Data Import? Yes → import_cfg_test_import(confirmed=true); Skip → 6b; Stop → done
+   6b) Open Preview Tables? Yes → request_import_preview_tables(settingParameterId); Skip/Stop → done
+7) Optional later: Workflow (JSON 66/76 jsonImportSettingId; API 71 restApiDbImportSettingId)
+8) request_import_setting_reload after durable writes: always after create on list; also after patches / ensure_tables when already in the editor
 
-5) Optional: Workflow next step (JSON 66/76 jsonImportSettingId; API 71 restApiDbImportSettingId)
-6) request_import_setting_reload after durable writes: always after create on list; also after patches when already in the editor
 
 HostContext: surface=import-setting, mode=list|editor, editorAlreadyOpen, kind=json|api|excel, settingParameterId, dataSourceId, tablePrefix.',
     3, 1, 25, 1,
@@ -188,7 +207,12 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 ✓ Every durable write: call without confirmed (preview) → ask_user → confirmed=true
   EXCEPTION — mapping plan: after user picks a concrete table/mapping plan via ask_user, call import_cfg_apply_mapping_patch(..., confirmed=true) immediately. NEVER ask a second time "Confirm Mapping Patches".
 ✓ Aggregate To Parent MUST set rollUpToParentNodeName (parent node path) via apply_mapping_patch
+✓ CreateTable nodes MUST get Logical Keys (patchesJson logicalKeys from propose_mapping). Explain keys to the user after apply.
 ✗ Do not ask_user Confirm Mapping Patches when the user just chose the mapping plan
+✗ Never CreateTable / Create New Table for nodes with zero scalar/column fields (e.g. primitive arrays like options.values) — use Ignore. propose_mapping already marks these Ignore.
+✗ After mapping+keys: do NOT auto-run ensure_tables / test_import / preview — use the review/Sync ask_user first
+✗ Without a successful Synchronize (import_cfg_ensure_tables ok=true / GeneratedTableNameList present): NEVER offer or call test_import or request_import_preview_tables. Skipping Sync means STOP the post-mapping chain (user can sync later from the toolbar).
+
 
 ✓ From a user absolute path (C:\… or /…): call import_cfg_pick_json_sample(suggestedPath=that path). If result has localFilePath (server-disk), create_from_json_file(localFilePath). If picker opened / fileId returned, create_from_json_file(fileId). NEVER ask to paste JSON.
 ✓ Create confirm ask_user: do NOT mention Table Prefix (user cannot change it here). Confirm option label MUST be exactly: Confirm & Start Creating Import Setting (plus Cancel). Question: ready to create a blank JSON Import Setting from the sample file — no Prefix parenthetical.
@@ -211,11 +235,22 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 3A) If user chose A (open editor):
    call import_cfg_open(kind=json|api). On handedOff=true STOP this list run (editor Configurator auto-continues with mapping plans). Do not call more tools on the list after open.
 3B) If user chose B (auto-suggest) OR HostContext.mode=editor already:
-   propose_mapping → ask_user with 2–3 BEST concrete node-named plans only (no "Open Import Setting Editor" option). If already in editor, last option may be "I''ll configure myself in the left pane".
-4) User picked a mapping plan → apply_mapping_patch(confirmed=true) immediately (skip Confirm Mapping Patches) → ensure_tables → test_import
+   propose_mapping (includes Logical Keys per CreateTable) → ask_user with 2–3 BEST concrete node-named plans that also state Logical Keys (no "Open Import Setting Editor"). Never CreateTable nodes with zero fields. If already in editor, last option may be "I''ll configure myself in the left pane".
+4) User picked a plan → apply_mapping_patch with processMode + logicalKeys (confirmed=true) immediately. request_import_setting_reload if in editor.
+   Then briefly explain Logical Keys per table to the user.
+5) ONE ask_user (review OR Sync) — same message after explaining keys:
+   A) I will review/adjust tables, columns, and Logical Keys in the left editor — wait for me
+   B) Looks good — Synchronize Table Structure now
+   C) Stop here
+   If A: wait until user says ready, then re-ask Sync (B) only.
+   If B: import_cfg_ensure_tables(confirmed=true) → request_import_setting_reload → continue 6
+   If C: STOP (do NOT jump to Import or Preview)
+6) Only after Sync succeeded — optional ask_user:
+   6a) Execute Data Import? Yes → import_cfg_test_import(confirmed=true); Skip → 6b; Stop → done
+   6b) Open Preview Tables? Yes → request_import_preview_tables(settingParameterId); Skip/Stop → done
+7) Optional later: Workflow (JSON 66/76 jsonImportSettingId; API 71 restApiDbImportSettingId)
+8) request_import_setting_reload after durable writes: always after create on list; also after patches / ensure_tables when already in the editor
 
-5) Optional: Workflow next step (JSON 66/76 jsonImportSettingId; API 71 restApiDbImportSettingId)
-6) request_import_setting_reload after durable writes: always after create on list; also after patches when already in the editor
 
 HostContext: surface=import-setting, mode=list|editor, editorAlreadyOpen, kind=json|api|excel, settingParameterId, dataSourceId, tablePrefix.',
     IsActive = 1,

@@ -20,10 +20,16 @@ import {
 export const IMPORT_CONFIG_SKILL_KEY = 'app-import-configurator';
 
 const EDITOR_AUTO_CONTINUE =
-  'Import Setting Editor is open. Propose 2-3 best mapping plans via ask_user (node-named). ' +
+  'Import Setting Editor is open. Propose 2-3 best mapping plans via ask_user (node-named, include Logical Keys). ' +
   'Last option: I will configure myself in the editor. Do not offer Open Import Setting Editor again. ' +
-  'When the user picks a plan, call import_cfg_apply_mapping_patch with confirmed=true immediately — ' +
-  'do not ask Confirm Mapping Patches again.';
+  'When the user picks a plan, call import_cfg_apply_mapping_patch with processMode + logicalKeys and confirmed=true immediately — ' +
+  'do not ask Confirm Mapping Patches again. ' +
+  'Then briefly explain Logical Keys per table, and ONE ask_user: ' +
+  '(A) Review/adjust tables, columns, Logical Keys in the left editor — wait for me; ' +
+  '(B) Looks good — Synchronize Table Structure now; (C) Stop here. ' +
+  'If user skips Sync → STOP (do not offer Import or Preview). ' +
+  'Only after Sync succeeds: optionally ask Execute Data Import then Open Preview Tables. ' +
+  'Never auto-run Sync/Import/Preview without ask_user.';
 
 export type ImportHostContext = {
   surface?: string;
@@ -49,6 +55,8 @@ export type ImportConfiguratorDockProps = {
   banner?: string;
   hostContext: ImportHostContext;
   onReload?: () => void | Promise<void>;
+  /** Open Tables Data Preview modal (editor host). */
+  onOpenPreviewTables?: () => void | Promise<void>;
   onHidePanel?: () => void;
   isDirty?: boolean;
   onSaveDirty?: () => Promise<boolean>;
@@ -70,6 +78,8 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
   } | null>(null);
   const onReloadRef = useRef(props.onReload);
   onReloadRef.current = props.onReload;
+  const onOpenPreviewTablesRef = useRef(props.onOpenPreviewTables);
+  onOpenPreviewTablesRef.current = props.onOpenPreviewTables;
   const isDirty = !!props.isDirty;
   const onSaveDirtyRef = useRef(props.onSaveDirty);
   onSaveDirtyRef.current = props.onSaveDirty;
@@ -169,6 +179,24 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
         pendingReloadRef.current = true;
         return { ok: true, deferredPrompt: true };
       }
+      if (toolName === 'request_import_preview_tables') {
+        const mode = String(props.hostContext.mode || '').toLowerCase();
+        if (mode !== 'editor') {
+          return {
+            ok: false,
+            error: 'Preview Tables only works when Import Setting editor is open (HostContext.mode=editor).',
+          };
+        }
+        if (!onOpenPreviewTablesRef.current) {
+          return { ok: false, error: 'Preview Tables is not wired on this host.' };
+        }
+        try {
+          await onOpenPreviewTablesRef.current();
+          return { ok: true, opened: true, note: 'Tables Data Preview popup opened.' };
+        } catch (e: any) {
+          return { ok: false, error: e?.message || 'Could not open Preview Tables.' };
+        }
+      }
       if (toolName === 'import_cfg_pick_json_sample' || toolName === 'import_cfg_upload_json_file') {
         if (uploadWaiterRef.current) {
           return { ok: false, error: 'Another file upload is already in progress.' };
@@ -222,6 +250,8 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
         if (continueChatKey) {
           stashImportConfigChatHandoff(continueChatKey, true);
         }
+        // Open editor AFTER returning host-tool result when possible would be ideal; navigate now but
+        // handoff flag clears list Reasoning immediately (see SharedAgentChat handedOff).
         try {
           if (kind === 'excel') {
             addTabAndNavigate(
@@ -243,11 +273,12 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
             ok: true,
             opened: true,
             handedOff: true,
+            endListRun: true,
             kind,
             id,
             continuedChat: !!continueChatKey,
             note: continueChatKey
-              ? 'Editor opened and Configurator chat handed off. Do NOT continue tools on the list — the editor dock will propose mapping plans. This list run will stop.'
+              ? 'Editor opened; list chat must stop. Editor Configurator will auto-continue with mapping plans. Do NOT call more tools on the list.'
               : 'Editor opened; conversation may start fresh if no prior chat key.',
           };
         } catch (e: any) {

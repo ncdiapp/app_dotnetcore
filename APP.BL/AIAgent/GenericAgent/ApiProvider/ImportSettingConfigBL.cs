@@ -138,8 +138,9 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                 nodeCount = nodes.Count,
                 suggestions = nodes,
                 heuristics =
-                    "Arrays of objects → CreateTable (child tables). Nested objects with scalars → AggregateToParent. " +
-                    "Deep decorative / sparse nodes → Ignore. Prefer 1 root entity table + a few array children."
+                    "Arrays of objects with fields → CreateTable. Nested objects with scalars → AggregateToParent. " +
+                    "Primitive arrays / nodes with zero scalar fields → Ignore (never CreateTable). " +
+                    "Prefer 1 root entity table + a few array children that have columns."
             };
         }
 
@@ -155,12 +156,16 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                 int arrays = props.Count(p => p.Value is JArray);
                 string suggestion = depth == 0
                     ? "CreateTable"
-                    : (scalar > 0 && arrays == 0 && objects <= 2 ? "AggregateToParent" : (objects + arrays > 0 ? "CreateTableOrIgnore" : "AggregateToParent"));
+                    : (scalar == 0
+                        ? "Ignore"
+                        : (scalar > 0 && arrays == 0 && objects <= 2 ? "AggregateToParent" : (objects + arrays > 0 ? "CreateTableOrIgnore" : "AggregateToParent")));
                 string reason = depth == 0
                     ? "Root object / entity."
-                    : (arrays > 0
-                        ? "Contains arrays — likely child tables or ignore nested arrays."
-                        : (scalar > 0 ? "Scalar-heavy object — good Aggregate into parent." : "Nested structure — discuss with user."));
+                    : (scalar == 0
+                        ? "No scalar fields — Ignore (never Create Table)."
+                        : (arrays > 0
+                            ? "Contains arrays — likely child tables or ignore nested arrays."
+                            : "Scalar-heavy object — good Aggregate into parent."));
 
                 outNodes.Add(new
                 {
@@ -185,7 +190,14 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             else if (token is JArray arr)
             {
                 var first = arr.FirstOrDefault(t => t is JObject) as JObject;
+                int itemScalar = first?.Properties().Count(p => p.Value is JValue) ?? 0;
                 int sampleCount = Math.Min(arr.Count, 3);
+                string arrMode = first != null && itemScalar > 0 ? "CreateTable" : "Ignore";
+                string arrReason = first == null
+                    ? "Primitive array — Ignore (never Create Table; no column fields)."
+                    : (itemScalar > 0
+                        ? "Array of objects with fields — typical Create New Table (FK to parent)."
+                        : "Array of objects with no scalar fields — Ignore (never Create Table).");
                 outNodes.Add(new
                 {
                     path = string.IsNullOrEmpty(path) ? name : path,
@@ -195,10 +207,9 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                     depth,
                     itemCountSample = arr.Count,
                     itemIsObject = first != null,
-                    suggestedProcessMode = first != null ? "CreateTable" : "Ignore",
-                    reason = first != null
-                        ? "Array of objects — typical Create New Table (FK to parent)."
-                        : "Primitive array — often Ignore or serialize."
+                    itemScalarProps = itemScalar,
+                    suggestedProcessMode = arrMode,
+                    reason = arrReason
                 });
                 if (first != null)
                 {
@@ -209,23 +220,166 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             }
         }
 
+        /// <summary>Scalar / column-worthy properties only (not Array/Object/None navigation).</summary>
+        static int CountColumnWorthyProperties(SchemaDataSetMappingDefinitionDto n)
+        {
+            if (n?.Properties == null || n.Properties.Count == 0) return 0;
+            return n.Properties.Count(IsColumnWorthyProperty);
+        }
+
+        static bool IsColumnWorthyProperty(SchemaDataSetMappingDefinitionPropertyDto p)
+        {
+            if (p == null || string.IsNullOrWhiteSpace(p.PropertyName)) return false;
+            var t = (p.Type ?? "").Trim();
+            if (string.Equals(t, "Array", StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.Equals(t, "Object", StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.Equals(t, "None", StringComparison.OrdinalIgnoreCase)) return false;
+            // Staging FK helper columns — never treat as business logical keys.
+            if (string.Equals(p.PropertyName, "ForeginKeyId", StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.Equals(p.PropertyName, "InternalKeyId", StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.Equals(p.PropertyName, "InternalForeginKeyId", StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.Equals(p.PropertyName, "ExternalKeyId", StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.Equals(p.PropertyName, "ExternalForeginKeyId", StringComparison.OrdinalIgnoreCase)) return false;
+            return true;
+        }
+
+        static readonly string[] PreferredLogicalKeyNames =
+        {
+            "id", "sku", "handle", "code", "key", "uuid", "guid",
+            "external_id", "externalid", "product_id", "variant_id",
+            "admin_graphql_api_id", "name", "title"
+        };
+
+        /// <summary>
+        /// Suggest Logical Key column names for a CreateTable node from property names + optional sample uniqueness.
+        /// </summary>
+        public static List<string> ProposeLogicalKeysForNode(SchemaDataSetMappingDefinitionDto n, string sampleJson = null)
+        {
+            var props = (n?.Properties ?? new List<SchemaDataSetMappingDefinitionPropertyDto>())
+                .Where(IsColumnWorthyProperty)
+                .ToList();
+            if (props.Count == 0) return new List<string>();
+
+            foreach (var pref in PreferredLogicalKeyNames)
+            {
+                var hit = props.FirstOrDefault(p => string.Equals(p.PropertyName, pref, StringComparison.OrdinalIgnoreCase));
+                if (hit != null)
+                    return new List<string> { hit.PropertyName };
+            }
+
+            var endsWithId = props.FirstOrDefault(p =>
+                p.PropertyName.EndsWith("Id", StringComparison.OrdinalIgnoreCase)
+                || p.PropertyName.EndsWith("_id", StringComparison.OrdinalIgnoreCase));
+            if (endsWithId != null)
+                return new List<string> { endsWithId.PropertyName };
+
+            // Optional: from sample, pick first scalar field that looks unique across sibling objects for this node leaf name.
+            var fromSample = ProposeLogicalKeyFromSample(n.NodeName, props.Select(p => p.PropertyName).ToList(), sampleJson);
+            if (fromSample != null)
+                return new List<string> { fromSample };
+
+            // Weak fallback — first column; agent must tell user to verify.
+            return new List<string> { props[0].PropertyName };
+        }
+
+        static string ProposeLogicalKeyFromSample(string nodeName, List<string> propNames, string sampleJson)
+        {
+            if (string.IsNullOrWhiteSpace(sampleJson) || propNames == null || propNames.Count == 0) return null;
+            JToken root;
+            try { root = JToken.Parse(sampleJson); }
+            catch { return null; }
+
+            var leaf = nodeName ?? "";
+            var idx = leaf.LastIndexOf("___", StringComparison.Ordinal);
+            if (idx >= 0) leaf = leaf.Substring(idx + 3);
+            if (string.IsNullOrWhiteSpace(leaf)) return null;
+
+            var objects = new List<JObject>();
+            CollectNamedArrayObjects(root, leaf, objects, 0, 40);
+            if (objects.Count < 2) return null;
+
+            foreach (var name in propNames)
+            {
+                var values = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool allPresent = true;
+                foreach (var o in objects)
+                {
+                    var tok = o.Properties()
+                        .FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase))
+                        ?.Value;
+                    if (tok == null || tok.Type == JTokenType.Null)
+                    {
+                        allPresent = false;
+                        break;
+                    }
+                    if (tok is JValue)
+                        values.Add(tok.ToString());
+                    else
+                    {
+                        allPresent = false;
+                        break;
+                    }
+                }
+                if (allPresent && values.Count == objects.Count)
+                    return name;
+            }
+            return null;
+        }
+
+        static void CollectNamedArrayObjects(JToken token, string arrayName, List<JObject> outObjects, int depth, int max)
+        {
+            if (token == null || depth > 12 || outObjects.Count >= max) return;
+            if (token is JObject obj)
+            {
+                foreach (var p in obj.Properties())
+                {
+                    if (string.Equals(p.Name, arrayName, StringComparison.OrdinalIgnoreCase) && p.Value is JArray arrMatch)
+                    {
+                        foreach (var item in arrMatch.OfType<JObject>())
+                        {
+                            outObjects.Add(item);
+                            if (outObjects.Count >= max) return;
+                        }
+                    }
+                    else
+                        CollectNamedArrayObjects(p.Value, arrayName, outObjects, depth + 1, max);
+                }
+            }
+            else if (token is JArray arr)
+            {
+                foreach (var item in arr.Take(20))
+                    CollectNamedArrayObjects(item, arrayName, outObjects, depth + 1, max);
+            }
+        }
+
         public static object ProposeMapping(AppIntergrationSettingParameterExDto dto, string preference = null)
         {
             var mapping = dto?.SchemaDataSetMappingDto;
             var nodes = mapping?.NodeSettingDtoList ?? new List<SchemaDataSetMappingDefinitionDto>();
             var pref = (preference ?? "").ToLowerInvariant();
             bool preferLean = pref.Contains("lean") || pref.Contains("minimal") || pref.Contains("partial") || pref.Contains("精简");
+            var sampleJson = dto?.JsonSampleData;
 
             var patches = new List<object>();
+            var logicalKeyPlan = new List<object>();
             foreach (var n in nodes)
             {
                 if (string.IsNullOrWhiteSpace(n.NodeName)) continue;
                 var parts = n.NodeName.Split(new[] { "___" }, StringSplitOptions.None);
                 bool isRootish = parts.Length <= 1;
                 bool looksArrayChild = parts.Length >= 2;
+                bool isRoot = isRootish
+                    || string.Equals(n.NodeName, mapping?.RootNodeName, StringComparison.OrdinalIgnoreCase);
+                int columnProps = CountColumnWorthyProperties(n);
                 int mode;
                 string reason;
-                if (isRootish || string.Equals(n.NodeName, mapping?.RootNodeName, StringComparison.OrdinalIgnoreCase))
+                // Never Create Table for nodes with no column fields (e.g. primitive arrays like options.values).
+                if (!isRoot && columnProps == 0)
+                {
+                    mode = (int)EmAppSchemaDataSetMappingNodeProcessMode.Ignore;
+                    reason = "No scalar/column fields — do not Create Table (empty or navigation-only node).";
+                }
+                else if (isRoot)
                 {
                     mode = (int)EmAppSchemaDataSetMappingNodeProcessMode.CreateTable;
                     reason = "Root / primary entity.";
@@ -235,18 +389,18 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                     mode = (int)EmAppSchemaDataSetMappingNodeProcessMode.Ignore;
                     reason = "Lean plan: deep nodes ignored.";
                 }
-                else if (n.Properties != null && n.Properties.Count > 0 && n.Properties.All(p =>
+                else if (columnProps > 0 && n.Properties != null && n.Properties.All(p =>
                              p.Type != "Array" && p.Type != "None" && p.Type != "Object"))
                 {
                     mode = (int)EmAppSchemaDataSetMappingNodeProcessMode.RollUpToParent;
                     reason = "Scalar-only object → Aggregate To Parent.";
                 }
-                else if (looksArrayChild)
+                else if (looksArrayChild && columnProps > 0)
                 {
                     mode = preferLean && parts.Length > 2
                         ? (int)EmAppSchemaDataSetMappingNodeProcessMode.Ignore
                         : (int)EmAppSchemaDataSetMappingNodeProcessMode.CreateTable;
-                    reason = mode == 1 ? "Likely array/child collection → Create Table." : "Lean: ignore deep child.";
+                    reason = mode == 1 ? "Array/child with fields → Create Table." : "Lean: ignore deep child.";
                 }
                 else
                 {
@@ -265,6 +419,17 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                     ? (string.IsNullOrWhiteSpace(n.MappingToTableName) ? n.NodeName.Replace("___", "_") : n.MappingToTableName)
                     : null;
 
+                List<string> logicalKeys = null;
+                string keyReason = null;
+                if (mode == (int)EmAppSchemaDataSetMappingNodeProcessMode.CreateTable)
+                {
+                    logicalKeys = ProposeLogicalKeysForNode(n, sampleJson);
+                    keyReason = logicalKeys.Count > 0
+                        ? "Logical Key candidate(s): " + string.Join(", ", logicalKeys) + " (from field names / sample uniqueness — verify before Sync)."
+                        : "No Logical Key candidate — user must set Is Logical Key before Sync/Import.";
+                    reason = reason + " " + keyReason;
+                }
+
                 patches.Add(new
                 {
                     node = n.NodeName,
@@ -272,8 +437,20 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                     processModeName = ProcessModeName(mode),
                     rollUpToParentNodeName = parent,
                     mappingToTableName = table,
+                    logicalKeys,
                     reason
                 });
+
+                if (logicalKeys != null && logicalKeys.Count > 0)
+                {
+                    logicalKeyPlan.Add(new
+                    {
+                        node = n.NodeName,
+                        table,
+                        logicalKeys,
+                        note = keyReason
+                    });
+                }
             }
 
             return new
@@ -282,11 +459,14 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                 preference = preference,
                 patchCount = patches.Count,
                 patches,
-                next = "ask_user with 2–3 BEST concrete node-named plans (e.g. all CreateTable; products+variants only). " +
-                       "Do NOT include Open-editor here — that is a separate prior gate. " +
-                       "If already in editor, last option may be configure-myself in the left pane. " +
-                       "When user picks a plan: import_cfg_apply_mapping_patch(..., confirmed=true) immediately — " +
-                       "NO second 'Confirm Mapping Patches' ask_user."
+                logicalKeyPlan,
+                next = "ask_user with 2–3 BEST concrete node-named plans (include Logical Keys in the plan text). " +
+                       "Never CreateTable nodes with zero scalar fields. " +
+                       "When user picks a plan: import_cfg_apply_mapping_patch with processMode + logicalKeys (confirmed=true) immediately. " +
+                       "Then explain Logical Keys to the user and ONE ask_user: " +
+                       "(A) Review/adjust tables, columns, Logical Keys in the left editor — wait for me; " +
+                       "(B) Looks good — Synchronize Table Structure now; " +
+                       "(C) Stop here. Do NOT offer Import/Preview until Sync succeeds."
             };
         }
 
@@ -340,6 +520,20 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                     if (jo["rollUpToParentNodeName"] != null || jo["RollUpToParentNodeName"] != null)
                         n.RollUpToParentNodeName = (jo["rollUpToParentNodeName"] ?? jo["RollUpToParentNodeName"])?.ToString();
 
+                    // Shorthand: logicalKeys: ["id","sku"] — sets IsLogicalKey on those columns and clears others.
+                    var lkTok = jo["logicalKeys"] ?? jo["LogicalKeys"];
+                    if (lkTok is JArray lkArr && n.Properties != null)
+                    {
+                        var names = new HashSet<string>(
+                            lkArr.Select(t => t?.ToString()).Where(s => !string.IsNullOrWhiteSpace(s)),
+                            StringComparer.OrdinalIgnoreCase);
+                        foreach (var prop in n.Properties)
+                        {
+                            if (!IsColumnWorthyProperty(prop)) continue;
+                            prop.IsLogicalKey = names.Contains(prop.PropertyName);
+                        }
+                    }
+
                     if (jo["columns"] is JArray cols && n.Properties != null)
                     {
                         foreach (var c in cols.OfType<JObject>())
@@ -360,18 +554,19 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             if (!string.IsNullOrWhiteSpace(tablePrefix))
                 dto.TablePrefix = tablePrefix.Trim();
 
-            dto.IsModified = true;
+            if (appliedCount == 0 && string.IsNullOrWhiteSpace(tablePrefix))
+                return "No matching nodes to patch (check node names) and no tablePrefix.";
 
-            if (appliedCount > 0)
-            {
-                var schemaJson = AppIntergrationSettingBL.GenerateSchemaDataSetMappingJsonStringFromMappingDto(dto.SchemaDataSetMappingDto);
-                if (string.IsNullOrWhiteSpace(schemaJson))
-                    return "Failed to serialize SchemaDataSetMapping after patch.";
+            // Persist SchemaDataSetMapping as the same DTO JSON the editor Save uses (includes HierachyNodeNameList).
+            // NEVER use GenerateSchemaDataSetMappingJsonStringFromMappingDto here — that NJsonSchema format
+            // deserializes without HierachyNodeNameList and the editor shows an empty JSON tree.
+            var schemaJson = Newtonsoft.Json.JsonConvert.SerializeObject(dto.SchemaDataSetMappingDto);
+            if (string.IsNullOrWhiteSpace(schemaJson) || schemaJson == "null")
+                return "Failed to serialize SchemaDataSetMappingDto after patch.";
 
-                var saveMap = DataExchangeSettingBL.UpdateSchemaMapping(Convert.ToInt32(dto.Id), schemaJson);
-                if (saveMap.HasErrors)
-                    return ApiIntegrationConfigBL.ValidationMessages(saveMap) ?? "UpdateSchemaMapping failed.";
-            }
+            var saveMap = DataExchangeSettingBL.UpdateSchemaMapping(Convert.ToInt32(dto.Id), schemaJson);
+            if (saveMap.HasErrors)
+                return ApiIntegrationConfigBL.ValidationMessages(saveMap) ?? "UpdateSchemaMapping failed.";
 
             if (!string.IsNullOrWhiteSpace(tablePrefix))
             {

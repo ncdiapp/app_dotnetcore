@@ -19,6 +19,7 @@ export type ImportConfiguratorLayoutProps = {
   banner?: string;
   hostContext: ImportHostContext;
   onReload?: () => void | Promise<void>;
+  onOpenPreviewTables?: () => void | Promise<void>;
   isDirty?: boolean;
   onSaveDirty?: () => Promise<boolean>;
   defaultOpen?: boolean;
@@ -31,6 +32,7 @@ const ImportConfiguratorLayout: React.FC<ImportConfiguratorLayoutProps> = ({
   banner,
   hostContext,
   onReload,
+  onOpenPreviewTables,
   isDirty,
   onSaveDirty,
   defaultOpen = true,
@@ -100,6 +102,7 @@ const ImportConfiguratorLayout: React.FC<ImportConfiguratorLayoutProps> = ({
               banner={banner}
               hostContext={hostContext}
               onReload={onReload}
+              onOpenPreviewTables={onOpenPreviewTables}
               isDirty={isDirty}
               onSaveDirty={onSaveDirty}
               onHidePanel={() => setShowAgentDock(false)}

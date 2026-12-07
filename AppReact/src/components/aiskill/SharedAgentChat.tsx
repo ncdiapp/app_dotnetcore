@@ -1151,16 +1151,33 @@ const SharedAgentChat: React.FC<Props> = ({
                 return { ok: false, error: `Host tool "${tool || 'unknown'}" is not available in this chat (no page host).` };
             }
             const result = await onHostToolRef.current(String(evt.ToolName || ''), args);
-            // Import Setting list → editor: stop list "Reasoning…" after open; editor auto-continues.
+            // Import Setting list → editor: clear list "Reasoning…" immediately.
+            // Editor may resumePolling the same run and steal the Done event — never wait on Done here.
             const handedOff =
                 result != null
                 && typeof result === 'object'
                 && (result as { handedOff?: boolean }).handedOff === true;
             if (handedOff) {
                 const sid = sessionIdRef.current || genericAgentSvc.currentSessionId;
+                setPendingAskUser(null);
+                setPendingPlan(null);
+                setPendingSchema(null);
+                setIsRunning(false);
+                isRunningRef.current = false;
+                setMessages(prev => {
+                    const last = prev[prev.length - 1];
+                    if (last?.role === 'assistant' && last.isStreaming) {
+                        return [...prev.slice(0, -1), {
+                            ...last,
+                            isStreaming: false,
+                            content: (last.content || '').trim() || 'Opened Import Setting Editor — continue in that tab.',
+                        }];
+                    }
+                    return prev;
+                });
                 window.setTimeout(() => {
                     void genericAgentSvc.CancelRun(sid).catch(() => {});
-                }, 250);
+                }, 300);
             }
             return result;
         },
@@ -1190,9 +1207,37 @@ const SharedAgentChat: React.FC<Props> = ({
             appendUiRender(evt);
         },
         onDone: (done: { FinalResponse: string }) => {
-            if (!mountedRef.current) return;
+            // Always clear running refs even when unmounted (tab switch) so remount cache is not stuck on Reasoning.
             const idx = currentTurnIndexRef.current;
             const stopped = /stopped by user/i.test(done?.FinalResponse || '');
+            if (stopped) {
+                pendingAskUserRef.current = null;
+                pendingPlanRef.current = null;
+                pendingSchemaRef.current = null;
+            }
+            isRunningRef.current = false;
+            pendingAskUserRef.current = null;
+            if (!mountedRef.current) {
+                const tabKey = tabKeyRef.current;
+                if (tabKey) {
+                    try {
+                        const msgs = messagesRef.current;
+                        const last = msgs[msgs.length - 1];
+                        const incoming = (done?.FinalResponse || '').trim();
+                        if (last?.role === 'assistant') {
+                            messagesRef.current = [...msgs.slice(0, -1), {
+                                ...last,
+                                content: incoming || last.content,
+                                isStreaming: false,
+                            }];
+                        } else if (incoming) {
+                            messagesRef.current = [...msgs, { role: 'assistant' as const, content: done.FinalResponse }];
+                        }
+                        saveAgentChatToTabCache(tabKey, buildSnapshot());
+                    } catch { /* ignore */ }
+                }
+                return;
+            }
             if (stopped) {
                 setPendingAskUser(null);
                 setPendingPlan(null);
@@ -1241,7 +1286,15 @@ const SharedAgentChat: React.FC<Props> = ({
             try { onRunCompleteRef.current?.(); } catch { /* ignore */ }
         },
         onError: (m: string) => {
-            if (!mountedRef.current) return;
+            isRunningRef.current = false;
+            pendingAskUserRef.current = null;
+            if (!mountedRef.current) {
+                const tabKey = tabKeyRef.current;
+                if (tabKey) {
+                    try { saveAgentChatToTabCache(tabKey, buildSnapshot()); } catch { /* ignore */ }
+                }
+                return;
+            }
             setError(m);
             setPendingAskUser(null);
             setIsRunning(false);
@@ -1249,10 +1302,19 @@ const SharedAgentChat: React.FC<Props> = ({
             try { onRunCompleteRef.current?.(); } catch { /* ignore */ }
         },
         onSessionGone: () => {
-            if (!mountedRef.current) return;
-            setSessionId(null);
             sessionIdRef.current = null;
             // Keep pending question + history. The in-memory run died with the web process.
+            if (!pendingAskUserRef.current) {
+                isRunningRef.current = false;
+            }
+            if (!mountedRef.current) {
+                const tabKey = tabKeyRef.current;
+                if (tabKey) {
+                    try { saveAgentChatToTabCache(tabKey, buildSnapshot()); } catch { /* ignore */ }
+                }
+                return;
+            }
+            setSessionId(null);
             if (!pendingAskUserRef.current) {
                 setIsRunning(false);
                 isRunningRef.current = false;
@@ -1332,7 +1394,16 @@ const SharedAgentChat: React.FC<Props> = ({
             chatSavedSkillIdRef.current = Number(snap.chatSavedSkillId) > 0 ? Number(snap.chatSavedSkillId) : 0;
             if (snap.error) setError(snap.error);
             if (snap.sessionId && (genericAgentSvc.isPolling() || snap.isRunning || snap.pendingAskUser || snap.pendingSchema)) {
-                genericAgentSvc.resumePolling(snap.sessionId, buildLiveHandlers(snap.currentTurnIndex), chatSessionKey ?? null);
+                // Tab remount: rebind live handlers. If we only resume without reattach while
+                // already polling, Done/tokens keep going to the unmounted instance → stuck Reasoning.
+                if (
+                    genericAgentSvc.isPolling()
+                    && genericAgentSvc.currentSessionId === snap.sessionId
+                ) {
+                    genericAgentSvc.reattachHandlers(buildLiveHandlers(snap.currentTurnIndex));
+                } else {
+                    genericAgentSvc.resumePolling(snap.sessionId, buildLiveHandlers(snap.currentTurnIndex), chatSessionKey ?? null);
+                }
             }
             return true;
         };
@@ -1453,6 +1524,9 @@ const SharedAgentChat: React.FC<Props> = ({
                 && (isRunningRef.current || !!pendingAskUserRef.current)
                 && genericAgentSvc.isPolling();
             if (keepLiveCache) {
+                // Critical: polling was left running against the previous (unmounted) handlers.
+                // Without reattach, Done/tokens are ignored → Reasoning forever after tab switch-back.
+                genericAgentSvc.reattachHandlers(buildLiveHandlers(currentTurnIndexRef.current));
                 markHistoryReady();
                 return;
             }
@@ -1611,7 +1685,8 @@ const SharedAgentChat: React.FC<Props> = ({
                             });
                         });
                     }
-                    if (pendingFromStore) {
+                    const handoffContinue = !!autoContinueMessageRef.current;
+                    if (pendingFromStore && !handoffContinue) {
                         setPendingAskUser(pendingFromStore);
                         setIsRunning(true);
                         isRunningRef.current = true;
@@ -1620,12 +1695,17 @@ const SharedAgentChat: React.FC<Props> = ({
                             sessionIdRef.current = runSid;
                             genericAgentSvc.resumePolling(runSid, buildLiveHandlers(Math.max(0, userTurns)), chatSessionKey ?? null);
                         }
-                    } else if (runSid) {
+                    } else if (runSid && !handoffContinue) {
                         setSessionId(runSid);
                         sessionIdRef.current = runSid;
                         setIsRunning(true);
                         isRunningRef.current = true;
                         genericAgentSvc.resumePolling(runSid, buildLiveHandlers(0), chatSessionKey ?? null);
+                    } else if (runSid && handoffContinue) {
+                        // List→editor handoff: do not steal the list run (CancelRun + Done).
+                        // Wait until polling stops, then autoContinue starts a fresh turn.
+                        setSessionId(null);
+                        sessionIdRef.current = null;
                     }
                 } else {
                     fireSessionStartIfAllowed(mode, allowFirstTurn);

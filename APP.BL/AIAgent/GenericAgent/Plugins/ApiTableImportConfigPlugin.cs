@@ -452,11 +452,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         // ─── Mapping propose / apply / reset ─────────────────────────────────
 
         [AgentTool("import_cfg_propose_mapping",
-            "Propose ProcessMode patches from current mapping + optional preference (lean/minimal/full). " +
+            "Propose ProcessMode + Logical Keys (logicalKeys per CreateTable from field names / sample uniqueness). " +
+            "Never CreateTable for nodes with zero scalar/column fields — those are Ignore. " +
             "Call AFTER the 2-option gate (Open editor vs Auto-suggest) or when already in editor. " +
-            "Returns patch array with node + reason. ask_user: 2–3 BEST concrete node-named plans " +
-            "(never opaque Standard/Full only). Do NOT mix 'Open Import Setting Editor' into this ask — " +
-            "that belongs only in the earlier gate. In editor, last option may be configure-myself. Read-only.")]
+            "ask_user: 2–3 BEST concrete node-named plans that mention Logical Keys. " +
+            "Do NOT mix 'Open Import Setting Editor' into this ask. In editor, last option may be configure-myself. Read-only.")]
         public string ProposeMapping(
             AgentToolContext context = null,
             [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
@@ -480,7 +480,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         public string ApplyMappingPatch(
             AgentToolContext context = null,
             [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
-            [AgentParam("JSON array of {node, processMode, rollUpToParentNodeName?, mappingToTableName?, columns?}.")] string patchesJson = null,
+            [AgentParam("JSON array of {node, processMode, rollUpToParentNodeName?, mappingToTableName?, logicalKeys?: string[], columns?}. logicalKeys sets Is Logical Key (clears others on that node).")] string patchesJson = null,
             [AgentParam("Optional TablePrefix override.")] string tablePrefix = null,
             [AgentParam("true = apply now (use true right after user picked a mapping plan).")] bool? confirmed = null,
             [AgentParam("true = preview only")] bool? dryRun = null)
@@ -522,7 +522,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     patchesApplied = applied,
                     tablePrefix = fresh?.TablePrefix,
                     summary = ImportSettingConfigBL.MappingSummary(fresh ?? dto, null, 40),
-                    next = "import_cfg_ensure_tables (forceDrop if schema changed) → import_cfg_test_import."
+                    next = "Explain the Logical Keys applied per CreateTable node (from summary.nodes[].logicalKeys). " +
+                           "Then ONE ask_user with exactly these choices: " +
+                           "(A) I will review/adjust tables, columns, and Logical Keys in the left editor — wait for me; " +
+                           "(B) Looks good — Synchronize Table Structure now; " +
+                           "(C) Stop here. " +
+                           "If A: wait until user says ready, then ask Sync again. " +
+                           "If B: import_cfg_ensure_tables(confirmed=true) → request_import_setting_reload. " +
+                           "If C / skip Sync: STOP — do NOT offer Import or Preview."
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
@@ -673,7 +680,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 {
                     ok = true,
                     settingParameterId = Convert.ToInt32(saved.Id),
-                    tables = saved.SchemaDataSetMappingDto?.GeneratedTableNameList
+                    tables = saved.SchemaDataSetMappingDto?.GeneratedTableNameList,
+                    next = "request_import_setting_reload. Sync succeeded — now OPTIONAL ask_user: Execute Data Import? " +
+                           "Yes → import_cfg_test_import(confirmed=true); Skip → ask Open Preview Tables; Stop → done. " +
+                           "Import/Preview only valid after this Sync."
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
@@ -718,8 +728,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("import_cfg_test_import",
-            "Test import for JSON or API Import Setting. API: queryParamsJson/pathParamsJson live call. " +
-            "JSON: omit path → import from saved sample; or filePath / folderPath for disk/URL/FTP. Writes staging tables. Preview → ask_user → confirmed=true.")]
+            "Execute Data Import for JSON or API Import Setting. Requires staging tables already synchronized " +
+            "(import_cfg_ensure_tables succeeded / GeneratedTableNameList present) — do NOT call if user skipped Sync. " +
+            "API: queryParamsJson/pathParamsJson. JSON: omit path → saved sample; or filePath/folderPath. " +
+            "Writes staging tables. Preview → ask_user → confirmed=true.")]
         public string TestImport(
             AgentToolContext context = null,
             [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
@@ -738,6 +750,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
                 var kind = ImportSettingConfigBL.KindOf(dto);
+                var stagingTables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList ?? new List<string>();
+                if (stagingTables.Count == 0)
+                    return ApiIntegrationConfigBL.Fail(
+                        "No synchronized staging tables (GeneratedTableNameList empty). " +
+                        "Run Synchronize Table Structure first: import_cfg_ensure_tables. " +
+                        "Do not skip Sync and jump to Import.");
 
                 if (!TryParseStringDict(queryParamsJson, "queryParamsJson", out var query, out var qErr))
                     return ApiIntegrationConfigBL.Fail(qErr);
@@ -754,7 +772,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     pathParams = path,
                     filePath,
                     folderPath,
-                    tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList,
+                    tables = stagingTables,
                     warning = "Writes real rows into staging tables."
                 };
                 if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
@@ -775,7 +793,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         kind,
                         settingParameterId = Convert.ToInt32(dto.Id),
                         message = "Execution Completed",
-                        next = "Workflow add_task 71 with restApiDbImportSettingId=" + dto.Id + "; queryParamMappingsJson e.g. {\"referenceid\":-1}."
+                        next = "OPTIONAL ask_user: Open Preview Tables? Yes → request_import_preview_tables; Skip/Stop → done. " +
+                               "Optional later: Workflow add_task 71 with restApiDbImportSettingId=" + dto.Id + "."
                     });
                 }
 
@@ -800,7 +819,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         settingParameterId = Convert.ToInt32(dto.Id),
                         filesOk = ok,
                         errors,
-                        next = "Workflow Type 66 (single) or 76 (multi folder) with jsonImportSettingId=" + dto.Id
+                        next = "OPTIONAL ask_user: Open Preview Tables? Yes → request_import_preview_tables; Skip/Stop → done. " +
+                               "Optional later: Workflow Type 66/76 with jsonImportSettingId=" + dto.Id
                     });
                 }
 
@@ -816,7 +836,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         kind,
                         settingParameterId = Convert.ToInt32(dto.Id),
                         filePath,
-                        next = "Workflow Type 66 with jsonImportSettingId=" + dto.Id + " and FilePath."
+                        next = "OPTIONAL ask_user: Open Preview Tables? Yes → request_import_preview_tables; Skip/Stop → done. " +
+                               "Optional later: Workflow Type 66 with jsonImportSettingId=" + dto.Id
                     });
                 }
 
@@ -829,7 +850,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     kind,
                     settingParameterId = Convert.ToInt32(dto.Id),
                     message = "Imported from saved JsonSampleData",
-                    next = "For production files use filePath/folderPath; Workflow Type 66/76 with jsonImportSettingId=" + dto.Id
+                    next = "OPTIONAL ask_user: Open Preview Tables? Yes → request_import_preview_tables; Skip/Stop → done. " +
+                           "Optional later: Workflow Type 66/76 with jsonImportSettingId=" + dto.Id
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
@@ -875,6 +897,44 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             {
                 RequestId = Guid.NewGuid().ToString("N"),
                 ToolName = "request_import_setting_reload",
+                ArgsJson = "{}"
+            };
+            try
+            {
+                var result = await callbacks.OnHostTool(evt).ConfigureAwait(false);
+                return string.IsNullOrWhiteSpace(result) ? ApiIntegrationConfigBL.Fail("Empty host result.") : result;
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("request_import_preview_tables",
+            "Host tool: open the Tables Data Preview popup on the Import Setting EDITOR (same as Preview Tables button). " +
+            "Requires HostContext.mode=editor AND staging tables already synchronized (after ensure_tables). " +
+            "Do NOT call if user skipped Sync. Call only after user opts in via ask_user. " +
+            "Pass settingParameterId to verify GeneratedTableNameList before opening.")]
+        public async Task<string> RequestImportPreviewTables(
+            AgentToolContext context = null,
+            [AgentParam("Import Setting SettingParameterId (recommended — verifies Sync first).")] int? settingParameterId = null)
+        {
+            if (settingParameterId.HasValue && settingParameterId.Value > 0)
+            {
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
+                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                var tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList ?? new List<string>();
+                if (tables.Count == 0)
+                    return ApiIntegrationConfigBL.Fail(
+                        "No synchronized staging tables to preview. " +
+                        "Run Synchronize Table Structure first: import_cfg_ensure_tables. " +
+                        "Do not skip Sync and jump to Preview.");
+            }
+
+            var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
+            if (callbacks?.OnHostTool == null)
+                return ApiIntegrationConfigBL.Ok(new { opened = false, note = "No host dock; tell the user to click Preview Tables." });
+            var evt = new FormHostToolEvent
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                ToolName = "request_import_preview_tables",
                 ArgsJson = "{}"
             };
             try

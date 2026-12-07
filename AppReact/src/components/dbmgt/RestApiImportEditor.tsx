@@ -675,6 +675,7 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
         tablePrefix: importSetting?.TablePrefix ?? null,
       }}
       onReload={loadData}
+      onOpenPreviewTables={() => setPreviewTablesOpen(true)}
     >
     <div className="w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden">
       <div className={`flex items-center justify-between px-3 py-2 mb-1 ${theme.mainContentSection}`}>

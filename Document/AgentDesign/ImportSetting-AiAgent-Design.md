@@ -357,3 +357,4 @@ List pages default dock **closed** (`defaultOpen={false}`); editors default **op
 | 2026-12-07 | After create on list: `request_import_setting_reload` refreshes management list immediately (no confirm wait). |
 | 2026-12-07 | Editor open handoff: sessionStorage + `currentChatSessionKey` backup; auto-continue mapping ask; `localFilePath` create sets Original File (`ExternalFieldName`). |
 | 2026-12-07 | After user picks mapping plan: `apply_mapping_patch(confirmed=true)` immediately — no second Confirm Mapping Patches. |
+| 2026-12-07 | `apply_mapping_patch` saves via `SaveAppIntergrationSettingParameterExDto` (keeps HierachyNodeNameList); old UpdateSchemaMapping path wiped the JSON tree. |
