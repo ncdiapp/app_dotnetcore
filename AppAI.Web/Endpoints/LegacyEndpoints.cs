@@ -432,7 +432,9 @@ public static class LegacyEndpoints
             {
                 return Results.Problem(ex.Message, statusCode: 500);
             }
-        }).WithName("FileUpload").DisableAntiforgery();
+        }).WithName("FileUpload")
+          .DisableAntiforgery()
+          .WithMetadata(new DisableRequestSizeLimitAttribute());
 
         // ── Image serving ─────────────────────────────────────────────────────
         app.MapGet("/api/files/image/{id:int}", (HttpContext ctx, int id) =>

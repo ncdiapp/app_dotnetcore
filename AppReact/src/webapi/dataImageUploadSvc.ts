@@ -55,6 +55,7 @@ function getSessionId(): string | null {
 /**
  * Build the full URL for /api/files/upload with query parameters.
  * Session is sent via header only (not query string).
+ * Always same-origin `/appai/...` so Dev (via CRA proxy) and Live share one client path.
  */
 export function buildDataImageUploadUrl(params: DataImageUploadParams): string {
   const search = new URLSearchParams();
@@ -114,8 +115,11 @@ export async function uploadFileToDataImage(
         reject(new Error(xhr.responseText || `Upload failed: ${xhr.status}`));
       }
     });
-    xhr.addEventListener('error', () => reject(new Error('Network error')));
+    xhr.addEventListener('error', () =>
+      reject(new Error('Network error during upload (connection closed). Check server/request size limits.')),
+    );
     xhr.addEventListener('abort', () => reject(new Error('Upload aborted')));
+    xhr.timeout = 0;
     xhr.open('POST', url);
     const sessionId = getSessionId();
     if (sessionId) {

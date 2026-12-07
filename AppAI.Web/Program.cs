@@ -7,6 +7,7 @@ using AppAI.Web.Hubs;
 using AppAI.Web.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using NLog;
 using NLog.Web;
@@ -25,6 +26,20 @@ try
     // ── Logging ───────────────────────────────────────────────────────────────
     builder.Logging.ClearProviders();
     builder.Host.UseNLog();
+
+    // Large uploads (JSON/Excel import ~50MB+). appsettings Kestrel:Limits is the source of truth;
+    // FormOptions must be raised separately or multipart is still capped at the 128MB default.
+    const long maxUploadBytes = 2L * 1024 * 1024 * 1024;
+    builder.WebHost.ConfigureKestrel(options =>
+    {
+        options.Limits.MaxRequestBodySize = maxUploadBytes;
+    });
+    builder.Services.Configure<FormOptions>(options =>
+    {
+        options.MultipartBodyLengthLimit = maxUploadBytes;
+        options.ValueLengthLimit = int.MaxValue;
+        options.MultipartHeadersLengthLimit = int.MaxValue;
+    });
 
     // ── Controllers (Newtonsoft.Json matching legacy PascalCase + NullValueHandling.Include) ──
     // DefaultContractResolver preserves C# PascalCase property names in JSON output,
