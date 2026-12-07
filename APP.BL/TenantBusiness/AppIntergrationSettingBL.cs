@@ -2117,6 +2117,7 @@ END";
                                                     if (childNodeDto != null)
                                                     {
                                                         childNodeDto.ProcessMode = (int)EmAppSchemaDataSetMappingNodeProcessMode.RollUpToParent;
+                                                        childNodeDto.RollUpToParentNodeName = nodeDto.NodeName;
                                                     }
                                                 }
                                             }
@@ -2406,10 +2407,24 @@ END";
 
                                     if (tableMapping.ContainsKey("rollup_path"))
                                     {
+                                        // Prefer explicit RollUpToParentNodeName; also accept Aggregate children
+                                        // whose NodeName is nested under this definition (UI used to omit parent name).
+                                        string parentPrefix = definitionName + MappingNameSpliter;
                                         List<string> rollUpPathList = schemaDataSetMappingDto.NodeSettingDtoList
-                                           .Where(o => o.RollUpToParentNodeName == definitionName && o.ProcessMode == (int)EmAppSchemaDataSetMappingNodeProcessMode.RollUpToParent).Select(o => o.NodeName).ToList();
+                                           .Where(o =>
+                                               o.ProcessMode == (int)EmAppSchemaDataSetMappingNodeProcessMode.RollUpToParent
+                                               && !string.IsNullOrWhiteSpace(o.NodeName)
+                                               && (string.Equals(o.RollUpToParentNodeName, definitionName, StringComparison.OrdinalIgnoreCase)
+                                                   || (string.IsNullOrWhiteSpace(o.RollUpToParentNodeName)
+                                                       && o.NodeName.StartsWith(parentPrefix, StringComparison.OrdinalIgnoreCase))))
+                                           .Select(o => o.NodeName)
+                                           .ToList();
 
                                         tableMapping["rollup_path"] = rollUpPathList;
+                                        if (rollUpPathList.Count > 0)
+                                        {
+                                            nodeDto.IsNeedToRollUpAllChild = true;
+                                        }
                                     }
                                 }
                             }

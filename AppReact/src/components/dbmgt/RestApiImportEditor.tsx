@@ -70,7 +70,35 @@ const PROPERTY_FORMAT_LIST = [
 ];
 
 const PROCESS_MODE_CREATE_TABLE = 1;
+const PROCESS_MODE_AGGREGATE_TO_PARENT = 2;
 const PROCESS_MODE_MAP_TO_EXISTING_TABLE = 4;
+const MAPPING_NAME_SPLIT = '___';
+
+/** Parent schema type for nested node names like profiles___deceased → profiles. */
+function parentTypeNameFromNodeName(nodeName: string | null | undefined): string | null {
+  if (!nodeName) return null;
+  const idx = nodeName.lastIndexOf(MAPPING_NAME_SPLIT);
+  if (idx <= 0) return null;
+  return nodeName.substring(0, idx);
+}
+
+function applyProcessModeToNode(nodeDto: any, mode: number | undefined, nodeKey: string) {
+  nodeDto.ProcessMode = mode;
+  if (mode === PROCESS_MODE_AGGREGATE_TO_PARENT) {
+    const parent =
+      parentTypeNameFromNodeName(nodeDto.NodeName) ||
+      parentTypeNameFromNodeName(nodeKey) ||
+      null;
+    nodeDto.RollUpToParentNodeName = parent || undefined;
+  } else {
+    nodeDto.RollUpToParentNodeName = undefined;
+  }
+}
+
+/** Resizable split: schema tree (left) vs property mapping (right). */
+const SPLIT_LEFT_DEFAULT_PX = 570;
+const SPLIT_LEFT_MIN_PX = 220;
+const SPLIT_RIGHT_MIN_PX = 280;
 
 export interface RestApiImportEditorProps {
   ignoreRouteParam?: boolean;
@@ -110,6 +138,9 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
   const dropdownRef = useRef<HTMLDivElement>(null);
   const resetImportDropdownRef = useRef<HTMLDivElement>(null);
   const flexHierarchyRef = useRef<wjGrid.FlexGrid | null>(null);
+  const [leftPanelWidthPx, setLeftPanelWidthPx] = useState(SPLIT_LEFT_DEFAULT_PX);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const splitDragRef = useRef(false);
 
   const publicFileFolderId = useSelector((state: RootState) => {
     const raw = state.userSession?.userContext?.DictAppSetup?.PublicFileFolderId;
@@ -200,6 +231,35 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
     };
     document.addEventListener('click', handler);
     return () => document.removeEventListener('click', handler);
+  }, []);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!splitDragRef.current || !splitContainerRef.current) return;
+      const rect = splitContainerRef.current.getBoundingClientRect();
+      const w = e.clientX - rect.left;
+      const maxLeft = Math.max(SPLIT_LEFT_MIN_PX, rect.width - SPLIT_RIGHT_MIN_PX);
+      setLeftPanelWidthPx(Math.min(Math.max(w, SPLIT_LEFT_MIN_PX), maxLeft));
+    };
+    const onUp = () => {
+      if (!splitDragRef.current) return;
+      splitDragRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    return () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
+  const onSplitDividerMouseDown = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    splitDragRef.current = true;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
   }, []);
 
   const handleFieldChange = (field: string, value: any) => {
@@ -951,8 +1011,14 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
                   Once mapping completed, use &quot;Update/Import Tables&quot; to synchronize and run.
                 </span>
               </div>
-              <div className="flex-1 min-h-[280px] border border-gray-300 rounded-md overflow-hidden flex gap-2 p-2">
-                <div className="w-[380px] flex-shrink-0 border border-gray-200 rounded overflow-hidden flex flex-col">
+              <div
+                ref={splitContainerRef}
+                className="flex-1 min-h-[280px] border border-gray-300 rounded-md overflow-hidden flex p-2"
+              >
+                <div
+                  className="shrink-0 border border-gray-200 rounded overflow-hidden flex flex-col"
+                  style={{ width: leftPanelWidthPx, minWidth: SPLIT_LEFT_MIN_PX }}
+                >
                   <div className="flex items-center gap-2 px-2 py-1.5 border-b flex-shrink-0">
                     <label className={`text-xs ${theme.label} whitespace-nowrap`}>Root Node Type Name</label>
                     <div className="w-1 flex-auto min-w-0 h-7">
@@ -1021,7 +1087,7 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
                                   onChange={(e) => {
                                     const val = e.target.value;
                                     const num = val === '' ? undefined : parseInt(val, 10);
-                                    nodeDto.ProcessMode = num;
+                                    applyProcessModeToNode(nodeDto, num, key);
                                     setImportSetting((prev: any) => (prev ? { ...prev } : prev));
                                   }}
                                   onClick={(e) => e.stopPropagation()}
@@ -1052,12 +1118,28 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
                                   type="checkbox"
                                   checked={!!nodeDto?.IsNeedToRollUpAllChild}
                                   onChange={(e) => {
-                                    if (nodeDto) {
-                                      nodeDto.IsNeedToRollUpAllChild = e.target.checked;
-                                      setImportSetting((prev: any) => (prev ? { ...prev } : prev));
-                                    }
+                                    if (!nodeDto || !key) return;
+                                    const checked = e.target.checked;
+                                    nodeDto.IsNeedToRollUpAllChild = checked;
+                                    const parentName = String(nodeDto.NodeName ?? key);
+                                    const prefix = `${parentName}${MAPPING_NAME_SPLIT}`;
+                                    const list = mappingDto?.NodeSettingDtoList ?? [];
+                                    list.forEach((child: any) => {
+                                      const childName = String(child?.NodeName ?? '');
+                                      if (!childName.startsWith(prefix)) return;
+                                      // Direct object children only (one more segment after parent).
+                                      const rest = childName.slice(prefix.length);
+                                      if (!rest || rest.includes(MAPPING_NAME_SPLIT)) return;
+                                      if (checked) {
+                                        applyProcessModeToNode(child, PROCESS_MODE_AGGREGATE_TO_PARENT, childName);
+                                      } else if (Number(child.ProcessMode) === PROCESS_MODE_AGGREGATE_TO_PARENT) {
+                                        applyProcessModeToNode(child, 0, childName);
+                                      }
+                                    });
+                                    setImportSetting((prev: any) => (prev ? { ...prev } : prev));
                                   }}
                                   className="m-auto"
+                                  title="Roll object children into this table as columns"
                                 />
                               );
                             }}
@@ -1068,7 +1150,29 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
                   </div>
                 </div>
 
-                <div className="flex-1 min-w-0 border border-gray-200 rounded overflow-hidden flex flex-col">
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize mapping panels"
+                  title="Drag to resize"
+                  tabIndex={0}
+                  onMouseDown={onSplitDividerMouseDown}
+                  onKeyDown={(e) => {
+                    const el = splitContainerRef.current;
+                    if (!el) return;
+                    const maxLeft = Math.max(SPLIT_LEFT_MIN_PX, el.getBoundingClientRect().width - SPLIT_RIGHT_MIN_PX);
+                    if (e.key === 'ArrowLeft') {
+                      e.preventDefault();
+                      setLeftPanelWidthPx((w) => Math.max(SPLIT_LEFT_MIN_PX, w - 16));
+                    } else if (e.key === 'ArrowRight') {
+                      e.preventDefault();
+                      setLeftPanelWidthPx((w) => Math.min(maxLeft, w + 16));
+                    }
+                  }}
+                  className={`shrink-0 w-1.5 cursor-col-resize border-x self-stretch min-h-0 mx-0.5 ${theme.inputBox} hover:opacity-90 focus:outline-none focus:ring-1 focus:ring-inset`}
+                />
+
+                <div className="min-w-0 w-1 flex-auto border border-gray-200 rounded overflow-hidden flex flex-col">
                   {selectedNodeSetting ? (
                     <>
                       <div className="flex flex-wrap items-center gap-2 px-2 py-1.5 border-b flex-shrink-0">
