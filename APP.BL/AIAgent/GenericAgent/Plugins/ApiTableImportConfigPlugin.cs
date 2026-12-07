@@ -1,64 +1,192 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
+using App.BL;
 using App.BL.AIAgent.GenericAgent.ApiProvider;
 using APP.Components.Dto;
 using APP.Components.EntityDto;
+using APP.Framework;
 using APP.Framework.Plugin;
 using ExchangeBL;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace App.BL.AIAgent.GenericAgent.Plugins
 {
     /// <summary>
-    /// BuiltIn tools for ApiTableImportSetting (Path B — pure API → staging table import).
+    /// BuiltIn tools for JSON / API (SchemaDataSetMapping) Import Settings + Excel Phase 2 summaries.
     /// LibraryKey: platform-data-integration-config.
+    /// Never returns full SchemaDataSetMapping (can be multi-MB).
     /// </summary>
     public class ApiTableImportConfigPlugin
     {
-        public const string LibraryKey = "platform-data-integration-config"; // WorkflowConfigConstants.IntegrationLibraryKey
+        public const string LibraryKey = "platform-data-integration-config";
 
-        [AgentTool("import_cfg_list_api_table_settings",
-            "List ApiTableImportSetting rows (Path B pure IMPORT). Returns settingParameterId, actionCode, parent API, provider, generated tables. Read-only.")]
-        public string ListApiTableSettings(
+        // ─── List / get (kind=api|json) ───────────────────────────────────────
+
+        [AgentTool("import_cfg_list_settings",
+            "List Import Settings. kind=api|json (default api). Returns settingParameterId, actionCode, tablePrefix, tables. Read-only. Prefer over legacy import_cfg_list_api_table_settings.")]
+        public string ListSettings(
             AgentToolContext context = null,
+            [AgentParam("api | json (default api).")] string kind = null,
             [AgentParam("Max rows (default 50, max 200).")] int? take = null)
         {
             _ = context;
             try
             {
-                var n = take.GetValueOrDefault(50);
-                if (n < 1) n = 50;
-                if (n > 200) n = 200;
-                var list = AppIntergrationSettingBL.RetrieveAllApiStagingTableImportSettingDtoList()
-                    ?? new List<AppIntergrationSettingParameterExDto>();
+                var k = NormalizeKind(kind) ?? ImportSettingConfigBL.KindApi;
+                var n = ClampTake(take, 50, 200);
+                List<AppIntergrationSettingParameterExDto> list;
+                if (k == ImportSettingConfigBL.KindJson)
+                    list = AppIntergrationSettingBL.RetrieveAllJsonFileTableImportSettingDtoList()
+                        ?? new List<AppIntergrationSettingParameterExDto>();
+                else
+                    list = AppIntergrationSettingBL.RetrieveAllApiStagingTableImportSettingDtoList()
+                        ?? new List<AppIntergrationSettingParameterExDto>();
                 var rows = list.Take(n).Select(SummarizeListRow).ToList();
-                return ApiIntegrationConfigBL.Ok(new { count = rows.Count, total = list.Count, settings = rows });
+                return ApiIntegrationConfigBL.Ok(new { kind = k, count = rows.Count, total = list.Count, settings = rows });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
-        [AgentTool("import_cfg_get_api_table_setting",
-            "Get one ApiTableImportSetting by settingParameterId: parent API, generated tables, node→table mapping summary, sample presence. Read-only.")]
-        public string GetApiTableSetting(
+        [AgentTool("import_cfg_list_api_table_settings",
+            "List ApiTableImportSetting rows (Path B). Alias of import_cfg_list_settings kind=api. Read-only.")]
+        public string ListApiTableSettings(
             AgentToolContext context = null,
-            [AgentParam("SettingParameterId of the ApiTableImportSetting.", isRequired: true)] int? settingParameterId = null)
+            [AgentParam("Max rows (default 50, max 200).")] int? take = null)
+            => ListSettings(context, ImportSettingConfigBL.KindApi, take);
+
+        [AgentTool("import_cfg_get_setting",
+            "Get one Import Setting (JSON or API) by settingParameterId: kind, tables, compact node summary (no full Properties). Read-only. Prefer import_cfg_get_mapping_summary for node focus.")]
+        public string GetSetting(
+            AgentToolContext context = null,
+            [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null)
         {
             _ = context;
             try
             {
-                if (!settingParameterId.HasValue || settingParameterId.Value <= 0)
-                    return ApiIntegrationConfigBL.Fail("settingParameterId is required.");
-                var dto = LoadApiTableImportOrFail(settingParameterId.Value, out var err);
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
                 return ApiIntegrationConfigBL.Ok(SummarizeDetail(dto));
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
+        [AgentTool("import_cfg_get_api_table_setting",
+            "Get one ApiTableImportSetting. Alias of import_cfg_get_setting for API Path B. Read-only.")]
+        public string GetApiTableSetting(
+            AgentToolContext context = null,
+            [AgentParam("SettingParameterId of the ApiTableImportSetting.", isRequired: true)] int? settingParameterId = null)
+            => GetSetting(context, settingParameterId);
+
+        // ─── Analyze / summary ───────────────────────────────────────────────
+
+        [AgentTool("import_cfg_analyze_sample",
+            "Analyze sample JSON into a compact tree with suggested ProcessMode (CreateTable / AggregateToParent / Ignore). " +
+            "Pass settingParameterId (uses its JsonSampleData), or sampleJson, or apiOperationId. Never returns full mapping. Read-only.")]
+        public string AnalyzeSample(
+            AgentToolContext context = null,
+            [AgentParam("Existing Import Setting id (reads JsonSampleData).")] int? settingParameterId = null,
+            [AgentParam("API Operation SettingParameterId (reads its JsonSampleData).")] int? apiOperationId = null,
+            [AgentParam("Raw sample JSON string (keep small; do not paste 50MB).")] string sampleJson = null,
+            [AgentParam("Max tree depth (default 6).")] int? maxDepth = null)
+        {
+            _ = context;
+            try
+            {
+                string sample = sampleJson;
+                string source = "sampleJson";
+                if (string.IsNullOrWhiteSpace(sample) && settingParameterId.HasValue && settingParameterId.Value > 0)
+                {
+                    var dto = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(settingParameterId.Value);
+                    if (dto == null) return ApiIntegrationConfigBL.Fail($"SettingParameterId {settingParameterId} not found.");
+                    sample = dto.JsonSampleData;
+                    source = "setting:" + settingParameterId.Value;
+                }
+                if (string.IsNullOrWhiteSpace(sample) && apiOperationId.HasValue && apiOperationId.Value > 0)
+                {
+                    var api = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(apiOperationId.Value);
+                    if (api == null) return ApiIntegrationConfigBL.Fail($"API Operation {apiOperationId} not found.");
+                    sample = api.JsonSampleData;
+                    source = "apiOperation:" + apiOperationId.Value;
+                }
+                if (string.IsNullOrWhiteSpace(sample))
+                    return ApiIntegrationConfigBL.Fail("Provide settingParameterId, apiOperationId, or sampleJson.");
+                if (sample.Length > 500_000)
+                    return ApiIntegrationConfigBL.Fail("Sample too large for analyze (>500KB). Use a smaller sample or setting with trimmed JsonSampleData.");
+
+                var analysis = ImportSettingConfigBL.AnalyzeSampleJson(sample, maxDepth.GetValueOrDefault(6));
+                return ApiIntegrationConfigBL.Ok(new { source, analysis });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("import_cfg_get_mapping_summary",
+            "Compact SchemaDataSetMapping summary for a setting: nodes[{node,processMode,table,logicalKeys,createColCount}]. " +
+            "Optional node= exact NodeName returns that node's columns. NEVER returns full mapping. Read-only.")]
+        public string GetMappingSummary(
+            AgentToolContext context = null,
+            [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
+            [AgentParam("Exact NodeName for column details.")] string node = null,
+            [AgentParam("Max nodes (default 80, max 200).")] int? takeNodes = null)
+        {
+            _ = context;
+            try
+            {
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
+                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                return ApiIntegrationConfigBL.Ok(ImportSettingConfigBL.MappingSummary(dto, node, takeNodes));
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("import_cfg_list_staging_tables",
+            "List staging tables for an Import Setting (GeneratedTableNameList + row counts when possible). Read-only.")]
+        public string ListStagingTables(
+            AgentToolContext context = null,
+            [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null)
+        {
+            _ = context;
+            try
+            {
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
+                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                var tables = ImportSettingConfigBL.ListStagingTables(dto);
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    settingParameterId = Convert.ToInt32(dto.Id),
+                    kind = ImportSettingConfigBL.KindOf(dto),
+                    tablePrefix = dto.TablePrefix,
+                    dataSourceId = dto.DataSourceId,
+                    tables
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("import_cfg_preview_table_columns",
+            "List columns of one staging table (INFORMATION_SCHEMA) to verify Aggregate/rollup columns. Read-only.")]
+        public string PreviewTableColumns(
+            AgentToolContext context = null,
+            [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
+            [AgentParam("Full staging table name (e.g. JsonImportT2___profiles).", isRequired: true)] string tableName = null)
+        {
+            _ = context;
+            try
+            {
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
+                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                return ApiIntegrationConfigBL.Ok(ImportSettingConfigBL.PreviewTableColumns(dto, tableName));
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        // ─── Create ──────────────────────────────────────────────────────────
+
         [AgentTool("import_cfg_create_from_api",
-            "Create an ApiTableImportSetting from an existing API Operation (sample JSON → SchemaDataSetMapping → staging tables + scripts). " +
-            "Path B prerequisite. Preview → ask_user → confirmed=true. Returns settingParameterId and generated table names.")]
+            "Create an ApiTableImportSetting from an existing API Operation (sample → SchemaDataSetMapping → staging tables). " +
+            "Path B prerequisite. Preview → ask_user → confirmed=true.")]
         public string CreateFromApi(
             AgentToolContext context = null,
             [AgentParam("API Operation SettingParameterId (MappingInternalCode=ApiOperation).", isRequired: true)] int? apiOperationId = null,
@@ -117,37 +245,330 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     created = true,
+                    kind = ImportSettingConfigBL.KindApi,
                     settingParameterId = Convert.ToInt32(dto.Id),
                     actionCode = dto.ActionCode,
                     tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList,
                     tablesNote,
-                    next = "import_cfg_test_import with one query param, then Workflow add_task actionType 71 with restApiDbImportSettingId (QueryParamMappings use -1 for Iteration KEY)."
+                    next = "import_cfg_analyze_sample / propose_mapping → ensure_tables → test_import; Workflow add_task 71 with restApiDbImportSettingId."
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
-        [AgentTool("import_cfg_ensure_tables",
-            "For an existing ApiTableImportSetting: generate runtime schema from SchemaDataSetMapping and create/alter staging tables + scripts. Preview → ask_user → confirmed=true.")]
-        public string EnsureTables(
+        [AgentTool("import_cfg_create_from_json_file",
+            "Create JsonFileTableImportSetting from uploaded fileId or pasted sampleJson (keep sample small). " +
+            "Optional tablePrefix (default JsonImport), dataSourceId. Preview → ask_user → confirmed=true.")]
+        public string CreateFromJsonFile(
             AgentToolContext context = null,
-            [AgentParam("ApiTableImportSetting SettingParameterId.", isRequired: true)] int? settingParameterId = null,
+            [AgentParam("AppFile id of a JSON sample.")] int? fileId = null,
+            [AgentParam("Pasted sample JSON (prefer small sample, not 50MB).")] string sampleJson = null,
+            [AgentParam("Staging TablePrefix (default JsonImport).")] string tablePrefix = null,
+            [AgentParam("DataSourceRegisterId; default tenant default.")] int? dataSourceId = null,
+            [AgentParam("Also create staging tables (default true).")] bool? createTables = null,
+            [AgentParam("Action/display code override.")] string actionCode = null,
             [AgentParam("true after ask_user")] bool? confirmed = null,
             [AgentParam("true = preview only")] bool? dryRun = null)
         {
             _ = context;
             try
             {
-                var dto = LoadApiTableImportOrFail(settingParameterId, out var err);
+                if (!fileId.HasValue && string.IsNullOrWhiteSpace(sampleJson))
+                    return ApiIntegrationConfigBL.Fail("Provide fileId or sampleJson.");
+                if (!string.IsNullOrWhiteSpace(sampleJson) && sampleJson.Length > 500_000)
+                    return ApiIntegrationConfigBL.Fail("sampleJson too large (>500KB). Upload a small sample file or trim the sample.");
+
+                var preview = new
+                {
+                    action = "create_json_file_table_import_setting",
+                    fileId,
+                    hasSampleJson = !string.IsNullOrWhiteSpace(sampleJson),
+                    sampleChars = sampleJson?.Length ?? 0,
+                    tablePrefix = string.IsNullOrWhiteSpace(tablePrefix) ? "JsonImport" : tablePrefix.Trim(),
+                    dataSourceId,
+                    createTables = createTables != false,
+                    actionCode
+                };
+                if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
+                    return ApiIntegrationConfigBL.Preview(preview, "Will create JsonFileTableImportSetting. ask_user then confirmed=true.");
+
+                AppIntergrationSettingParameterExDto dto;
+                if (fileId.HasValue && fileId.Value > 0)
+                {
+                    var create = AppIntergrationSettingBL.CreateJsonFileDatabaseTableImportSettingByFileId(fileId.Value, dataSourceId, false);
+                    if (!create.IsSuccessfulWithResult || create.Object?.Id == null)
+                        return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(create.ValidationResult)
+                            ?? "Create JsonFileTableImportSetting failed.");
+                    dto = create.Object;
+                }
+                else
+                {
+                    var neo = new AppIntergrationSettingParameterExDto
+                    {
+                        JsonSampleData = sampleJson,
+                        DataSourceId = dataSourceId,
+                        ActionCode = string.IsNullOrWhiteSpace(actionCode) ? "JsonImport_" + DateTime.UtcNow.ToString("yyyyMMddHHmmss") : actionCode.Trim(),
+                        TablePrefix = string.IsNullOrWhiteSpace(tablePrefix) ? "JsonImport" : tablePrefix.Trim()
+                    };
+                    var create = AppIntergrationSettingBL.CreateJsonDatabaseTableImportSettingFromJsonText(neo);
+                    if (!create.IsSuccessfulWithResult || create.Object?.Id == null)
+                        return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(create.ValidationResult)
+                            ?? "Create JsonFileTableImportSetting failed.");
+                    dto = create.Object;
+                }
+                if (!string.IsNullOrWhiteSpace(tablePrefix) && !string.Equals(dto.TablePrefix, tablePrefix.Trim(), StringComparison.Ordinal))
+                {
+                    dto.TablePrefix = tablePrefix.Trim();
+                    dto.IsModified = true;
+                    var save = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto);
+                    if (save.IsSuccessfulWithResult) dto = save.Object;
+                }
+                if (!string.IsNullOrWhiteSpace(actionCode) && !string.Equals(dto.ActionCode, actionCode.Trim(), StringComparison.Ordinal))
+                {
+                    dto.ActionCode = actionCode.Trim();
+                    dto.IsModified = true;
+                    var save = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto);
+                    if (save.IsSuccessfulWithResult) dto = save.Object;
+                }
+
+                string tablesNote = null;
+                if (createTables != false)
+                {
+                    var tables = DataExchangeSettingBL.GenerateTableAndScriptsFromSchemaDataSetMappingDto(dto);
+                    if (!tables.IsSuccessfulWithResult)
+                        tablesNote = "created but table generation failed: "
+                            + (ApiIntegrationConfigBL.ValidationMessages(tables.ValidationResult) ?? "unknown")
+                            + ". Call import_cfg_ensure_tables later.";
+                    else
+                    {
+                        dto = tables.Object ?? AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(dto.Id);
+                        tablesNote = "tables+scripts generated";
+                    }
+                }
+
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    created = true,
+                    kind = ImportSettingConfigBL.KindJson,
+                    settingParameterId = Convert.ToInt32(dto.Id),
+                    actionCode = dto.ActionCode,
+                    tablePrefix = dto.TablePrefix,
+                    tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList,
+                    tablesNote,
+                    next = "import_cfg_analyze_sample → propose_mapping → ask_user → apply_mapping_patch → ensure_tables → test_import (filePath/folder). Workflow Type 66/76 with jsonImportSettingId."
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        // ─── Mapping propose / apply / reset ─────────────────────────────────
+
+        [AgentTool("import_cfg_propose_mapping",
+            "Propose ProcessMode patches from current mapping + optional preference (lean/minimal/full). " +
+            "Returns patch array only — show user, then import_cfg_apply_mapping_patch. Read-only (no write).")]
+        public string ProposeMapping(
+            AgentToolContext context = null,
+            [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
+            [AgentParam("User preference e.g. lean, full, 'only profiles+images'.")] string preference = null)
+        {
+            _ = context;
+            try
+            {
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
+                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                return ApiIntegrationConfigBL.Ok(ImportSettingConfigBL.ProposeMapping(dto, preference));
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("import_cfg_apply_mapping_patch",
+            "Apply mapping patches: processMode, rollUpToParentNodeName (required for Aggregate), mappingToTableName, column flags; optional tablePrefix. " +
+            "Preview → ask_user → confirmed=true. Does NOT return full SchemaDataSetMapping.")]
+        public string ApplyMappingPatch(
+            AgentToolContext context = null,
+            [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
+            [AgentParam("JSON array of {node, processMode, rollUpToParentNodeName?, mappingToTableName?, columns?}.")] string patchesJson = null,
+            [AgentParam("Optional TablePrefix override.")] string tablePrefix = null,
+            [AgentParam("true after ask_user")] bool? confirmed = null,
+            [AgentParam("true = preview only")] bool? dryRun = null)
+        {
+            _ = context;
+            try
+            {
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
+                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+
+                JArray patches = null;
+                if (!string.IsNullOrWhiteSpace(patchesJson))
+                {
+                    try { patches = JArray.Parse(patchesJson); }
+                    catch (Exception ex) { return ApiIntegrationConfigBL.Fail("patchesJson must be a JSON array: " + ex.Message); }
+                }
+
+                var preview = new
+                {
+                    action = "apply_mapping_patch",
+                    settingParameterId = Convert.ToInt32(dto.Id),
+                    patchCount = patches?.Count ?? 0,
+                    tablePrefix,
+                    sample = patches?.Take(5)
+                };
+                if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
+                    return ApiIntegrationConfigBL.Preview(preview, "Will save SchemaDataSetMapping patches (incl. RollUpToParentNodeName). ask_user then confirmed=true.");
+
+                var fail = ImportSettingConfigBL.ApplyMappingPatch(dto, patches, tablePrefix, out var applied);
+                if (fail != null) return ApiIntegrationConfigBL.Fail(fail);
+
+                var fresh = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(dto.Id);
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    applied = true,
+                    settingParameterId = Convert.ToInt32(dto.Id),
+                    patchesApplied = applied,
+                    tablePrefix = fresh?.TablePrefix,
+                    summary = ImportSettingConfigBL.MappingSummary(fresh ?? dto, null, 40),
+                    next = "import_cfg_ensure_tables (forceDrop if schema changed) → import_cfg_test_import."
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("import_cfg_reset_from_sample",
+            "Regenerate SchemaDataSetMapping from current JsonSampleData (UI Reset To Default Mapping). Destructive to custom ProcessModes. Preview → ask_user → confirmed=true.")]
+        public string ResetFromSample(
+            AgentToolContext context = null,
+            [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
+            [AgentParam("true after ask_user")] bool? confirmed = null,
+            [AgentParam("true = preview only")] bool? dryRun = null)
+        {
+            _ = context;
+            try
+            {
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
+                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                if (string.IsNullOrWhiteSpace(dto.JsonSampleData))
+                    return ApiIntegrationConfigBL.Fail("Setting has no JsonSampleData.");
+
+                var preview = new
+                {
+                    action = "reset_from_sample",
+                    settingParameterId = Convert.ToInt32(dto.Id),
+                    warning = "Rebuilds mapping from sample; custom ProcessMode/Aggregate choices are lost."
+                };
+                if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
+                    return ApiIntegrationConfigBL.Preview(preview, "Will reset SchemaDataSetMapping from sample. ask_user then confirmed=true.");
+
+                var result = DataExchangeSettingBL.GenerateDefaultSchemaAndDataSetMappingFromSampleJson(dto);
+                if (!result.IsSuccessfulWithResult)
+                    return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(result.ValidationResult) ?? "Reset failed.");
+                var saved = result.Object ?? AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(dto.Id);
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    reset = true,
+                    settingParameterId = Convert.ToInt32(saved.Id),
+                    summary = ImportSettingConfigBL.MappingSummary(saved, null, 40)
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("import_cfg_update_sample",
+            "Replace JsonSampleData from sampleJson or fileId (UI Update Source JSON). Does not auto-reset mapping. Preview → ask_user → confirmed=true.")]
+        public string UpdateSample(
+            AgentToolContext context = null,
+            [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
+            [AgentParam("New sample JSON (keep small).")] string sampleJson = null,
+            [AgentParam("AppFile id to load as sample.")] int? fileId = null,
+            [AgentParam("true after ask_user")] bool? confirmed = null,
+            [AgentParam("true = preview only")] bool? dryRun = null)
+        {
+            _ = context;
+            try
+            {
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
+                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+
+                string nextSample = sampleJson;
+                if (string.IsNullOrWhiteSpace(nextSample) && fileId.HasValue)
+                {
+                    var fileExDto = AppFileBL.RetrieveOneLatestAppFileExDto(fileId.Value);
+                    if (fileExDto == null || string.IsNullOrEmpty(fileExDto.OriginalFilePath))
+                        return ApiIntegrationConfigBL.Fail("File not found or has no path.");
+                    var full = AppCompanyBL.GetMyCompanyImagePath() + fileExDto.OriginalFilePath;
+                    var buffer = StreamHelper.FileToByteArray(full);
+                    if (buffer == null) return ApiIntegrationConfigBL.Fail("Cannot read file.");
+                    nextSample = System.Text.Encoding.UTF8.GetString(buffer);
+                }
+                if (string.IsNullOrWhiteSpace(nextSample))
+                    return ApiIntegrationConfigBL.Fail("Provide sampleJson or fileId.");
+                if (nextSample.Length > 500_000)
+                    return ApiIntegrationConfigBL.Fail("Sample too large (>500KB) for JsonSampleData. Keep a small sample; use filePath for bulk test import.");
+
+                var preview = new
+                {
+                    action = "update_sample",
+                    settingParameterId = Convert.ToInt32(dto.Id),
+                    sampleChars = nextSample.Length,
+                    note = "Mapping is NOT reset. Call import_cfg_reset_from_sample if structure changed."
+                };
+                if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
+                    return ApiIntegrationConfigBL.Preview(preview, "Will update JsonSampleData. ask_user then confirmed=true.");
+
+                dto.JsonSampleData = nextSample;
+                dto.IsModified = true;
+                var save = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto);
+                if (!save.IsSuccessfulWithResult)
+                    return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(save.ValidationResult) ?? "Save sample failed.");
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    updated = true,
+                    settingParameterId = Convert.ToInt32(dto.Id),
+                    sampleChars = nextSample.Length,
+                    next = "Optionally import_cfg_reset_from_sample if schema shape changed."
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        // ─── Lifecycle ───────────────────────────────────────────────────────
+
+        [AgentTool("import_cfg_ensure_tables",
+            "Generate runtime schema and create/alter staging tables + scripts for JSON or API Import Setting. " +
+            "forceDrop=true sets IsForceRecreateStagingTables (destructive). Preview → ask_user → confirmed=true.")]
+        public string EnsureTables(
+            AgentToolContext context = null,
+            [AgentParam("Import Setting SettingParameterId.", isRequired: true)] int? settingParameterId = null,
+            [AgentParam("Drop existing staging tables before recreate.")] bool? forceDrop = null,
+            [AgentParam("true after ask_user")] bool? confirmed = null,
+            [AgentParam("true = preview only")] bool? dryRun = null)
+        {
+            _ = context;
+            try
+            {
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
                 var preview = new
                 {
                     action = "ensure_tables",
                     settingParameterId = Convert.ToInt32(dto.Id),
-                    tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList
+                    kind = ImportSettingConfigBL.KindOf(dto),
+                    forceDrop = forceDrop == true,
+                    tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList,
+                    warning = forceDrop == true ? "Will DROP existing staging tables then recreate." : null
                 };
                 if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
-                    return ApiIntegrationConfigBL.Preview(preview, "Will create/alter staging tables for this Import Setting. ask_user then confirmed=true.");
+                    return ApiIntegrationConfigBL.Preview(preview, "Will create/alter staging tables. ask_user then confirmed=true.");
+
+                if (forceDrop == true)
+                {
+                    dto.OtherSettingsDto ??= new AppIntergrationParameterOtherSettingsDto();
+                    dto.OtherSettingsDto.IsForceRecreateStagingTables = true;
+                    dto.IsModified = true;
+                    var save = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto);
+                    if (!save.IsSuccessfulWithResult)
+                        return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(save.ValidationResult) ?? "Could not set forceDrop flag.");
+                    dto = save.Object ?? dto;
+                }
 
                 var result = DataExchangeSettingBL.GenerateTableAndScriptsFromSchemaDataSetMappingDto(dto);
                 if (!result.IsSuccessfulWithResult)
@@ -163,22 +584,66 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
-        [AgentTool("import_cfg_test_import",
-            "Live-test an ApiTableImportSetting: call the API (optional query/path JSON overrides) and write staging tables. " +
-            "Pass queryParamsJson like {\"referenceid\":\"3981\"}. Preview → ask_user → confirmed=true. Does not configure Workflow.")]
-        public string TestImport(
+        [AgentTool("import_cfg_drop_staging_tables",
+            "DROP staging tables for an Import Setting (GeneratedTableNameList). Destructive. Preview → ask_user → confirmed=true.")]
+        public string DropStagingTables(
             AgentToolContext context = null,
-            [AgentParam("ApiTableImportSetting SettingParameterId.", isRequired: true)] int? settingParameterId = null,
-            [AgentParam("JSON object of query param overrides, e.g. {\"referenceid\":\"3981\"}.")] string queryParamsJson = null,
-            [AgentParam("JSON object of path param overrides.")] string pathParamsJson = null,
+            [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
             [AgentParam("true after ask_user")] bool? confirmed = null,
             [AgentParam("true = preview only")] bool? dryRun = null)
         {
             _ = context;
             try
             {
-                var dto = LoadApiTableImportOrFail(settingParameterId, out var err);
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                var tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList ?? new List<string>();
+                var preview = new
+                {
+                    action = "drop_staging_tables",
+                    settingParameterId = Convert.ToInt32(dto.Id),
+                    tables,
+                    warning = "Irreversible DROP of staging tables."
+                };
+                if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
+                    return ApiIntegrationConfigBL.Preview(preview, "Will DROP staging tables. ask_user then confirmed=true.");
+
+                var msg = JsonSchemaBL.DropDatabaseTableFromSchema(Convert.ToInt32(dto.Id));
+                if (!string.IsNullOrWhiteSpace(msg) && msg.IndexOf("error", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return ApiIntegrationConfigBL.Fail(msg);
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    dropped = true,
+                    settingParameterId = Convert.ToInt32(dto.Id),
+                    tables,
+                    message = string.IsNullOrWhiteSpace(msg) ? "Drop completed." : msg
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("import_cfg_test_import",
+            "Test import for JSON or API Import Setting. API: queryParamsJson/pathParamsJson live call. " +
+            "JSON: omit path → import from saved sample; or filePath / folderPath for disk/URL/FTP. Writes staging tables. Preview → ask_user → confirmed=true.")]
+        public string TestImport(
+            AgentToolContext context = null,
+            [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null,
+            [AgentParam("API: JSON object of query param overrides.")] string queryParamsJson = null,
+            [AgentParam("API: JSON object of path param overrides.")] string pathParamsJson = null,
+            [AgentParam("JSON: single file path, http(s), or ftp URL.")] string filePath = null,
+            [AgentParam("JSON: folder — imports *.json in folder.")] string folderPath = null,
+            [AgentParam("Optional FTP username when filePath is ftp.")] string ftpUserName = null,
+            [AgentParam("Optional FTP password.")] string ftpPassword = null,
+            [AgentParam("true after ask_user")] bool? confirmed = null,
+            [AgentParam("true = preview only")] bool? dryRun = null)
+        {
+            _ = context;
+            try
+            {
+                var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
+                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                var kind = ImportSettingConfigBL.KindOf(dto);
+
                 if (!TryParseStringDict(queryParamsJson, "queryParamsJson", out var query, out var qErr))
                     return ApiIntegrationConfigBL.Fail(qErr);
                 if (!TryParseStringDict(pathParamsJson, "pathParamsJson", out var path, out var pErr))
@@ -188,34 +653,267 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 {
                     action = "test_import",
                     settingParameterId = Convert.ToInt32(dto.Id),
+                    kind,
                     actionCode = dto.ActionCode,
                     queryParams = query,
                     pathParams = path,
+                    filePath,
+                    folderPath,
                     tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList,
                     warning = "Writes real rows into staging tables."
                 };
                 if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
-                    return ApiIntegrationConfigBL.Preview(preview, "Will call the live API and import into staging tables. ask_user then confirmed=true.");
+                    return ApiIntegrationConfigBL.Preview(preview, "Will run test import into staging tables. ask_user then confirmed=true.");
 
-                var result = AppIntergrationSettingBL.ExecuteDataImportOnJsonFileTableImportSetting(
-                    Convert.ToInt32(dto.Id),
-                    query != null && query.Count > 0 ? query : null,
-                    path != null && path.Count > 0 ? path : null,
-                    null);
-                if (!result.IsSuccessful)
-                    return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(result.ValidationResult) ?? "Import failed.");
+                if (kind == ImportSettingConfigBL.KindApi)
+                {
+                    var result = AppIntergrationSettingBL.ExecuteDataImportOnJsonFileTableImportSetting(
+                        Convert.ToInt32(dto.Id),
+                        query != null && query.Count > 0 ? query : null,
+                        path != null && path.Count > 0 ? path : null,
+                        null);
+                    if (!result.IsSuccessful)
+                        return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(result.ValidationResult) ?? "Import failed.");
+                    return ApiIntegrationConfigBL.Ok(new
+                    {
+                        imported = true,
+                        kind,
+                        settingParameterId = Convert.ToInt32(dto.Id),
+                        message = "Execution Completed",
+                        next = "Workflow add_task 71 with restApiDbImportSettingId=" + dto.Id + "; queryParamMappingsJson e.g. {\"referenceid\":-1}."
+                    });
+                }
+
+                // JSON
+                if (!string.IsNullOrWhiteSpace(folderPath))
+                {
+                    if (!System.IO.Directory.Exists(folderPath))
+                        return ApiIntegrationConfigBL.Fail("folderPath does not exist: " + folderPath);
+                    int ok = 0;
+                    var errors = new List<string>();
+                    foreach (var file in System.IO.Directory.GetFiles(folderPath, "*.json"))
+                    {
+                        var one = AppIntergrationSettingBL.UpdateStagingTableDataFromJsonFilePath(Convert.ToInt32(dto.Id), file);
+                        if (one.IsSuccessful) ok++;
+                        else errors.Add(file + ": " + (ApiIntegrationConfigBL.ValidationMessages(one.ValidationResult) ?? "fail"));
+                        if (errors.Count >= 5) break;
+                    }
+                    return ApiIntegrationConfigBL.Ok(new
+                    {
+                        imported = true,
+                        kind,
+                        settingParameterId = Convert.ToInt32(dto.Id),
+                        filesOk = ok,
+                        errors,
+                        next = "Workflow Type 66 (single) or 76 (multi folder) with jsonImportSettingId=" + dto.Id
+                    });
+                }
+
+                if (!string.IsNullOrWhiteSpace(filePath))
+                {
+                    var one = AppIntergrationSettingBL.UpdateStagingTableDataFromJsonFilePath(
+                        Convert.ToInt32(dto.Id), filePath, ftpUserName ?? "", ftpPassword ?? "");
+                    if (!one.IsSuccessful)
+                        return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(one.ValidationResult) ?? "File import failed.");
+                    return ApiIntegrationConfigBL.Ok(new
+                    {
+                        imported = true,
+                        kind,
+                        settingParameterId = Convert.ToInt32(dto.Id),
+                        filePath,
+                        next = "Workflow Type 66 with jsonImportSettingId=" + dto.Id + " and FilePath."
+                    });
+                }
+
+                var sampleImport = AppIntergrationSettingBL.ExecuteDataImportOnJsonFileTableImportSetting(Convert.ToInt32(dto.Id));
+                if (!sampleImport.IsSuccessful)
+                    return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(sampleImport.ValidationResult) ?? "Sample import failed.");
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     imported = true,
+                    kind,
                     settingParameterId = Convert.ToInt32(dto.Id),
-                    message = "Execution Completed",
-                    next = "If good, Workflow add_task 71 with restApiDbImportSettingId=" + dto.Id + " and queryParamMappingsJson e.g. {\"referenceid\":-1} under Iteration."
+                    message = "Imported from saved JsonSampleData",
+                    next = "For production files use filePath/folderPath; Workflow Type 66/76 with jsonImportSettingId=" + dto.Id
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
-        static AppIntergrationSettingParameterExDto LoadApiTableImportOrFail(int? id, out string error)
+        [AgentTool("import_cfg_open",
+            "Host tool: ask the Import Setting editor to navigate/open a setting (kind=json|api|excel). Works inside Import Configurator dock; soft-fails elsewhere.")]
+        public async Task<string> OpenImportSetting(
+            AgentToolContext context = null,
+            [AgentParam("SettingParameterId (JSON/API) or Excel dataSetId.")] int? settingParameterId = null,
+            [AgentParam("json | api | excel")] string kind = null)
+        {
+            var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
+            if (callbacks?.OnHostTool == null)
+                return ApiIntegrationConfigBL.Ok(new { opened = false, note = "No host dock; return settingParameterId to the user instead.", settingParameterId, kind });
+            var evt = new FormHostToolEvent
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                ToolName = "import_cfg_open",
+                ArgsJson = JsonConvert.SerializeObject(new { settingParameterId, kind = NormalizeKind(kind) })
+            };
+            try
+            {
+                var result = await callbacks.OnHostTool(evt).ConfigureAwait(false);
+                return string.IsNullOrWhiteSpace(result) ? ApiIntegrationConfigBL.Fail("Empty host result.") : result;
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("request_import_setting_reload",
+            "After durable import_cfg_* writes, ask the open Import Setting editor to reload. Soft no-op outside the dock.")]
+        public async Task<string> RequestImportSettingReload(AgentToolContext context = null)
+        {
+            var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
+            if (callbacks?.OnHostTool == null)
+                return ApiIntegrationConfigBL.Ok(new { reloaded = false, note = "No host dock." });
+            var evt = new FormHostToolEvent
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                ToolName = "request_import_setting_reload",
+                ArgsJson = "{}"
+            };
+            try
+            {
+                var result = await callbacks.OnHostTool(evt).ConfigureAwait(false);
+                return string.IsNullOrWhiteSpace(result) ? ApiIntegrationConfigBL.Fail("Empty host result.") : result;
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        // ─── Excel Phase 2 ───────────────────────────────────────────────────
+
+        [AgentTool("import_cfg_list_excel_settings",
+            "List Excel table Import Settings (AppDataSet). Returns dataSetId, name, table count. Read-only. Phase 2.")]
+        public string ListExcelSettings(
+            AgentToolContext context = null,
+            [AgentParam("Max rows (default 50, max 200).")] int? take = null,
+            [AgentParam("When true, only flat single-table imports.")] bool? flatOnly = null)
+        {
+            _ = context;
+            try
+            {
+                var n = ClampTake(take, 50, 200);
+                var all = AppDatabaseTableImportBL.RetrieveAllExcelTableImportSettingDto(flatOnly == true).ToList();
+                var rows = all.Take(n).Select(d =>
+                {
+                    var tables = d.OtherSettingsDto?.TableImportSettingDto?.Tables;
+                    return new
+                    {
+                        dataSetId = d.Id == null ? (int?)null : Convert.ToInt32(d.Id),
+                        name = d.Name,
+                        saasApplicationId = d.SaasApplicationId,
+                        tableCount = tables?.Count ?? 0,
+                        tables = tables?.Take(20).Select(t => t.Name).ToList()
+                    };
+                }).ToList();
+                return ApiIntegrationConfigBL.Ok(new { kind = ImportSettingConfigBL.KindExcel, count = rows.Count, total = all.Count, settings = rows });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("import_cfg_get_excel_setting",
+            "Get one Excel Import Setting summary by dataSetId (tables + column counts, no full diagrams). Read-only. Phase 2.")]
+        public string GetExcelSetting(
+            AgentToolContext context = null,
+            [AgentParam("Excel Import Setting DataSetId.", isRequired: true)] int? dataSetId = null)
+        {
+            _ = context;
+            try
+            {
+                if (!dataSetId.HasValue || dataSetId.Value <= 0)
+                    return ApiIntegrationConfigBL.Fail("dataSetId is required.");
+                var setting = AppDatabaseTableImportBL.RetrieveOneTableImportSettingDto(dataSetId.Value);
+                if (setting == null)
+                    return ApiIntegrationConfigBL.Fail($"Excel Import Setting {dataSetId} not found.");
+                var tables = (setting.Tables ?? new List<DatabaseTableInfoDto>()).Select(t => new
+                {
+                    name = t.Name,
+                    dataSourceRegisterId = t.DataSourceRegisterId,
+                    schemaOwner = t.SchemaOwner
+                }).ToList();
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    kind = ImportSettingConfigBL.KindExcel,
+                    dataSetId = dataSetId.Value,
+                    isFlatSingleTableImport = setting.IsFlatSingleTableImport,
+                    tableCount = tables.Count,
+                    tables,
+                    next = "Workflow Type 67 / 77 with excelImportSettingId; use import_cfg_test_excel_import for a path test."
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("import_cfg_test_excel_import",
+            "Test Excel Import Setting from filePath (disk/http/ftp). Writes tables. Preview → ask_user → confirmed=true. Phase 2.")]
+        public string TestExcelImport(
+            AgentToolContext context = null,
+            [AgentParam("Excel Import Setting DataSetId.", isRequired: true)] int? dataSetId = null,
+            [AgentParam("Excel file path / URL.", isRequired: true)] string filePath = null,
+            [AgentParam("FTP username")] string ftpUserName = null,
+            [AgentParam("FTP password")] string ftpPassword = null,
+            [AgentParam("true after ask_user")] bool? confirmed = null,
+            [AgentParam("true = preview only")] bool? dryRun = null)
+        {
+            _ = context;
+            try
+            {
+                if (!dataSetId.HasValue || dataSetId.Value <= 0)
+                    return ApiIntegrationConfigBL.Fail("dataSetId is required.");
+                if (string.IsNullOrWhiteSpace(filePath))
+                    return ApiIntegrationConfigBL.Fail("filePath is required.");
+                var preview = new
+                {
+                    action = "test_excel_import",
+                    dataSetId = dataSetId.Value,
+                    filePath,
+                    warning = "Writes real rows into target tables."
+                };
+                if (ApiIntegrationConfigBL.NeedsConfirm(confirmed, dryRun))
+                    return ApiIntegrationConfigBL.Preview(preview, "Will import Excel into tables. ask_user then confirmed=true.");
+
+                var result = string.IsNullOrWhiteSpace(ftpUserName)
+                    ? AppDatabaseTableImportBL.UpdateImportedTableDataFromExcelFilePath(dataSetId.Value, filePath)
+                    : AppDatabaseTableImportBL.UpdateImportedTableDataFromExcelFilePath(dataSetId.Value, filePath, ftpUserName, ftpPassword);
+                if (!result.IsSuccessful)
+                    return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(result.ValidationResult) ?? "Excel import failed.");
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    imported = true,
+                    kind = ImportSettingConfigBL.KindExcel,
+                    dataSetId = dataSetId.Value,
+                    next = "Workflow Type 67 with excelImportSettingId=" + dataSetId.Value
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        // ─── helpers ─────────────────────────────────────────────────────────
+
+        static string NormalizeKind(string kind)
+        {
+            if (string.IsNullOrWhiteSpace(kind)) return null;
+            var k = kind.Trim().ToLowerInvariant();
+            if (k == "json" || k == "jsonfile") return ImportSettingConfigBL.KindJson;
+            if (k == "api" || k == "rest") return ImportSettingConfigBL.KindApi;
+            if (k == "excel") return ImportSettingConfigBL.KindExcel;
+            return k;
+        }
+
+        static int ClampTake(int? take, int def, int max)
+        {
+            var n = take.GetValueOrDefault(def);
+            if (n < 1) n = def;
+            if (n > max) n = max;
+            return n;
+        }
+
+        static AppIntergrationSettingParameterExDto LoadJsonOrApiImportOrFail(int? id, out string error)
         {
             error = null;
             if (!id.HasValue || id.Value <= 0)
@@ -229,9 +927,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 error = $"SettingParameterId {id} not found.";
                 return null;
             }
-            if (!string.Equals(dto.MappingInternalCode, EmAppIntergrationSettingParameterUsageType.ApiTableImportSetting.ToString(), StringComparison.OrdinalIgnoreCase))
+            if (!ImportSettingConfigBL.IsJsonOrApiImport(dto))
             {
-                error = $"SettingParameterId {id} is MappingInternalCode='{dto.MappingInternalCode}', not ApiTableImportSetting.";
+                error = $"SettingParameterId {id} is MappingInternalCode='{dto.MappingInternalCode}', not JsonFileTableImportSetting or ApiTableImportSetting.";
                 return null;
             }
             return dto;
@@ -240,7 +938,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         static object SummarizeListRow(AppIntergrationSettingParameterExDto dto) => new
         {
             settingParameterId = dto?.Id == null ? (int?)null : Convert.ToInt32(dto.Id),
+            kind = ImportSettingConfigBL.KindOf(dto),
             actionCode = dto?.ActionCode,
+            tablePrefix = dto?.TablePrefix,
+            dataSourceId = dto?.DataSourceId,
             parentOperationId = dto?.OtherSettingsDto?.ParentOperationId,
             parentOperationName = dto?.ParentOperationName,
             providerName = dto?.ProviderName,
@@ -251,11 +952,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         {
             var mapping = dto.SchemaDataSetMappingDto;
             var nodes = mapping?.NodeSettingDtoList?
+                .Take(80)
                 .Select(n => new
                 {
                     node = n.NodeName,
                     table = n.MappingToTableName,
                     processMode = n.ProcessMode,
+                    processModeName = ImportSettingConfigBL.ProcessModeName(n.ProcessMode),
+                    rollUpToParent = n.RollUpToParentNodeName,
                     propertyCount = n.Properties?.Count ?? 0,
                     createColumnCount = n.Properties?.Count(p => p.IsCreateColumn) ?? 0
                 })
@@ -263,18 +967,25 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             return new
             {
                 settingParameterId = Convert.ToInt32(dto.Id),
+                kind = ImportSettingConfigBL.KindOf(dto),
                 actionCode = dto.ActionCode,
                 mappingInternalCode = dto.MappingInternalCode,
                 parentOperationId = dto.OtherSettingsDto?.ParentOperationId,
                 parentOperationName = dto.ParentOperationName,
                 providerName = dto.ProviderName,
                 tablePrefix = dto.TablePrefix,
+                dataSourceId = dto.DataSourceId,
                 httpMethod = dto.HttpMethd,
                 tables = mapping?.GeneratedTableNameList,
                 rootNodeName = mapping?.RootNodeName,
+                nodeCount = mapping?.NodeSettingDtoList?.Count ?? 0,
                 nodes,
                 hasSample = !string.IsNullOrWhiteSpace(dto.JsonSampleData),
-                pathB = "Workflow Type 71: restApiDbImportSettingId=" + dto.Id + "; QueryParamMapping field id -1 = Iteration KEY."
+                sampleChars = dto.JsonSampleData?.Length ?? 0,
+                note = "Full SchemaDataSetMapping omitted. Use import_cfg_get_mapping_summary with node= for columns.",
+                workflowHint = ImportSettingConfigBL.KindOf(dto) == ImportSettingConfigBL.KindApi
+                    ? "Type 71: restApiDbImportSettingId=" + dto.Id
+                    : "Type 66/76: jsonImportSettingId=" + dto.Id
             };
         }
 

@@ -28,6 +28,7 @@ import TablesDataPreviewModal, { type TablePreviewItem } from '../transaction/Ta
 import type { RootState } from '../../redux/store';
 import FileUploader from '../common/FileUploader';
 import type { DataImageUploadResult } from '../../webapi/dataImageUploadSvc';
+import ImportConfiguratorLayout from '../aiskill/ImportConfiguratorLayout';
 
 type RouteParams = { param?: string };
 
@@ -643,7 +644,26 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
       ? 'JSON File Import Setting'
       : 'API Operation Import Setting';
 
+  const importKind = isJsonFileImportUi ? 'json' : 'api';
+  const importScope =
+    importSettingId != null
+      ? `import:${importKind}:${importSettingId}`
+      : `import:new:${importKind}`;
+
   return (
+    <ImportConfiguratorLayout
+      scope={importScope}
+      banner={pageTitle}
+      hostContext={{
+        surface: 'import-setting',
+        kind: importKind,
+        settingParameterId: importSettingId,
+        actionCode: importSetting?.ActionCode ?? null,
+        dataSourceId: importSetting?.DataSourceId ?? null,
+        tablePrefix: importSetting?.TablePrefix ?? null,
+      }}
+      onReload={loadData}
+    >
     <div className="w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden">
       <div className={`flex items-center justify-between px-3 py-2 mb-1 ${theme.mainContentSection}`}>
         <div className={`text-md font-semibold ${theme.title}`}>{pageTitle}</div>
@@ -1341,6 +1361,7 @@ const RestApiImportEditor: React.FC<RestApiImportEditorProps> = (props) => {
         />
       )}
     </div>
+    </ImportConfiguratorLayout>
   );
 };
 

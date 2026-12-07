@@ -12,6 +12,7 @@ import { integrationService } from '../../webapi/integrationsvc';
 import { adminSvc } from '../../webapi/adminsvc';
 import { useTabNavigation } from '../../redux/hooks/useTabNavigation';
 import { clampContextMenuPosition, useRefineContextMenuPosition } from '../../hooks/useClampedContextMenuPosition';
+import ImportConfiguratorLayout from '../aiskill/ImportConfiguratorLayout';
 
 const CONTEXT_MENU_ESTIMATED_WIDTH = 200;
 const CONTEXT_MENU_ESTIMATED_HEIGHT = 150;
@@ -270,6 +271,13 @@ const RestApiImportManagement: React.FC<RestApiImportManagementProps> = (props) 
   }, []);
 
   return (
+    <ImportConfiguratorLayout
+      scope="import:list:api"
+      banner="REST API Import Settings"
+      hostContext={{ surface: 'import-setting', kind: 'api', mode: 'list' }}
+      onReload={loadData}
+      defaultOpen={false}
+    >
     <div className="w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden">
       {/* Header Toolbar */}
       <div className={`flex items-center justify-between px-3 py-2 mb-1 ${theme.mainContentSection}`}>
@@ -452,6 +460,7 @@ const RestApiImportManagement: React.FC<RestApiImportManagementProps> = (props) 
         </div>
       )}
     </div>
+    </ImportConfiguratorLayout>
   );
 };
 

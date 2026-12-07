@@ -23,6 +23,7 @@ import { searchSvc } from '../../webapi/searchSvc';
 import { adminSvc } from '../../webapi/adminsvc';
 import { schemaMetadataService } from '../../webapi/schemaMetaDataSvc';
 import TableDataPreview from '../transaction/TableDataPreview';
+import ImportConfiguratorLayout from '../aiskill/ImportConfiguratorLayout';
 
 /** EmAppDataSetUsageType.ExcelTableImportSetting */
 const USAGE_EXCEL_TABLE_IMPORT = 4;
@@ -764,8 +765,21 @@ const ExcelTableImportEditor: React.FC<ExcelTableImportEditorProps> = (props) =>
   }
 
   const importFile = tip?.ImportFileName ?? '';
+  const excelScope = dataSetId != null ? `import:excel:${dataSetId}` : 'import:new:excel';
 
   return (
+    <ImportConfiguratorLayout
+      scope={excelScope}
+      banner={`Excel Import: ${dto.Name || dataSetId || ''}`}
+      hostContext={{
+        surface: 'import-setting',
+        kind: 'excel',
+        dataSetId,
+        settingParameterId: dataSetId,
+        actionCode: dto.Name || null,
+      }}
+      onReload={loadData}
+    >
     <div className={`w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden`}>
       <div className={`flex items-center justify-between px-3 py-2 mb-1 shrink-0 ${theme.mainContentSection}`}>
         <div className={`text-md font-semibold ${theme.title} truncate min-w-0 pr-2`}>
@@ -1191,6 +1205,7 @@ const ExcelTableImportEditor: React.FC<ExcelTableImportEditorProps> = (props) =>
         />
       )}
     </div>
+    </ImportConfiguratorLayout>
   );
 };
 

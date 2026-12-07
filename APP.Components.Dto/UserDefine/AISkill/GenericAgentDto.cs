@@ -57,6 +57,12 @@ namespace APP.Components.Dto
         public string Scope { get; set; }
     }
 
+    public class ImportConfigChatRequestDto
+    {
+        /// <summary>Host scope token, e.g. import:json:58, import:api:123, import:list:json, import:new:json.</summary>
+        public string Scope { get; set; }
+    }
+
     public class AppBuilderEditorChatRequestDto
     {
         public int SaasApplicationId { get; set; }

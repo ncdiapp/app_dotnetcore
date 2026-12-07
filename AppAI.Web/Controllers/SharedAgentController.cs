@@ -714,6 +714,43 @@ public class SharedAgentController : SecureBaseController
     }
 
     [HttpPost]
+    public OperationCallResult<string> EnsureImportConfigChat([FromBody] ImportConfigChatRequestDto request)
+    {
+        var result = new OperationCallResult<string>();
+        if (request == null || string.IsNullOrWhiteSpace(request.Scope))
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureImportConfigChat",
+                ValidationItemType.Error, "Scope is required."));
+            return result;
+        }
+        if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity ai || ai.UserId == null)
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureImportConfigChat",
+                ValidationItemType.Error, "Sign in is required."));
+            return result;
+        }
+        var userId = Convert.ToInt32(ai.UserId);
+        var key = ImportConfigConstants.MakeChatKey(userId, request.Scope);
+        if (!SessionBL.EnsureImportConfigSession(key, userId, ai.DataSourceId))
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureImportConfigChat",
+                ValidationItemType.Error, "Import Setting Configurator Agent is not installed for this tenant."));
+            return result;
+        }
+        var companyId = ai.CurrentWorkingCompanyId != null ? Convert.ToInt32(ai.CurrentWorkingCompanyId) : 0;
+        if (companyId > 0)
+        {
+            try { GenericAgentFileBL.EnsureRoot(key, companyId, ImportConfigConstants.SkillKey); }
+            catch { /* seed sync must not block opening Configurator */ }
+        }
+        result.Object = key;
+        return result;
+    }
+
+    [HttpPost]
     public OperationCallResult<string> EnsureAppBuilderEditorChat([FromBody] AppBuilderEditorChatRequestDto request)
     {
         var result = new OperationCallResult<string>();
