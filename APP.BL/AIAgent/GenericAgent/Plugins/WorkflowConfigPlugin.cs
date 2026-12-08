@@ -22,9 +22,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("workflow_get_module_and_task_config_guide",
             "START HERE. Versioned, SECTIONED guide to the Workflow Automation module and every Operation type (results are size-capped, so read it in parts). " +
-            "section: overview (default) | importPaths (Path A Call API on any Transaction/Form vs Path B ApiTableImport — choose BEFORE building tasks) | traps | " +
+            "section: overview (default) | importPaths (Path A Call API on Form vs Path B ApiTableImport vs Path C JSON file Import 66/76 — choose BEFORE building tasks) | traps | " +
             "tools | edges | iteration (shell KEY→External RID preferred; legacy peer-DM reload) | " +
-            "types (needs category) | type (needs actionType). Call overview + importPaths before API import/enrich work; then traps, tools, iteration.")]
+            "types (needs category) | type (needs actionType). Call overview + importPaths before API/JSON import work; then traps, tools, iteration.")]
         public string GetModuleAndTaskConfigGuide(
             AgentToolContext context = null,
             [AgentParam("overview | importPaths | traps | tools | edges | iteration | types | type (default overview).")] string section = null,
@@ -430,6 +430,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return string.Equals(
                     dto.MappingInternalCode,
                     EmAppIntergrationSettingParameterUsageType.ApiTableImportSetting.ToString(),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>True when SettingParameterId is a JsonFileTableImportSetting (Type 66/76).</summary>
+        internal static bool JsonFileTableImportSettingExists(int settingParameterId)
+        {
+            try
+            {
+                if (settingParameterId <= 0) return false;
+                var dto = App.BL.AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(settingParameterId);
+                if (dto?.Id == null || Convert.ToInt32(dto.Id) != settingParameterId) return false;
+                return string.Equals(
+                    dto.MappingInternalCode,
+                    EmAppIntergrationSettingParameterUsageType.JsonFileTableImportSetting.ToString(),
                     StringComparison.OrdinalIgnoreCase);
             }
             catch { return false; }

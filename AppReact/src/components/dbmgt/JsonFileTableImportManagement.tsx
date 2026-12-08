@@ -25,6 +25,7 @@ import FileUploader from '../common/FileUploader';
 import type { DataImageUploadResult } from '../../webapi/dataImageUploadSvc';
 import { clampContextMenuPosition, useRefineContextMenuPosition } from '../../hooks/useClampedContextMenuPosition';
 import { useAlertConfirm } from '../common/AlertConfirmProvider';
+import ImportConfiguratorLayout from '../aiskill/ImportConfiguratorLayout';
 
 const CONTEXT_MENU_ESTIMATED_WIDTH = 200;
 const CONTEXT_MENU_ESTIMATED_HEIGHT = 200;
@@ -237,11 +238,12 @@ const JsonFileTableImportManagement: React.FC<JsonFileTableImportManagementProps
       closeContextMenu();
       return;
     }
-    const ok = window.confirm(`Please confirm to delete:\n${selectedRowData.ActionCode ?? 'Import Setting'}`);
+    const id = selectedRowData.Id;
+    const label = selectedRowData.ActionCode ?? 'Import Setting';
+    closeContextMenu();
+    const ok = window.confirm(`Please confirm to delete:\n${label}`);
     if (ok) {
-      deleteById(selectedRowData.Id);
-    } else {
-      closeContextMenu();
+      void deleteById(id);
     }
   }, [selectedRowData, deleteById, closeContextMenu]);
 
@@ -392,6 +394,12 @@ const JsonFileTableImportManagement: React.FC<JsonFileTableImportManagementProps
   }, []);
 
   return (
+    <ImportConfiguratorLayout
+      scope="import:list:json"
+      banner="JSON File Import Settings"
+      hostContext={{ surface: 'import-setting', kind: 'json', mode: 'list' }}
+      onReload={loadData}
+    >
     <div className="w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden">
       <div className={`flex items-center justify-between px-3 py-2 mb-1 ${theme.mainContentSection}`}>
         <div className={`text-md font-semibold ${theme.title}`}>
@@ -643,6 +651,7 @@ const JsonFileTableImportManagement: React.FC<JsonFileTableImportManagementProps
         onUploaded={handleJsonFileUploaded}
       />
     </div>
+    </ImportConfiguratorLayout>
   );
 };
 

@@ -474,6 +474,20 @@ class GenericAgentService {
         return String(data?.Object || '');
     }
 
+    async EnsureImportConfigChat(scope: string): Promise<string> {
+        const res = await fetch(`${BASE}/EnsureImportConfigChat`, {
+            method: 'POST',
+            headers: getHeaders(),
+            body: JSON.stringify({ Scope: scope }),
+        });
+        const data = await res.json();
+        if (!res.ok || data?.ValidationResult?.IsValid === false) {
+            const msg = data?.ValidationResult?.Items?.[0]?.Message || 'Could not open Import Setting Configurator chat.';
+            throw new Error(msg);
+        }
+        return String(data?.Object || '');
+    }
+
     async EnsureAppBuilderEditorChat(saasApplicationId: number, scope: string): Promise<string> {
         const res = await fetch(`${BASE}/EnsureAppBuilderEditorChat`, {
             method: 'POST',

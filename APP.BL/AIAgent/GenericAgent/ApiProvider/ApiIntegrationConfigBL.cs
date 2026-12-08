@@ -73,7 +73,18 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
         }
 
         public static string Fail(string error) =>
-            JsonConvert.SerializeObject(new { IsSuccess = false, ok = false, Error = error, error });
+            Fail(error, null);
+
+        /// <param name="next">Agent instruction after failure (e.g. do not offer Preview; tell user the error).</param>
+        public static string Fail(string error, string next) =>
+            JsonConvert.SerializeObject(new
+            {
+                IsSuccess = false,
+                ok = false,
+                Error = error,
+                error,
+                next = next ?? "STOP. Tell the user this error clearly. Do NOT proceed to the next optional step (Import / Preview). Offer fix options if known."
+            });
 
         public static string Preview(object proposed, string message = null) =>
             Ok(new

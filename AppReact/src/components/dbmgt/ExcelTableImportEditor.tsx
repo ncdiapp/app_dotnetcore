@@ -23,6 +23,7 @@ import { searchSvc } from '../../webapi/searchSvc';
 import { adminSvc } from '../../webapi/adminsvc';
 import { schemaMetadataService } from '../../webapi/schemaMetaDataSvc';
 import TableDataPreview from '../transaction/TableDataPreview';
+import ImportConfiguratorLayout from '../aiskill/ImportConfiguratorLayout';
 
 /** EmAppDataSetUsageType.ExcelTableImportSetting */
 const USAGE_EXCEL_TABLE_IMPORT = 4;
@@ -199,22 +200,31 @@ const ExcelTableImportEditor: React.FC<ExcelTableImportEditorProps> = (props) =>
   /** UI-only multi-select for import-to table rows (Angular parity). */
   const [targetSelected, setTargetSelected] = useState<Set<string>>(() => new Set());
 
-  const routeDataSetId: number | null = useMemo(() => {
-    if (ignoreRouteParam || !param) return null;
+  const routeParams = useMemo(() => {
+    if (ignoreRouteParam || !param) {
+      return { dataSetId: null as number | null, continueChatKey: null as string | null };
+    }
     try {
       const decoded = decodeURIComponent(param);
       const obj = JSON.parse(decoded);
       const idValue = obj.id ?? obj.Id ?? null;
-      if (idValue == null) return null;
-      const n = Number(idValue);
-      return Number.isNaN(n) ? null : n;
+      const n = idValue == null ? NaN : Number(idValue);
+      const ck = obj.continueChatKey ?? obj.ContinueChatKey ?? null;
+      return {
+        dataSetId: Number.isNaN(n) ? null : n,
+        continueChatKey: typeof ck === 'string' && ck.trim() ? ck.trim() : null,
+      };
     } catch {
       const n = Number(param);
-      return Number.isNaN(n) ? null : n;
+      return {
+        dataSetId: Number.isNaN(n) ? null : n,
+        continueChatKey: null as string | null,
+      };
     }
   }, [param, ignoreRouteParam]);
 
-  const dataSetId = dataSetIdProp ?? routeDataSetId;
+  const dataSetId = dataSetIdProp ?? routeParams.dataSetId;
+  const continueChatKey = routeParams.continueChatKey;
 
   const [dto, setDto] = useState<any | null>(null);
   const [dataSources, setDataSources] = useState<any[]>([]);
@@ -764,8 +774,23 @@ const ExcelTableImportEditor: React.FC<ExcelTableImportEditorProps> = (props) =>
   }
 
   const importFile = tip?.ImportFileName ?? '';
+  const excelScope = dataSetId != null ? `import:excel:${dataSetId}` : 'import:new:excel';
 
   return (
+    <ImportConfiguratorLayout
+      scope={excelScope}
+      continueChatKey={continueChatKey}
+      banner={`Excel Import: ${dto.Name || dataSetId || ''}`}
+      hostContext={{
+        surface: 'import-setting',
+        mode: 'editor',
+        kind: 'excel',
+        dataSetId,
+        settingParameterId: dataSetId,
+        actionCode: dto.Name || null,
+      }}
+      onReload={loadData}
+    >
     <div className={`w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden`}>
       <div className={`flex items-center justify-between px-3 py-2 mb-1 shrink-0 ${theme.mainContentSection}`}>
         <div className={`text-md font-semibold ${theme.title} truncate min-w-0 pr-2`}>
@@ -1191,6 +1216,7 @@ const ExcelTableImportEditor: React.FC<ExcelTableImportEditorProps> = (props) =>
         />
       )}
     </div>
+    </ImportConfiguratorLayout>
   );
 };
 

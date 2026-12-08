@@ -63,21 +63,37 @@ const DOWNLOAD_FILE_DEST_EXAMPLES = [
   'Example 2: c:\\ServerFileFolder\\ModifiedFileName.txt',
 ];
 
-/** Angular: ImportToDatabaseTableFromJson/Excel FilePath */
+/** Angular: ImportToDatabaseTableFromJson/Excel FilePath — local folder OR single file; http/ftp = one file. */
 const IMPORT_JSON_FILE_PATH_EXAMPLES = [
-  'Example 1: c:\\MyJsonFileFolder\\',
-  'Example 2: http://www.sitename.com/filename.json',
-  'Example 3: ftp://ftp.sitename.com/filename.json',
+  'Example 1 (folder — all .json use the selected Import Setting): c:\\MyJsonFileFolder\\',
+  'Example 2 (single local file): c:\\MyJsonFileFolder\\filename.json',
+  'Example 3: http://www.sitename.com/filename.json',
+  'Example 4: ftp://ftp.sitename.com/filename.json',
 ];
 const IMPORT_EXCEL_FILE_PATH_EXAMPLES = [
-  'Example 1: c:\\MyExcelFileFolder\\',
-  'Example 2: http://www.sitename.com/filename.xlsx',
-  'Example 3: ftp://ftp.sitename.com/filename.xlsx',
+  'Example 1 (folder — all Excel files use the selected Import Setting): c:\\MyExcelFileFolder\\',
+  'Example 2 (single local file): c:\\MyExcelFileFolder\\filename.xlsx',
+  'Example 3: http://www.sitename.com/filename.xlsx',
+  'Example 4: ftp://ftp.sitename.com/filename.xlsx',
 ];
 
 /** Angular: ImportToDatabaseTablesFromMultipleJsonFiles/ExcelFiles FilePath */
 const IMPORT_MULTI_JSON_ROOT_EXAMPLES = ['Example 1: c:\\MyJsonFileFolder\\'];
 const IMPORT_MULTI_EXCEL_ROOT_EXAMPLES = ['Example 1: c:\\MyExcelFileFolder\\'];
+
+/** Multi-file import matches by filename → Import Setting "Original File" (no setting picker on the task). */
+const IMPORT_MULTI_JSON_FOLDER_HELP =
+  'This task does not select a JSON Import Setting.\n' +
+  'It scans this folder for .json files and matches each file name to a JSON Import Setting whose Original File equals that file name (case-insensitive).\n' +
+  'Unmatched files are skipped.\n' +
+  'Example: Setting Original File = orders.json → place orders.json in this folder.\n' +
+  'Create settings under DB Management → JSON File Import (use a small sample JSON for structure; put large data files here).';
+
+const IMPORT_MULTI_EXCEL_FOLDER_HELP =
+  'This task does not select an Excel Import Setting.\n' +
+  'It scans this folder for Excel files and matches each file name to an Excel Import Setting whose original file name equals that file name (case-insensitive).\n' +
+  'Unmatched files are skipped.\n' +
+  'Example: Setting original file = orders.xlsx → place orders.xlsx in this folder.';
 
 /** Angular: ExecuteExternalExeProcess FilePath */
 const EXE_FILE_PATH_EXAMPLES = ['Example: c:\\FolderPath\\filename.exe'];
@@ -693,7 +709,7 @@ export function OperationFileAndImportSection(props: {
           label={
             actionType === EmAppTransactionCommandTypeImportToDatabaseTablesFromMultipleJsonFiles
               ? 'Web Server JSON Files Root Folder'
-              : 'Web Server JSON Files Root Folder'
+              : 'Web Server Excel Files Root Folder'
           }
           action={action}
           filePathProp="FilePath"
@@ -702,6 +718,11 @@ export function OperationFileAndImportSection(props: {
             actionType === EmAppTransactionCommandTypeImportToDatabaseTablesFromMultipleJsonFiles
               ? IMPORT_MULTI_JSON_ROOT_EXAMPLES
               : IMPORT_MULTI_EXCEL_ROOT_EXAMPLES
+          }
+          labelHelp={
+            actionType === EmAppTransactionCommandTypeImportToDatabaseTablesFromMultipleJsonFiles
+              ? IMPORT_MULTI_JSON_FOLDER_HELP
+              : IMPORT_MULTI_EXCEL_FOLDER_HELP
           }
         />
       ) : null}

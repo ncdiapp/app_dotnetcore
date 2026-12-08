@@ -51,6 +51,10 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         [JsonProperty("queryParamMappingsJson", NullValueHandling = NullValueHandling.Ignore)] public string QueryParamMappingsJson { get; set; }
         /// <summary>add_task type 71 optional: JSON object of API path param name → transaction field id (or -1 = Iteration KEY).</summary>
         [JsonProperty("pathParamMappingsJson", NullValueHandling = NullValueHandling.Ignore)] public string PathParamMappingsJson { get; set; }
+        /// <summary>add_task type 66/76: JsonFileTableImportSetting SettingParameterId.</summary>
+        [JsonProperty("jsonImportSettingId", NullValueHandling = NullValueHandling.Ignore)] public int? JsonImportSettingId { get; set; }
+        /// <summary>add_task type 66 optional: file/URL/FTP path for Import JSON.</summary>
+        [JsonProperty("filePath", NullValueHandling = NullValueHandling.Ignore)] public string FilePath { get; set; }
         /// <summary>add_param / set_param: "Mapping To Batch Log Description" (the value is part of the batch description).</summary>
         [JsonProperty("batchLogDescription", NullValueHandling = NullValueHandling.Ignore)] public bool? BatchLogDescription { get; set; }
         /// <summary>upsert_start_trigger: HH:mm. The platform creates a Windows scheduled task; it does not accept an arbitrary command.</summary>
@@ -89,6 +93,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public Func<int, int?> DataTransferSettingTransferType { get; set; }
         /// <summary>True when SettingParameterId is an ApiTableImportSetting (required for add_task 71).</summary>
         public Func<int, bool> ApiTableImportSettingExists { get; set; }
+        /// <summary>True when SettingParameterId is a JsonFileTableImportSetting (required for add_task 66/76).</summary>
+        public Func<int, bool> JsonFileTableImportSettingExists { get; set; }
         /// <summary>Application the Workflow already belongs to. publish_to_menu cannot move it to a different one.</summary>
         public int? CurrentApplicationId { get; set; }
     }
@@ -124,6 +130,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             public int? RestApiDbImportSettingId { get; set; }
             public string QueryParamMappingsJson { get; set; }
             public string PathParamMappingsJson { get; set; }
+            public int? JsonImportSettingId { get; set; }
+            public string FilePath { get; set; }
         }
     }
 
@@ -149,7 +157,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             // need a Data Transfer setting (dataTransferSettingId)
             WorkflowContractCatalog.ExecuteDataTransferActionType, WorkflowContractCatalog.CallApiOperationActionType,
             // need RestApiDbImportSettingId (ApiTableImportSetting)
-            WorkflowContractCatalog.RestApiImportActionType
+            WorkflowContractCatalog.RestApiImportActionType,
+            // need JsonImportSettingId (JsonFileTableImportSetting)
+            WorkflowContractCatalog.JsonImportActionType, WorkflowContractCatalog.MultiJsonImportActionType
         };
 
         /// <summary>Types that run a Data Transfer setting and therefore need dataTransferSettingId.</summary>
@@ -337,6 +347,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (op.Sql != null && op.Sql.Length > MaxSqlChars) return $"sql is longer than {MaxSqlChars} characters.";
             var isBinding = BindingActionTypes.Contains(op.ActionType.Value);
             var isRestImport = op.ActionType.Value == WorkflowContractCatalog.RestApiImportActionType;
+            var isJsonImport = op.ActionType.Value == WorkflowContractCatalog.JsonImportActionType
+                || op.ActionType.Value == WorkflowContractCatalog.MultiJsonImportActionType;
             if (isBinding)
             {
                 var bindErr = CheckBinding(op.DataTransferSettingId, options, op.ActionType);
@@ -353,6 +365,15 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                      || !string.IsNullOrWhiteSpace(op.QueryParamMappingsJson)
                      || !string.IsNullOrWhiteSpace(op.PathParamMappingsJson))
                 return "restApiDbImportSettingId / queryParamMappingsJson / pathParamMappingsJson are only valid for Import Rest setting (71).";
+            if (isJsonImport)
+            {
+                var jsonErr = CheckJsonImportBinding(op.JsonImportSettingId, options);
+                if (jsonErr != null) return jsonErr;
+            }
+            else if (op.JsonImportSettingId.HasValue)
+                return "jsonImportSettingId is only valid for Import JSON (66) and Import Multi JSON (76).";
+            else if (!string.IsNullOrWhiteSpace(op.FilePath))
+                return "filePath on add_task is only valid for Import JSON (66) / Import Multi JSON (76).";
 
             List<KeyValuePair<string, int?>> queryMaps = null;
             List<KeyValuePair<string, int?>> pathMaps = null;
@@ -404,6 +425,14 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 if (queryMaps != null) cmd.ActionAttribute.QueryParamMappingList = queryMaps;
                 if (pathMaps != null) cmd.ActionAttribute.PathParamMappingList = pathMaps;
             }
+            if (isJsonImport)
+            {
+                cmd.ActionAttribute.JsonImportSettingId = op.JsonImportSettingId;
+                if (!string.IsNullOrWhiteSpace(op.FilePath))
+                    cmd.ActionAttribute.FilePath = op.FilePath.Trim();
+                if (op.ActionType.Value == WorkflowContractCatalog.MultiJsonImportActionType)
+                    cmd.ActionAttribute.IsImportMultiFilesFromOneFolder = true;
+            }
             int cid = IdOf(cmd);
             res.KeyToId[op.Key] = cid;
             res.NewTasks.Add(new WorkflowChangeResult.NewTask
@@ -412,7 +441,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 DataTransferSettingId = isBinding ? op.DataTransferSettingId : null,
                 RestApiDbImportSettingId = isRestImport ? op.RestApiDbImportSettingId : null,
                 QueryParamMappingsJson = isRestImport ? op.QueryParamMappingsJson : null,
-                PathParamMappingsJson = isRestImport ? op.PathParamMappingsJson : null
+                PathParamMappingsJson = isRestImport ? op.PathParamMappingsJson : null,
+                JsonImportSettingId = isJsonImport ? op.JsonImportSettingId : null,
+                FilePath = isJsonImport ? op.FilePath : null
             });
 
             var edge = InsertEdge(parent, cmd, op.Position, op);
@@ -788,6 +819,17 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 return "the ApiTableImportSetting cannot be verified in this context.";
             if (!options.ApiTableImportSettingExists(restApiDbImportSettingId.Value))
                 return $"SettingParameterId {restApiDbImportSettingId.Value} is not an ApiTableImportSetting (MappingInternalCode=ApiTableImportSetting). Use import_cfg_list_api_table_settings / import_cfg_create_from_api.";
+            return null;
+        }
+
+        private static string CheckJsonImportBinding(int? jsonImportSettingId, WorkflowChangeOptions options)
+        {
+            if (!jsonImportSettingId.HasValue || jsonImportSettingId.Value <= 0)
+                return "jsonImportSettingId is required for Import JSON (66) / Import Multi JSON (76): create the JsonFileTableImportSetting with import_cfg_create_from_json_file first.";
+            if (options?.JsonFileTableImportSettingExists == null)
+                return "the JsonFileTableImportSetting cannot be verified in this context.";
+            if (!options.JsonFileTableImportSettingExists(jsonImportSettingId.Value))
+                return $"SettingParameterId {jsonImportSettingId.Value} is not a JsonFileTableImportSetting. Use import_cfg_list_settings kind=json / import_cfg_create_from_json_file.";
             return null;
         }
 

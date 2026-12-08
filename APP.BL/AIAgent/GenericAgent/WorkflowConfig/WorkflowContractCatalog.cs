@@ -20,13 +20,15 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public const int SchemaVersion = 1;
 
         /// <summary>Bump when the catalog changes so the Agent / UI / tests see a new revision.</summary>
-        public const string ContractRevision = "wf-contract-5";
+        public const string ContractRevision = "wf-contract-6";
 
         public const int CompositionActionType = 200;
         public const int ExecuteSqlActionType = 42;
         public const int ExecuteDataTransferActionType = 43;
         public const int CallApiOperationActionType = 59;
         public const int RestApiImportActionType = 71;
+        public const int JsonImportActionType = 66;
+        public const int MultiJsonImportActionType = 76;
 
         public sealed class OperationTypeInfo
         {
@@ -165,7 +167,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             ("workflow_get_tasks_hierarchy", "implemented", "Full task tree, edges, parameters of one Workflow."),
             ("workflow_validate", "implemented", "Structural / binding validation of one saved Workflow."),
             ("workflow_get_where_used_by_other_workflows", "implemented", "Which OTHER Workflows run a command of this Workflow through an external Transaction edge (checked automatically before remove_task)."),
-            ("workflow_plan_configuration", "implemented", "Server-built, immutable plan for ONE Workflow: create_workflow, add_task (200, 42, 49, 50, 205, 44, 45, 43, 59, 71; 43/59 need dataTransferSettingId; 71 needs restApiDbImportSettingId), attach_task, attach_external / detach_external, detach, remove_task, reorder, set_edge, set_sql, rename_task, set_binding (43/59), add_param / set_param / remove_param. Writes nothing."),
+            ("workflow_plan_configuration", "implemented", "Server-built, immutable plan for ONE Workflow: create_workflow, add_task (200, 42, 49, 50, 205, 44, 45, 43, 59, 71, 66, 76; 43/59 need dataTransferSettingId; 71 needs restApiDbImportSettingId; 66/76 need jsonImportSettingId), attach_task, attach_external / detach_external, detach, remove_task, reorder, set_edge, set_sql, rename_task, set_binding (43/59), add_param / set_param / remove_param. Writes nothing."),
             ("workflow_save_as", "implemented", "Save As: copies a SAVED Workflow into a NEW Workflow with a new name (platform confirmation). The source is not changed."),
             ("workflow_get_configuration_plan", "implemented", "Plan status, preview, created ids, stored result."),
             ("workflow_apply_configuration_plan", "implemented", "Apply a plan; the platform asks the user once (the model cannot approve); verifies hash and unchanged revision; resumable; reads back and validates."),
@@ -319,7 +321,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     return head;
 
                 case "importpaths":
-                    head["title"] = "API data paths — Path A (Call API on any Transaction) vs Path B (ApiTableImport)";
+                    head["title"] = "Import paths — Path A (Call API on Form) vs Path B (ApiTableImport) vs Path C (JSON file Import Setting)";
                     head["decisionGate"] = "Before writing tasks, ask_user which path (or accept an explicit user choice). Recommend using the criteria below; never assume Import.";
                     head["pathA"] = new JObject
                     {
@@ -379,11 +381,28 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                         ["defaultEnrichExistingForms"] = "pathA",
                         ["ambiguous"] = "ask_user with both options and one-line pros; do not start building tasks until chosen."
                     };
+                    head["pathC"] = new JObject
+                    {
+                        ["id"] = "json-file-import-setting",
+                        ["name"] = "Path C — JSON file Import Setting (Type 66 / 76)",
+                        ["engine"] = "JsonFileTableImportSetting + Workflow Type 66 (single file) or 76 (multi JSON from folder). SchemaDataSetMapping → staging tables. Configure via Import Setting Agent (import_cfg_*).",
+                        ["whatItIs"] = "Import JSON files from disk/URL/FTP/folder into staging tables shaped by an Import Setting.",
+                        ["preferWhen"] = new JArray(
+                            "Source is files/folders of JSON, not a live Provider API call per row.",
+                            "Already have or will create a JsonFileTableImportSetting (import_cfg_create_from_json_file)."
+                        ),
+                        ["configure"] = new JArray(
+                            "1) import_cfg_create_from_json_file / analyze / propose_mapping / ensure_tables / test_import (filePath or folderPath).",
+                            "2) Workflow add_task 66 with jsonImportSettingId + optional filePath; or 76 with jsonImportSettingId (multi folder + extension filter via workflow_config_one_task).",
+                            "3) workflow_validate; request_workflow_reload."
+                        )
+                    };
                     head["shared"] = new JArray(
-                        "Both need a configured Provider API Operation.",
-                        "Both can use Workflow shell Iteration over a KEY list (DataSet/Search).",
+                        "Path A/B need a configured Provider API Operation; Path C needs a JsonFileTableImportSetting.",
+                        "Path A/B can use Workflow shell Iteration over a KEY list (DataSet/Search).",
                         "Do not fake Iteration with Type 42 VALUES.",
-                        "Do not tell users Type 71 only replays sample JSON — it calls the live API."
+                        "Do not tell users Type 71 only replays sample JSON — it calls the live API.",
+                        "Use Import Setting Agent (app-import-configurator) for Setting create/mapping; Workflow only binds setting ids."
                     );
                     return head;
 
@@ -415,7 +434,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             "Edges with empty CommandDisplay are skipped by the executor.",
             "A Command defined in the workflow but not referenced by any reachable Composition never runs (orphan); do not describe it as a child of the root.",
             "Configuration writes are ONLY workflow_plan_configuration then workflow_apply_configuration_plan. The plan is immutable and bound to planRef, planHash, the user and the Workflow revision; the platform asks the user once at apply time. Never pass or claim a confirmed flag, and never say a change was made before workflow_apply_configuration_plan returned applied=true.",
-            "A plan can create tasks of types 200, 42, 49, 50, 205, 44, 45, 43, 59 and 71. Composition (200) and Execute SQL (42) get SQL from the plan; 43/59 need an EXISTING dataTransferSettingId; 71 (Import Rest setting) needs an EXISTING restApiDbImportSettingId (ApiTableImportSetting). Other defaults are finished with workflow_config_one_task (e.g. QueryParamMappingList for 71, Iteration flags). Parameters: add_param / set_param / remove_param as before. workflow_save_as copies a saved Workflow. create_workflow as first plan op creates a new Workflow under one confirmation.",
+            "A plan can create tasks of types 200, 42, 49, 50, 205, 44, 45, 43, 59, 71, 66 and 76. Composition (200) and Execute SQL (42) get SQL from the plan; 43/59 need an EXISTING dataTransferSettingId; 71 needs restApiDbImportSettingId (ApiTableImportSetting); 66/76 need jsonImportSettingId (JsonFileTableImportSetting) and optional filePath. Other defaults are finished with workflow_config_one_task. Parameters: add_param / set_param / remove_param as before. workflow_save_as copies a saved Workflow. create_workflow as first plan op creates a new Workflow under one confirmation.",
             "attach_external {transaction, task} runs a command of ANOTHER Transaction (the command must exist there); it runs in a new-record context with an empty record key. detach_external only removes the edge. reorder is not supported on a parent that has external edges.",
             "remove_task permanently deletes the command. Plans refuse it while another Workflow runs the command through an external Transaction edge (workflow_get_where_used_by_other_workflows shows them) or when that check cannot run; Scheduler tasks and menus are not checked. Prefer detach unless the user asked to delete.",
             "Iteration dual path: (1) PREFERRED shell — IsBatchCommand on Workflow Composition; DataSet/Search yields KEYs; each tick keeps Workflow form context and passes KEY as TransactionRId to External children (BatchCommandIterationRecordKey). Style/Product commands must NOT query the whole KEY list. (2) LEGACY peer-DM — IsBatchCommand on Style/Product Composition still reloads that DM by KEY then runs internal children (unchanged).",

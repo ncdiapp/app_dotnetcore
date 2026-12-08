@@ -214,20 +214,35 @@ namespace App.BL.AIAgent.GenericAgent
             string sourceSessionKey,
             string targetSkillKey,
             string reason,
-            CancellationToken ct)
+            CancellationToken ct,
+            string sourceSkillKey = null)
         {
             var userId = UserIdOf(identity);
             var dsId = ResolveDataSourceId(identity);
             if (userId <= 0 || dsId <= 0)
                 throw new InvalidOperationException("User identity required.");
 
+            var sourceKeySkill = string.IsNullOrWhiteSpace(sourceSkillKey)
+                ? GeneralAgentConstants.SkillKey
+                : sourceSkillKey.Trim();
+            if (GeneralAgentConstants.IsGeneralAgentKey(sourceKeySkill))
+                sourceKeySkill = GeneralAgentConstants.SkillKey;
+
             var agent = FindActiveSpecialist(dsId, targetSkillKey);
             if (agent == null)
                 throw new InvalidOperationException("Specialist agent was not found or is inactive.");
 
-            var evidence = LoadEvidence(identity, sourceSessionKey);
+            if (string.Equals(agent.SkillKey, sourceKeySkill, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Cannot hand off to the same Specialist.");
+
+            var evidence = LoadEvidence(identity, sourceSessionKey, sourceKeySkill);
             var summary = await WriteHandoffSummaryAsync(identity, evidence, agent, reason, ct).ConfigureAwait(false);
             var targetName = string.IsNullOrWhiteSpace(agent.DisplayName) ? agent.SkillKey : agent.DisplayName.Trim();
+
+            var sourceAgentLabel = ResolveSourceAgentLabel(dsId, sourceKeySkill);
+            var sourceAgentCode = GeneralAgentConstants.IsGeneralAgentKey(sourceKeySkill)
+                ? "UniversalAgent"
+                : sourceKeySkill;
 
             var targetSessionKey = AppGenericAgentSessionBL.CreateChat(agent.SkillKey, userId, dsId);
             if (string.IsNullOrWhiteSpace(targetSessionKey))
@@ -237,11 +252,11 @@ namespace App.BL.AIAgent.GenericAgent
             var copied = AgentDataAnalyzeCacheBL.CopySession(sourceKey, targetSessionKey);
             var transferBlock = BuildTransferredDataInstructions(copied, sourceKey);
             var content =
-                "Transferred from General Agent.\n\n" + summary.Trim()
+                "Transferred from " + sourceAgentLabel + ".\n\n" + summary.Trim()
                 + (string.IsNullOrWhiteSpace(transferBlock) ? "" : "\n\n" + transferBlock);
 
             var sourceDetail = AppGenericAgentSessionBL.LoadBySessionKey(
-                sourceKey, GeneralAgentConstants.SkillKey, userId, dsId);
+                sourceKey, sourceKeySkill, userId, dsId);
             var lastRenders = ExtractLastDataRenders(sourceDetail?.Messages);
             if (lastRenders != null && lastRenders.Count > 0)
             {
@@ -253,9 +268,9 @@ namespace App.BL.AIAgent.GenericAgent
                     new JObject
                     {
                         ["role"] = "assistant",
-                        ["content"] = "Results transferred from General Agent (same card/query output — do not re-fetch).",
+                        ["content"] = "Results transferred from " + sourceAgentLabel + " (same card/query output — do not re-fetch).",
                         ["dataRenders"] = new JArray(lastRenders.Select(r => r.DeepClone())),
-                        ["sourceAgent"] = "UniversalAgent",
+                        ["sourceAgent"] = sourceAgentCode,
                         ["sourceSessionKey"] = sourceKey
                     });
             }
@@ -269,7 +284,7 @@ namespace App.BL.AIAgent.GenericAgent
                 {
                     ["role"] = "user",
                     ["content"] = content,
-                    ["sourceAgent"] = "UniversalAgent",
+                    ["sourceAgent"] = sourceAgentCode,
                     ["sourceSessionKey"] = sourceKey,
                     ["handoffSummary"] = summary.Trim()
                 });
@@ -277,7 +292,7 @@ namespace App.BL.AIAgent.GenericAgent
 
             AppGenericAgentSessionBL.AppendMessage(
                 sourceSessionKey.Trim(),
-                GeneralAgentConstants.SkillKey,
+                sourceKeySkill,
                 userId,
                 dsId,
                 new JObject
@@ -300,6 +315,15 @@ namespace App.BL.AIAgent.GenericAgent
                 TargetName = targetName,
                 Summary = summary.Trim()
             };
+        }
+
+        static string ResolveSourceAgentLabel(int dataSourceId, string sourceSkillKey)
+        {
+            if (GeneralAgentConstants.IsGeneralAgentKey(sourceSkillKey))
+                return "General Agent";
+            var src = FindActiveSpecialist(dataSourceId, sourceSkillKey);
+            if (src == null) return sourceSkillKey;
+            return string.IsNullOrWhiteSpace(src.DisplayName) ? src.SkillKey : src.DisplayName.Trim();
         }
 
         public static SkillSetDto FindActiveSpecialist(int dataSourceId, string skillKeyOrName)
@@ -351,13 +375,21 @@ namespace App.BL.AIAgent.GenericAgent
             return summary.Trim();
         }
 
-        private static ChatEvidence LoadEvidence(AppClientIdentity identity, string sessionKey)
+        private static ChatEvidence LoadEvidence(
+            AppClientIdentity identity,
+            string sessionKey,
+            string skillKey = null)
         {
             var userId = UserIdOf(identity);
             var dsId = ResolveDataSourceId(identity);
+            var key = string.IsNullOrWhiteSpace(skillKey)
+                ? GeneralAgentConstants.SkillKey
+                : skillKey.Trim();
+            if (GeneralAgentConstants.IsGeneralAgentKey(key))
+                key = GeneralAgentConstants.SkillKey;
             var detail = AppGenericAgentSessionBL.LoadBySessionKey(
                 sessionKey?.Trim(),
-                GeneralAgentConstants.SkillKey,
+                key,
                 userId,
                 dsId);
             return BuildEvidence(detail?.Messages);

@@ -128,6 +128,7 @@ Agent 还必须掌握 Workflow 模块中全部受支持功能的用途、配置�
 - [SharedAgentEngine-Architecture.md](./SharedAgentEngine-Architecture.md)
 - [AppConfigurator-AiAgent-Design.md](./AppConfigurator-AiAgent-Design.md)
 - [ApiProvider-AiAgent-Design.md](./ApiProvider-AiAgent-Design.md)
+- [ImportSetting-AiAgent-Design.md](./ImportSetting-AiAgent-Design.md)（JSON/API/Excel Import Setting Configurator；Path B Type 71 / Path C Type 66·76）
 - [Agent-Integration-Playbook.md](./Agent-Integration-Playbook.md)
 - [Agent-ExternalDll-Tools.md](./Agent-ExternalDll-Tools.md)
 - [ToolNameConvention-ProviderLimits.md](./ToolNameConvention-ProviderLimits.md)

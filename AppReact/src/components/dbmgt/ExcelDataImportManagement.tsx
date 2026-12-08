@@ -23,6 +23,7 @@ import { useTabNavigation } from '../../redux/hooks/useTabNavigation';
 import { useAlertConfirm } from '../common/AlertConfirmProvider';
 import TableDataPreview from '../transaction/TableDataPreview';
 import { clampContextMenuPosition, useRefineContextMenuPosition } from '../../hooks/useClampedContextMenuPosition';
+import ImportConfiguratorLayout from '../aiskill/ImportConfiguratorLayout';
 
 const CONTEXT_MENU_ESTIMATED_WIDTH = 240;
 const CONTEXT_MENU_ESTIMATED_HEIGHT = 280;
@@ -587,6 +588,12 @@ const ExcelDataImportManagement: React.FC<ExcelDataImportManagementProps> = (pro
   );
 
   return (
+    <ImportConfiguratorLayout
+      scope="import:list:excel"
+      banner="Excel Import Settings"
+      hostContext={{ surface: 'import-setting', kind: 'excel', mode: 'list' }}
+      onReload={loadData}
+    >
     <div className="w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden">
       <input
         ref={newImportFileRef}
@@ -895,6 +902,7 @@ const ExcelDataImportManagement: React.FC<ExcelDataImportManagementProps> = (pro
       )}
 
     </div>
+    </ImportConfiguratorLayout>
   );
 };
 

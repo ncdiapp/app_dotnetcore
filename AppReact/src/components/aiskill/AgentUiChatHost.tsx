@@ -12,6 +12,8 @@ interface Props {
   onConversationChanged?: () => void;
   autoRunPendingUser?: boolean;
   onAutoRunStarted?: () => void;
+  /** After LoadChat, if idle, send once (Import Setting list→editor continue). */
+  autoContinueMessage?: string | null;
   getHostContext?: () => string | undefined;
   onHostTool?: (toolName: string, args: any) => Promise<unknown>;
   onRunComplete?: () => void;
@@ -32,6 +34,7 @@ const AgentUiChatHost: React.FC<Props> = ({
   onConversationChanged,
   autoRunPendingUser,
   onAutoRunStarted,
+  autoContinueMessage,
   getHostContext,
   onHostTool,
   onRunComplete,
@@ -49,6 +52,7 @@ const AgentUiChatHost: React.FC<Props> = ({
     onConversationChanged={onConversationChanged}
     autoRunPendingUser={autoRunPendingUser}
     onAutoRunStarted={onAutoRunStarted}
+    autoContinueMessage={autoContinueMessage}
     getHostContext={getHostContext}
     onHostTool={onHostTool}
     onRunComplete={onRunComplete}

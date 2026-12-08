@@ -324,6 +324,8 @@ interface Props {
     /** After a confirmed hand-off, run the seeded user summary once. */
     autoRunPendingUser?: boolean;
     onAutoRunStarted?: () => void;
+    /** After LoadChat, if idle, send once (e.g. Import Setting editor handoff). */
+    autoContinueMessage?: string | null;
     getHostContext?: () => string | undefined;
     onHostTool?: (toolName: string, args: any) => Promise<unknown>;
     /** Fired when a run ends (Done / Error) — polling already stopped. */
@@ -386,6 +388,12 @@ const formatAskUserAnswerSummary = (
         return lines.join('\n');
     }
     return freeText.trim() || '(empty)';
+};
+
+/** Normalize ask_user option Display so multi-line lists render (real newlines or literal \n). */
+const formatAskUserOptionDisplay = (raw?: string | null, fallback = ''): string => {
+    const s = (raw ?? fallback ?? '').replace(/\r\n/g, '\n').replace(/\\n/g, '\n');
+    return s.trimEnd();
 };
 
 /** Short title / first line for long ask_user prompts (expand UI later). */
@@ -658,6 +666,7 @@ const SharedAgentChat: React.FC<Props> = ({
     onConversationChanged,
     autoRunPendingUser,
     onAutoRunStarted,
+    autoContinueMessage,
     getHostContext,
     onHostTool,
     onRunComplete,
@@ -770,6 +779,9 @@ const SharedAgentChat: React.FC<Props> = ({
     chatSessionKeyRef.current = chatSessionKey ?? null;
     const autoRunPendingUserRef = useRef(!!autoRunPendingUser);
     autoRunPendingUserRef.current = !!autoRunPendingUser;
+    const autoContinueMessageRef = useRef((autoContinueMessage || '').trim());
+    autoContinueMessageRef.current = (autoContinueMessage || '').trim();
+    const autoContinueFiredRef = useRef(false);
     const onAutoRunStartedRef = useRef(onAutoRunStarted);
     onAutoRunStartedRef.current = onAutoRunStarted;
     const isGeneralAgent = isGeneralAgentKey(skillKey);
@@ -1144,7 +1156,36 @@ const SharedAgentChat: React.FC<Props> = ({
                 }
                 return { ok: false, error: `Host tool "${tool || 'unknown'}" is not available in this chat (no page host).` };
             }
-            return await onHostToolRef.current(String(evt.ToolName || ''), args);
+            const result = await onHostToolRef.current(String(evt.ToolName || ''), args);
+            // Import Setting list → editor: clear list "Reasoning…" immediately.
+            // Editor may resumePolling the same run and steal the Done event — never wait on Done here.
+            const handedOff =
+                result != null
+                && typeof result === 'object'
+                && (result as { handedOff?: boolean }).handedOff === true;
+            if (handedOff) {
+                const sid = sessionIdRef.current || genericAgentSvc.currentSessionId;
+                setPendingAskUser(null);
+                setPendingPlan(null);
+                setPendingSchema(null);
+                setIsRunning(false);
+                isRunningRef.current = false;
+                setMessages(prev => {
+                    const last = prev[prev.length - 1];
+                    if (last?.role === 'assistant' && last.isStreaming) {
+                        return [...prev.slice(0, -1), {
+                            ...last,
+                            isStreaming: false,
+                            content: (last.content || '').trim() || 'Opened Import Setting Editor — continue in that tab.',
+                        }];
+                    }
+                    return prev;
+                });
+                window.setTimeout(() => {
+                    void genericAgentSvc.CancelRun(sid).catch(() => {});
+                }, 300);
+            }
+            return result;
         },
         onAskUser: (ask: AskUserEvent) => {
             if (!mountedRef.current) return;
@@ -1172,9 +1213,37 @@ const SharedAgentChat: React.FC<Props> = ({
             appendUiRender(evt);
         },
         onDone: (done: { FinalResponse: string }) => {
-            if (!mountedRef.current) return;
+            // Always clear running refs even when unmounted (tab switch) so remount cache is not stuck on Reasoning.
             const idx = currentTurnIndexRef.current;
             const stopped = /stopped by user/i.test(done?.FinalResponse || '');
+            if (stopped) {
+                pendingAskUserRef.current = null;
+                pendingPlanRef.current = null;
+                pendingSchemaRef.current = null;
+            }
+            isRunningRef.current = false;
+            pendingAskUserRef.current = null;
+            if (!mountedRef.current) {
+                const tabKey = tabKeyRef.current;
+                if (tabKey) {
+                    try {
+                        const msgs = messagesRef.current;
+                        const last = msgs[msgs.length - 1];
+                        const incoming = (done?.FinalResponse || '').trim();
+                        if (last?.role === 'assistant') {
+                            messagesRef.current = [...msgs.slice(0, -1), {
+                                ...last,
+                                content: incoming || last.content,
+                                isStreaming: false,
+                            }];
+                        } else if (incoming) {
+                            messagesRef.current = [...msgs, { role: 'assistant' as const, content: done.FinalResponse }];
+                        }
+                        saveAgentChatToTabCache(tabKey, buildSnapshot());
+                    } catch { /* ignore */ }
+                }
+                return;
+            }
             if (stopped) {
                 setPendingAskUser(null);
                 setPendingPlan(null);
@@ -1223,7 +1292,15 @@ const SharedAgentChat: React.FC<Props> = ({
             try { onRunCompleteRef.current?.(); } catch { /* ignore */ }
         },
         onError: (m: string) => {
-            if (!mountedRef.current) return;
+            isRunningRef.current = false;
+            pendingAskUserRef.current = null;
+            if (!mountedRef.current) {
+                const tabKey = tabKeyRef.current;
+                if (tabKey) {
+                    try { saveAgentChatToTabCache(tabKey, buildSnapshot()); } catch { /* ignore */ }
+                }
+                return;
+            }
             setError(m);
             setPendingAskUser(null);
             setIsRunning(false);
@@ -1231,10 +1308,19 @@ const SharedAgentChat: React.FC<Props> = ({
             try { onRunCompleteRef.current?.(); } catch { /* ignore */ }
         },
         onSessionGone: () => {
-            if (!mountedRef.current) return;
-            setSessionId(null);
             sessionIdRef.current = null;
             // Keep pending question + history. The in-memory run died with the web process.
+            if (!pendingAskUserRef.current) {
+                isRunningRef.current = false;
+            }
+            if (!mountedRef.current) {
+                const tabKey = tabKeyRef.current;
+                if (tabKey) {
+                    try { saveAgentChatToTabCache(tabKey, buildSnapshot()); } catch { /* ignore */ }
+                }
+                return;
+            }
+            setSessionId(null);
             if (!pendingAskUserRef.current) {
                 setIsRunning(false);
                 isRunningRef.current = false;
@@ -1250,11 +1336,33 @@ const SharedAgentChat: React.FC<Props> = ({
         mountedRef.current = true;
         setHistoryReady(false);
         historyReadyRef.current = false;
+        autoContinueFiredRef.current = false;
 
         const markHistoryReady = () => {
             if (cancelled) return;
             historyReadyRef.current = true;
             setHistoryReady(true);
+        };
+
+        const maybeAutoContinue = (attempt = 0) => {
+            if (cancelled || autoContinueFiredRef.current) return;
+            const msg = autoContinueMessageRef.current;
+            if (!msg) return;
+            // List run may still be cancelling after import_cfg_open handoff — retry briefly.
+            if (pendingAskUserRef.current || isRunningRef.current || genericAgentSvc.isPolling()) {
+                if (attempt < 40) {
+                    window.setTimeout(() => maybeAutoContinue(attempt + 1), 250);
+                }
+                return;
+            }
+            autoContinueFiredRef.current = true;
+            queueMicrotask(() => {
+                if (cancelled) return;
+                void runAgentTurnRef.current({
+                    userMessage: msg,
+                    hideUserBubble: true,
+                });
+            });
         };
 
         const applySnapshot = (): boolean => {
@@ -1292,7 +1400,16 @@ const SharedAgentChat: React.FC<Props> = ({
             chatSavedSkillIdRef.current = Number(snap.chatSavedSkillId) > 0 ? Number(snap.chatSavedSkillId) : 0;
             if (snap.error) setError(snap.error);
             if (snap.sessionId && (genericAgentSvc.isPolling() || snap.isRunning || snap.pendingAskUser || snap.pendingSchema)) {
-                genericAgentSvc.resumePolling(snap.sessionId, buildLiveHandlers(snap.currentTurnIndex), chatSessionKey ?? null);
+                // Tab remount: rebind live handlers. If we only resume without reattach while
+                // already polling, Done/tokens keep going to the unmounted instance → stuck Reasoning.
+                if (
+                    genericAgentSvc.isPolling()
+                    && genericAgentSvc.currentSessionId === snap.sessionId
+                ) {
+                    genericAgentSvc.reattachHandlers(buildLiveHandlers(snap.currentTurnIndex));
+                } else {
+                    genericAgentSvc.resumePolling(snap.sessionId, buildLiveHandlers(snap.currentTurnIndex), chatSessionKey ?? null);
+                }
             }
             return true;
         };
@@ -1413,6 +1530,9 @@ const SharedAgentChat: React.FC<Props> = ({
                 && (isRunningRef.current || !!pendingAskUserRef.current)
                 && genericAgentSvc.isPolling();
             if (keepLiveCache) {
+                // Critical: polling was left running against the previous (unmounted) handlers.
+                // Without reattach, Done/tokens are ignored → Reasoning forever after tab switch-back.
+                genericAgentSvc.reattachHandlers(buildLiveHandlers(currentTurnIndexRef.current));
                 markHistoryReady();
                 return;
             }
@@ -1571,7 +1691,8 @@ const SharedAgentChat: React.FC<Props> = ({
                             });
                         });
                     }
-                    if (pendingFromStore) {
+                    const handoffContinue = !!autoContinueMessageRef.current;
+                    if (pendingFromStore && !handoffContinue) {
                         setPendingAskUser(pendingFromStore);
                         setIsRunning(true);
                         isRunningRef.current = true;
@@ -1580,12 +1701,17 @@ const SharedAgentChat: React.FC<Props> = ({
                             sessionIdRef.current = runSid;
                             genericAgentSvc.resumePolling(runSid, buildLiveHandlers(Math.max(0, userTurns)), chatSessionKey ?? null);
                         }
-                    } else if (runSid) {
+                    } else if (runSid && !handoffContinue) {
                         setSessionId(runSid);
                         sessionIdRef.current = runSid;
                         setIsRunning(true);
                         isRunningRef.current = true;
                         genericAgentSvc.resumePolling(runSid, buildLiveHandlers(0), chatSessionKey ?? null);
+                    } else if (runSid && handoffContinue) {
+                        // List→editor handoff: do not steal the list run (CancelRun + Done).
+                        // Wait until polling stops, then autoContinue starts a fresh turn.
+                        setSessionId(null);
+                        sessionIdRef.current = null;
                     }
                 } else {
                     fireSessionStartIfAllowed(mode, allowFirstTurn);
@@ -1594,6 +1720,8 @@ const SharedAgentChat: React.FC<Props> = ({
                 if (!cancelled) fireSessionStartIfAllowed(mode, allowFirstTurn);
             } finally {
                 markHistoryReady();
+                // List→editor handoff: resume proposing mapping after history is ready.
+                queueMicrotask(() => maybeAutoContinue());
             }
         };
 
@@ -2150,6 +2278,11 @@ const SharedAgentChat: React.FC<Props> = ({
         }
     };
 
+    const isGeneralSkillKey = (key: string | null | undefined) => {
+        const k = (key || '').trim().toLowerCase();
+        return k === '__general_agent__' || k === '__universal_agent__';
+    };
+
     const stayInCurrentChat = async (messageIndex: number) => {
         const gated = isHandoffGateAsk(pendingAskUserRef.current);
         if (isRunningRef.current && !gated) return;
@@ -2164,6 +2297,9 @@ const SharedAgentChat: React.FC<Props> = ({
                 await resolveHandoffGate(STAY_IN_GENERAL_MARKER);
                 return;
             }
+            // Specialist → Specialist: declining the card is enough (no General stay-marker re-run).
+            if (!isGeneralSkillKey(skillKeyRef.current))
+                return;
             const original = [...messagesRef.current]
                 .reverse()
                 .find(m => m.role === 'user'
@@ -2251,8 +2387,9 @@ const SharedAgentChat: React.FC<Props> = ({
     const dockListGap = dockCompact ? 'gap-2' : 'gap-3';
     const dockComposerWrap = dockCompact ? 'px-2 pb-2 pt-1 shrink-0 w-full' : 'px-6 pb-2 pt-1 shrink-0 w-full max-w-3xl mx-auto';
     const dockComposerBox = dockCompact
-        ? `relative min-h-[52px] px-2.5 pt-1.5 pb-1.5 rounded-[8px] border ${theme.inputBox}`
+        ? `relative min-h-[72px] px-2.5 pt-1.5 pb-1.5 rounded-[8px] border ${theme.inputBox}`
         : `relative min-h-[100px] px-3 pt-2 pb-2 rounded-[8px] border ${theme.inputBox}`;
+    const dockComposerMinPx = dockCompact ? 48 : 56;
     const dockIconBtn = dockCompact ? 'w-6 h-6 rounded-[4px] text-xs' : 'w-8 h-8 rounded-[4px] text-sm';
     const showChatColumn = !dockCompact || dockSection === 'chat';
     const showDockSectionPanel = dockCompact && dockSection !== 'chat';
@@ -2268,10 +2405,11 @@ const SharedAgentChat: React.FC<Props> = ({
         const ta = composerRef.current;
         if (!ta) return;
         ta.style.height = 'auto';
-        const next = Math.min(ta.scrollHeight, 200);
+        // Dock compact used to collapse to ~1 line at the bottom of min-h box (looked "locked").
+        const next = Math.max(dockComposerMinPx, Math.min(ta.scrollHeight, 200));
         ta.style.height = next + 'px';
         ta.style.overflowY = ta.scrollHeight > 200 ? 'auto' : 'hidden';
-    }, [input]);
+    }, [input, dockComposerMinPx]);
 
     const startToolsResize = (e: React.PointerEvent<HTMLDivElement>) => {
         e.preventDefault();
@@ -2611,7 +2749,9 @@ const SharedAgentChat: React.FC<Props> = ({
                                                     <div className={`text-xs font-medium ${t('text_default')}`}>
                                                         {m.handoffStayHere ? 'Staying in this chat' : 'Stay in this chat'}
                                                     </div>
-                                                    <div className={`text-sm mt-0.5 ${t('text_default')}`}>General Agent</div>
+                                                    <div className={`text-sm mt-0.5 ${t('text_default')}`}>
+                                                        {isGeneralSkillKey(skillKey) ? 'General Agent' : 'This chat'}
+                                                    </div>
                                                     <div className={`text-xs mt-1 ${theme.label}`}>
                                                         Do not switch. Continue here and handle the request in this conversation.
                                                     </div>
@@ -2754,8 +2894,8 @@ const SharedAgentChat: React.FC<Props> = ({
                                         const id = String(opt.Id ?? '');
                                         const isCancelish = /^(cancel|done|stop)$/i.test(id);
                                         const cardClass = askLayout === 'horizontal'
-                                            ? `${btn} ${isCancelish ? 'opacity-80' : ''}`
-                                            : (optIdx === 0 && !isCancelish ? choiceCardPrimary : choiceCardBase);
+                                            ? `${btn} ${isCancelish ? 'opacity-80' : ''} whitespace-pre-wrap text-left`
+                                            : `${(optIdx === 0 && !isCancelish ? choiceCardPrimary : choiceCardBase)} whitespace-pre-wrap text-left`;
                                         return (
                                             <button
                                                 key={id}
@@ -2763,7 +2903,7 @@ const SharedAgentChat: React.FC<Props> = ({
                                                 className={cardClass}
                                                 onClick={() => handleConfirmAskUser(false, [id])}
                                             >
-                                                {opt.Display || id}
+                                                {formatAskUserOptionDisplay(opt.Display, id)}
                                             </button>
                                         );
                                     })}
@@ -2780,7 +2920,7 @@ const SharedAgentChat: React.FC<Props> = ({
                                     {pendingAskUser.Options!.map(opt => {
                                         const id = String(opt.Id ?? '');
                                         return (
-                                            <option key={id} value={id}>{opt.Display || id}</option>
+                                            <option key={id} value={id}>{formatAskUserOptionDisplay(opt.Display, id).replace(/\n/g, ' · ')}</option>
                                         );
                                     })}
                                 </select>
@@ -2791,14 +2931,15 @@ const SharedAgentChat: React.FC<Props> = ({
                                     {pendingAskUser.Options!.map(opt => {
                                         const id = String(opt.Id ?? '');
                                         return (
-                                        <label key={id} className={`flex items-center gap-2 text-xs cursor-pointer ${theme.label}`}>
+                                        <label key={id} className={`flex items-start gap-2 text-xs cursor-pointer ${theme.label}`}>
                                             <input
                                                 type="radio"
                                                 name="ask-user-single"
+                                                className="mt-0.5"
                                                 checked={askSelectedIds[0] === id}
                                                 onChange={() => setAskSelectedIds([id])}
                                             />
-                                            <span>{opt.Display || id}</span>
+                                            <span className="whitespace-pre-wrap text-left">{formatAskUserOptionDisplay(opt.Display, id)}</span>
                                         </label>
                                         );
                                     })}
@@ -2811,15 +2952,16 @@ const SharedAgentChat: React.FC<Props> = ({
                                         const id = String(opt.Id ?? '');
                                         const checked = askSelectedIds.includes(id);
                                         return (
-                                            <label key={id} className={`flex items-center gap-2 text-xs cursor-pointer ${theme.label}`}>
+                                            <label key={id} className={`flex items-start gap-2 text-xs cursor-pointer ${theme.label}`}>
                                                 <input
                                                     type="checkbox"
+                                                    className="mt-0.5"
                                                     checked={checked}
                                                     onChange={() => setAskSelectedIds(prev =>
                                                         checked ? prev.filter(x => x !== id) : [...prev, id]
                                                     )}
                                                 />
-                                                <span>{opt.Display || id}</span>
+                                                <span className="whitespace-pre-wrap text-left">{formatAskUserOptionDisplay(opt.Display, id)}</span>
                                             </label>
                                         );
                                     })}
@@ -2913,11 +3055,12 @@ const SharedAgentChat: React.FC<Props> = ({
                 </div>
 
                 <div className={dockComposerWrap}>
-                    <div className={`flex items-end gap-1.5 ${dockComposerBox}${composerFocus ? ' ring-1' : ''}`}>
+                    <div className={`flex items-stretch gap-1.5 ${dockComposerBox}${composerFocus ? ' ring-1' : ''}`}>
                     <textarea
                         ref={composerRef}
-                        className={`w-1 flex-auto px-0 py-1 ${dockMsgCls} bg-transparent border-0 focus:outline-none resize-none`}
-                        rows={dockCompact ? 1 : 2}
+                        className={`w-1 flex-auto self-stretch px-0 py-1 ${dockMsgCls} bg-transparent border-0 focus:outline-none resize-none`}
+                        style={{ minHeight: dockComposerMinPx }}
+                        rows={dockCompact ? 2 : 2}
                         value={input}
                         placeholder={historyReady ? 'Type your request here...' : 'Loading conversation…'}
                         onChange={e => setInput(e.target.value)}
@@ -2926,7 +3069,7 @@ const SharedAgentChat: React.FC<Props> = ({
                         onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
                         disabled={blocked}
                     />
-                    <div className="flex items-center gap-1 shrink-0 pb-0.5">
+                    <div className="flex items-center gap-1 shrink-0 self-end pb-0.5">
                     <MicButton
                         onTranscript={t => {
                             setInput(prev => (prev ? `${prev} ${t}` : t));

@@ -117,6 +117,17 @@ IF COL_LENGTH('dbo.AppGenericAgentSession', 'AgentID') IS NOT NULL
                 nameof(EnsureApiProviderConfigSession));
         }
 
+        /// <summary>Insert empty Import Setting Config chat if missing. Key import-config:{userId}:…</summary>
+        public static bool EnsureImportConfigSession(string sessionKey, int userId, int dataSourceId)
+        {
+            if (!ImportConfigConstants.IsImportConfigChatKeyForUser(sessionKey, userId) || dataSourceId <= 0)
+                return false;
+            return EnsureHostedSkillSession(
+                sessionKey, userId, dataSourceId,
+                ImportConfigConstants.SkillKey,
+                nameof(EnsureImportConfigSession));
+        }
+
         /// <summary>Insert empty App Builder Editor chat if missing. Key app-builder-editor:{userId}:…</summary>
         public static bool EnsureAppBuilderEditorSession(string sessionKey, int userId, int dataSourceId)
         {

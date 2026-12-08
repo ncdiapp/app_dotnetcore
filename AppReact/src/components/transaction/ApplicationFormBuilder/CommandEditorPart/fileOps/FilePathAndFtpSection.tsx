@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTheme } from '../../../../../redux/hooks/useTheme';
 
 function isLikelyFtpPath(path: string) {
@@ -12,9 +12,12 @@ export function FilePathAndFtpSection(props: {
   filePathProp: 'FilePath';
   onMarkChange: () => void;
   helpLines?: string[];
+  /** Longer how-to text; shown via ? next to the label (toggle). */
+  labelHelp?: string;
 }) {
   const { theme } = useTheme();
-  const { label, action, filePathProp, onMarkChange, helpLines } = props;
+  const { label, action, filePathProp, onMarkChange, helpLines, labelHelp } = props;
+  const [helpOpen, setHelpOpen] = useState(false);
 
   const filePathValue = String(action?.ActionAttribute?.[filePathProp] ?? '');
   const showFtpLogin = useMemo(() => isLikelyFtpPath(filePathValue), [filePathValue]);
@@ -22,7 +25,21 @@ export function FilePathAndFtpSection(props: {
   return (
     <>
       <div className="grid grid-cols-[minmax(7rem,14rem)_minmax(0,1fr)] items-start gap-2 py-1">
-        <label className={`text-xs ${theme.label}`}>{label}</label>
+        <div className="flex items-start gap-1.5 pt-1.5">
+          <label className={`text-xs ${theme.label}`}>{label}</label>
+          {labelHelp ? (
+            <button
+              type="button"
+              onClick={() => setHelpOpen((v) => !v)}
+              className={`w-5 h-5 inline-flex items-center justify-center rounded-full text-[10px] flex-shrink-0 ${theme.button_default}`}
+              title="How this folder is used"
+              aria-label="How this folder is used"
+              aria-expanded={helpOpen}
+            >
+              <i className="fa-solid fa-circle-question" aria-hidden />
+            </button>
+          ) : null}
+        </div>
         <div className="flex flex-col gap-1">
           <input
             type="text"
@@ -39,6 +56,13 @@ export function FilePathAndFtpSection(props: {
               {helpLines.map((l) => (
                 <div key={l}>{l}</div>
               ))}
+            </div>
+          ) : null}
+          {labelHelp && helpOpen ? (
+            <div
+              className={`text-[11px] ${theme.label} leading-4 whitespace-pre-line border border-dashed rounded-[4px] px-2 py-1.5 max-w-xl`}
+            >
+              {labelHelp}
             </div>
           ) : null}
         </div>

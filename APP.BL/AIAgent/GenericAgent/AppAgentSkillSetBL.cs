@@ -69,6 +69,7 @@ namespace App.BL.AIAgent.GenericAgent
                 if (dto.AgentId <= 0 && (FormAgentConstants.IsFormAgentKey(code)
                     || FormConfigConstants.IsFormConfigKey(code)
                     || ApiProviderConfigConstants.IsApiProviderConfigKey(code)
+                    || ImportConfigConstants.IsImportConfigKey(code)
                     || AgentInstructionDesignerConstants.IsDesignerKey(code)))
                     return false;
 
@@ -86,11 +87,14 @@ namespace App.BL.AIAgent.GenericAgent
                             dto.AgentCode = code = FormConfigConstants.SkillKey;
                         else if (ApiProviderConfigConstants.IsApiProviderConfigKey(existingCode))
                             dto.AgentCode = code = ApiProviderConfigConstants.SkillKey;
+                        else if (ImportConfigConstants.IsImportConfigKey(existingCode))
+                            dto.AgentCode = code = ImportConfigConstants.SkillKey;
                         else if (AgentInstructionDesignerConstants.IsDesignerKey(existingCode))
                             dto.AgentCode = code = AgentInstructionDesignerConstants.SkillKey;
                         else if (FormAgentConstants.IsFormAgentKey(code)
                             || FormConfigConstants.IsFormConfigKey(code)
                             || ApiProviderConfigConstants.IsApiProviderConfigKey(code)
+                            || ImportConfigConstants.IsImportConfigKey(code)
                             || AgentInstructionDesignerConstants.IsDesignerKey(code))
                             return false;
                     }
@@ -184,6 +188,11 @@ ELSE IF @AgentID <= 0
             if (ApiProviderConfigConstants.IsApiProviderConfigKey(skillKey))
             {
                 error = "API Provider Configurator Agent is built in and cannot be deleted.";
+                return false;
+            }
+            if (ImportConfigConstants.IsImportConfigKey(skillKey))
+            {
+                error = "Import Setting Configurator Agent is built in and cannot be deleted.";
                 return false;
             }
             if (AgentInstructionDesignerConstants.IsDesignerKey(skillKey))

@@ -714,6 +714,43 @@ public class SharedAgentController : SecureBaseController
     }
 
     [HttpPost]
+    public OperationCallResult<string> EnsureImportConfigChat([FromBody] ImportConfigChatRequestDto request)
+    {
+        var result = new OperationCallResult<string>();
+        if (request == null || string.IsNullOrWhiteSpace(request.Scope))
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureImportConfigChat",
+                ValidationItemType.Error, "Scope is required."));
+            return result;
+        }
+        if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity ai || ai.UserId == null)
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureImportConfigChat",
+                ValidationItemType.Error, "Sign in is required."));
+            return result;
+        }
+        var userId = Convert.ToInt32(ai.UserId);
+        var key = ImportConfigConstants.MakeChatKey(userId, request.Scope);
+        if (!SessionBL.EnsureImportConfigSession(key, userId, ai.DataSourceId))
+        {
+            result.ValidationResult.Items.Add(new ValidationItem(
+                typeof(SharedAgentController), "EnsureImportConfigChat",
+                ValidationItemType.Error, "Import Setting Configurator Agent is not installed for this tenant."));
+            return result;
+        }
+        var companyId = ai.CurrentWorkingCompanyId != null ? Convert.ToInt32(ai.CurrentWorkingCompanyId) : 0;
+        if (companyId > 0)
+        {
+            try { GenericAgentFileBL.EnsureRoot(key, companyId, ImportConfigConstants.SkillKey); }
+            catch { /* seed sync must not block opening Configurator */ }
+        }
+        result.Object = key;
+        return result;
+    }
+
+    [HttpPost]
     public OperationCallResult<string> EnsureAppBuilderEditorChat([FromBody] AppBuilderEditorChatRequestDto request)
     {
         var result = new OperationCallResult<string>();
@@ -1842,7 +1879,8 @@ public class SharedAgentController : SecureBaseController
         CancellationToken ct)
     {
         var result = new OperationCallResult<UniversalHandoffResult>();
-        if (!TryRequireUniversalChat(request?.SkillKey, request?.SessionKey, out var ai, out var error))
+        // General → Specialist and Specialist → Specialist (new app tab).
+        if (!TryRequireAgentChatForHandoff(request?.SkillKey, request?.SessionKey, out var ai, out var error))
         {
             result.ValidationResult.Items.Add(new ValidationItem(
                 typeof(SharedAgentController), "CreateSpecialistHandoff",
@@ -1863,7 +1901,8 @@ public class SharedAgentController : SecureBaseController
                 request.SessionKey.Trim(),
                 request.TargetSkillKey,
                 request.Reason,
-                ct).ConfigureAwait(false);
+                ct,
+                request.SkillKey?.Trim()).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1880,6 +1919,23 @@ public class SharedAgentController : SecureBaseController
         out AppClientIdentity ai,
         out string error)
     {
+        if (!TryRequireAgentChatForHandoff(skillKey, sessionKey, out ai, out error))
+            return false;
+        if (!GeneralAgentConstants.IsGeneralAgentKey(skillKey))
+        {
+            error = "This action is only available on General Agent.";
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Any owned chat (General or Specialist) may create a Specialist hand-off tab.</summary>
+    private bool TryRequireAgentChatForHandoff(
+        string skillKey,
+        string sessionKey,
+        out AppClientIdentity ai,
+        out string error)
+    {
         ai = default;
         error = "";
         var identity = ServerContext.Instance.CurrnetClientIdentity;
@@ -1889,9 +1945,9 @@ public class SharedAgentController : SecureBaseController
             return false;
         }
         ai = current;
-        if (!GeneralAgentConstants.IsGeneralAgentKey(skillKey))
+        if (string.IsNullOrWhiteSpace(skillKey))
         {
-            error = "This action is only available on General Agent.";
+            error = "SkillKey is required.";
             return false;
         }
         if (string.IsNullOrWhiteSpace(sessionKey))
@@ -1908,9 +1964,12 @@ public class SharedAgentController : SecureBaseController
             error = "Data source is not available.";
             return false;
         }
-        if (SessionBL.LoadBySessionKey(sessionKey.Trim(), skillKey.Trim(), userId, dsId) == null)
+        var key = skillKey.Trim();
+        if (GeneralAgentConstants.IsGeneralAgentKey(key))
+            key = GeneralAgentConstants.SkillKey;
+        if (SessionBL.LoadBySessionKey(sessionKey.Trim(), key, userId, dsId) == null)
         {
-            error = "Universal chat was not found.";
+            error = "Chat session was not found.";
             return false;
         }
         return true;
