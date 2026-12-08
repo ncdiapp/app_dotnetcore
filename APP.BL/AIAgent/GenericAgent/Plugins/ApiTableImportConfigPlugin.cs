@@ -84,7 +84,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("import_cfg_analyze_sample",
             "Analyze sample JSON into a compact tree with suggested ProcessMode (CreateTable / AggregateToParent / Ignore). " +
-            "Pass settingParameterId (uses its JsonSampleData), or sampleJson, or apiOperationId. Never returns full mapping. Read-only.")]
+            "Pass settingParameterId (uses its JsonSampleData), or sampleJson, or apiOperationId. " +
+            "JSON file samples ≤500 KB; API samples keep 500KB analyze cap. Never returns full mapping. Read-only.")]
         public string AnalyzeSample(
             AgentToolContext context = null,
             [AgentParam("Existing Import Setting id (reads JsonSampleData).")] int? settingParameterId = null,
@@ -97,12 +98,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             {
                 string sample = sampleJson;
                 string source = "sampleJson";
+                // Default raw paste to JSON-file sample limits; API sources override below.
+                var kind = ImportSettingConfigBL.KindJson;
                 if (string.IsNullOrWhiteSpace(sample) && settingParameterId.HasValue && settingParameterId.Value > 0)
                 {
                     var dto = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(settingParameterId.Value);
                     if (dto == null) return ApiIntegrationConfigBL.Fail($"SettingParameterId {settingParameterId} not found.");
                     sample = dto.JsonSampleData;
                     source = "setting:" + settingParameterId.Value;
+                    kind = ImportSettingConfigBL.KindOf(dto) ?? ImportSettingConfigBL.KindJson;
                 }
                 if (string.IsNullOrWhiteSpace(sample) && apiOperationId.HasValue && apiOperationId.Value > 0)
                 {
@@ -110,10 +114,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     if (api == null) return ApiIntegrationConfigBL.Fail($"API Operation {apiOperationId} not found.");
                     sample = api.JsonSampleData;
                     source = "apiOperation:" + apiOperationId.Value;
+                    kind = ImportSettingConfigBL.KindApi;
                 }
                 if (string.IsNullOrWhiteSpace(sample))
                     return ApiIntegrationConfigBL.Fail("Provide settingParameterId, apiOperationId, or sampleJson.");
-                if (sample.Length > 500_000)
+
+                // JSON file Import Setting: 500 KB. API Import Setting: keep prior 500KB analyze cap.
+                if (kind == ImportSettingConfigBL.KindJson
+                    && ImportSettingConfigBL.IsOversizedJsonFileSample(sample.Length))
+                    return ApiIntegrationConfigBL.Fail(ImportSettingConfigBL.OversizedJsonFileSampleError(sample.Length));
+                if (kind == ImportSettingConfigBL.KindApi
+                    && sample.Length > ImportSettingConfigBL.MaxApiSampleChars)
                     return ApiIntegrationConfigBL.Fail("Sample too large for analyze (>500KB). Use a smaller sample or setting with trimmed JsonSampleData.");
 
                 var analysis = ImportSettingConfigBL.AnalyzeSampleJson(sample, maxDepth.GetValueOrDefault(6));
@@ -258,7 +269,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("import_cfg_pick_json_sample",
-            "Resolve a JSON sample for create_from_json_file. Pass suggestedPath when the user gave an absolute path " +
+            "Resolve a JSON sample for create_from_json_file. JSON AI sample hard limit: 500 KB. " +
+            "Pass suggestedPath when the user gave an absolute path " +
             "(e.g. C:\\Users\\…\\file.json): if the APP server can read that path, returns localFilePath without opening the upload dialog; " +
             "otherwise opens the browser picker (browsers cannot auto-select a file from a path string — user must pick). " +
             "Do NOT ask the user to paste JSON. Then create_from_json_file(fileId or localFilePath). Dock only.")]
@@ -273,6 +285,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (System.IO.File.Exists(path))
                 {
                     var fi = new System.IO.FileInfo(path);
+                    if (ImportSettingConfigBL.IsOversizedJsonFileSample(fi.Length))
+                        return ApiIntegrationConfigBL.Fail(ImportSettingConfigBL.OversizedJsonFileSampleError(fi.Length, fi.Name));
                     return ApiIntegrationConfigBL.Ok(new
                     {
                         ok = true,
@@ -311,7 +325,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("import_cfg_create_from_json_file",
             "Create JsonFileTableImportSetting from AppFile fileId (preferred after import_cfg_pick_json_sample), " +
-            "or localFilePath readable on the APP server, or small sampleJson. " +
+            "or localFilePath readable on the APP server, or small sampleJson. JSON AI sample hard limit: 500 KB " +
+            "(structure sample only; runtime bulk import may use a larger filePath later). " +
             "Optional tablePrefix (default JsonImport; do not surface in ask_user unless user asked to change it), dataSourceId. " +
             "Preview → ask_user → confirmed=true. ask_user: omit Table Prefix; confirm button = 'Confirm & Start Creating Import Setting' (+ Cancel). Prefer fileId — never paste multi-KB JSON.")]
         public string CreateFromJsonFile(
@@ -340,16 +355,20 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                             "localFilePath not found on the APP server: " + path
                             + ". Browser/client paths (e.g. C:\\Users\\…\\Downloads) are not readable unless API runs on that same machine. Call import_cfg_pick_json_sample to upload instead.");
                     var fi = new System.IO.FileInfo(path);
-                    // Match AppFile create path: allow larger samples when reading from server disk.
-                    const long maxLocalBytes = 20_000_000;
-                    if (fi.Length > maxLocalBytes)
-                        return ApiIntegrationConfigBL.Fail(
-                            "File is " + fi.Length + " bytes (>" + maxLocalBytes + "). Use a smaller structure sample, or import_cfg_pick_json_sample then create_from_json_file(fileId).");
+                    if (ImportSettingConfigBL.IsOversizedJsonFileSample(fi.Length))
+                        return ApiIntegrationConfigBL.Fail(ImportSettingConfigBL.OversizedJsonFileSampleError(fi.Length, fi.Name));
                     sampleJson = System.IO.File.ReadAllText(path);
                 }
 
-                if (!string.IsNullOrWhiteSpace(sampleJson) && sampleJson.Length > 20_000_000)
-                    return ApiIntegrationConfigBL.Fail("sampleJson too large (>20MB). Upload via import_cfg_pick_json_sample then create with fileId, or use a smaller structure sample.");
+                if (!string.IsNullOrWhiteSpace(sampleJson)
+                    && ImportSettingConfigBL.IsOversizedJsonFileSample(sampleJson.Length))
+                    return ApiIntegrationConfigBL.Fail(ImportSettingConfigBL.OversizedJsonFileSampleError(sampleJson.Length));
+
+                if (fileId.HasValue && fileId.Value > 0)
+                {
+                    var sizeErr = RejectOversizedJsonAppFile(fileId.Value);
+                    if (sizeErr != null) return sizeErr;
+                }
 
                 var preview = new
                 {
@@ -636,7 +655,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
                 if (string.IsNullOrWhiteSpace(nextSample))
                     return ApiIntegrationConfigBL.Fail("Provide sampleJson or fileId.");
-                if (nextSample.Length > 500_000)
+
+                var kind = ImportSettingConfigBL.KindOf(dto);
+                if (kind == ImportSettingConfigBL.KindJson
+                    && ImportSettingConfigBL.IsOversizedJsonFileSample(nextSample.Length))
+                    return ApiIntegrationConfigBL.Fail(ImportSettingConfigBL.OversizedJsonFileSampleError(nextSample.Length));
+                if (kind == ImportSettingConfigBL.KindApi
+                    && nextSample.Length > ImportSettingConfigBL.MaxApiSampleChars)
                     return ApiIntegrationConfigBL.Fail("Sample too large (>500KB) for JsonSampleData. Keep a small sample; use filePath for bulk test import.");
 
                 var preview = new
@@ -1173,7 +1198,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("import_cfg_test_excel_import",
-            "Test Excel Import Setting from filePath (disk/http/ftp). Writes tables. Preview → ask_user → confirmed=true. Phase 2.")]
+            "Test Excel Import Setting from filePath (disk/http/ftp). Runtime bulk import — large files allowed. " +
+            "Do NOT use this path as an AI structure sample (Excel AI sample limit is 500 KB). Preview → ask_user → confirmed=true. Phase 2.")]
         public string TestExcelImport(
             AgentToolContext context = null,
             [AgentParam("Excel Import Setting DataSetId.", isRequired: true)] int? dataSetId = null,
@@ -1234,6 +1260,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             if (n < 1) n = def;
             if (n > max) n = max;
             return n;
+        }
+
+        /// <summary>Reject AppFile used as JSON Import Setting AI sample when over 500 KB.</summary>
+        static string RejectOversizedJsonAppFile(int fileId)
+        {
+            var fileExDto = AppFileBL.RetrieveOneLatestAppFileExDto(fileId);
+            if (fileExDto == null || string.IsNullOrEmpty(fileExDto.OriginalFilePath))
+                return ApiIntegrationConfigBL.Fail("File not found or has no path.");
+            var full = AppCompanyBL.GetMyCompanyImagePath() + fileExDto.OriginalFilePath;
+            if (!System.IO.File.Exists(full))
+                return ApiIntegrationConfigBL.Fail("AppFile path not found on server: " + full);
+            var len = new System.IO.FileInfo(full).Length;
+            if (ImportSettingConfigBL.IsOversizedJsonFileSample(len))
+                return ApiIntegrationConfigBL.Fail(
+                    ImportSettingConfigBL.OversizedJsonFileSampleError(len, fileExDto.FileCode));
+            return null;
         }
 
         static AppIntergrationSettingParameterExDto LoadJsonOrApiImportOrFail(int? id, out string error)

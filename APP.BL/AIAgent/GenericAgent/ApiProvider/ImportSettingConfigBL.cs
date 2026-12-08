@@ -20,6 +20,53 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
         public const string KindApi = "api";
         public const string KindExcel = "excel";
 
+        /// <summary>AI sample for JSON file Import Setting setup (structure + types only). Runtime bulk import may use larger files.</summary>
+        public const long MaxJsonFileSampleBytes = 500L * 1024;
+
+        /// <summary>AI sample for Excel file Import Setting setup. Runtime bulk import may use larger files.</summary>
+        public const long MaxExcelFileSampleBytes = 500L * 1024;
+
+        /// <summary>Existing analyze/update cap for API Import Setting samples (unchanged).</summary>
+        public const int MaxApiSampleChars = 500_000;
+
+        public static bool IsOversizedJsonFileSample(long byteCount) =>
+            byteCount > MaxJsonFileSampleBytes;
+
+        public static bool IsOversizedExcelFileSample(long byteCount) =>
+            byteCount > MaxExcelFileSampleBytes;
+
+        /// <summary>
+        /// Tool Error for oversized JSON file samples. Agent should ask_user for a minimized sample (prompt has full copy).
+        /// </summary>
+        public static string OversizedJsonFileSampleError(long actualBytes, string fileName = null)
+        {
+            var name = string.IsNullOrWhiteSpace(fileName) ? "JSON file" : fileName.Trim();
+            var mb = actualBytes / (1024.0 * 1024.0);
+            var sizeLabel = mb >= 1.0
+                ? "~" + mb.ToString("0.#") + " MB"
+                : "~" + (actualBytes / 1024.0).ToString("0.#") + " KB";
+            return "JSON file sample too large for AI Import Setting setup: `" + name + "` is " + sizeLabel
+                + " (" + actualBytes + " bytes), limit is " + MaxJsonFileSampleBytes + " bytes (500 KB). "
+                + "AI only configures Import Setting + JSON↔table mapping — keep every property and at least 1 record (ideally 1–5) for types; omit bulk rows. "
+                + "Use the full file later for runtime import. ask_user options: Upload a minimized JSON sample (≤500 KB) | Provide a path to a minimized JSON sample (≤500 KB).";
+        }
+
+        /// <summary>
+        /// Tool Error for oversized Excel file samples. Agent should ask_user for a minimized sample (prompt has full copy).
+        /// </summary>
+        public static string OversizedExcelFileSampleError(long actualBytes, string fileName = null)
+        {
+            var name = string.IsNullOrWhiteSpace(fileName) ? "Excel file" : fileName.Trim();
+            var mb = actualBytes / (1024.0 * 1024.0);
+            var sizeLabel = mb >= 1.0
+                ? "~" + mb.ToString("0.#") + " MB"
+                : "~" + (actualBytes / 1024.0).ToString("0.#") + " KB";
+            return "Excel file sample too large for AI Import Setting setup: `" + name + "` is " + sizeLabel
+                + " (" + actualBytes + " bytes), limit is " + MaxExcelFileSampleBytes + " bytes (500 KB). "
+                + "AI only needs sheets/columns + types — keep all intended columns and header + about 5–20 data rows per sheet. "
+                + "Use the full workbook later for runtime import. ask_user options: Upload a minimized Excel sample (≤500 KB) | Provide a path to a minimized Excel sample (≤500 KB).";
+        }
+
         public static string MappingCodeForKind(string kind)
         {
             if (string.Equals(kind, KindApi, StringComparison.OrdinalIgnoreCase))

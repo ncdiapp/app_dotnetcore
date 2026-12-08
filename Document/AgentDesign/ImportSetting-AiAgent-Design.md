@@ -117,7 +117,7 @@ AppIntergrationSettingParameter
   MappingInternalCode =
       JsonFileTableImportSetting  |  ApiTableImportSetting
   ActionCode, TablePrefix, DataSourceId
-  JsonSampleData                  ← keep SMALL (structure sample)
+  JsonSampleData                  ← keep SMALL (JSON file AI sample ≤500 KB; Excel AI sample ≤500 KB; API unchanged)
   SchemaDataSetMapping            ← can be multi-MB; agent NEVER returns raw
         NodeSettingDtoList[]
           NodeName, ProcessMode, MappingToTableName
