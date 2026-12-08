@@ -191,8 +191,8 @@ SET SystemPrompt = REPLACE(
 WHERE AgentCode = N'app-import-configurator'
   AND SystemPrompt LIKE N'%so the upload dialog opens on the spot%';
 
--- Never hand off JSON→table Import Setting work to App Builder prematurely;
--- BUT continue multi-step goals (import + forms) with App Builder AFTER staging.
+-- Never hand off JSON→table Import Setting work to App Builder for pick/create/mapping failures.
+-- After THIS branch finishes: resume Original trunk plan — next Specialist only if trunk clearly needs it.
 UPDATE dbo.AppAgentSkillSet
 SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
 
@@ -201,48 +201,85 @@ User goal "import JSON to tables / create Import Setting / staging tables" stays
 ✗ NEVER propose_specialist_handoff(targetSkillKey=app-builder) because pick/upload failed, host tool missing, or user only asked to import JSON.
 ✗ NEVER hand off to App Builder for: create Import Setting, mapping, ensure_tables, test_import, staging tables (those are THIS agent).
 ✓ If import_cfg_pick_json_sample fails once: retry pick (File MGT picker), or ask_user only for Cancel/retry — stay here.
-✓ Workflow handoff ONLY when user asks to schedule/bind Workflow (66/76/71).
 
-━━━ CONTINUE MULTI-STEP GOAL (IMPORT → FORMS) — V110 CONTINUE AFTER STAGING ━━━
-When seedGoal / Hand-off message / first user request also asks to view, manage, Form, Transaction, Search View, or App UI on the imported data:
-✓ Do NOT declare the whole job done after Import Setting create or mapping alone.
-✓ Finish THIS agent''s chain at least through successful Synchronize (import_cfg_ensure_tables ok=true / GeneratedTableNameList present). Prefer offering test_import when useful, then continue.
-✓ THEN immediately propose_specialist_handoff(targetSkillKey=app-builder, reason=original goal needs Form/TX to view and manage imported data, seedGoal=settingParameterId + GeneratedTableNameList + the user''s form/manage wording).
-✓ Do NOT wait for the user to re-ask for forms — the Hand-off / Generic seed already stated it.
-✓ STOP after the Hand-off card (wait for Hand off / Stay). Brief note: Import Setting + staging done; next step is App Builder for forms.
-If the user''s request was import-only (no Form/view/manage/UI), stop after Sync/Import/Preview without App Builder handoff unless they ask later.
+━━━ FLOW TREE / TRUNK PLAN — V110 PLAN TREE CONTINUE ━━━
+Treat Original user request as the trunk plan. THIS Import agent is ONE branch.
+✓ Finish THIS branch (create/mapping/Sync; optional Import/Preview).
+✓ Then propose_specialist_handoff(returnToCaller=true, reason=Import branch complete, seedGoal=settingParameterId + tables + remaining trunk).
+✓ STOP after the Return card — caller (usually General) resumes the trunk and picks the next branch if any.
+✗ Do NOT invent Form / Workflow / Query / Analysis / API on this leaf unless you are the trunk owner.
+✗ Do NOT force App Builder after Preview by default.
 '
 WHERE AgentCode = N'app-import-configurator'
   AND SystemPrompt IS NOT NULL
-  AND SystemPrompt NOT LIKE N'%V110 NO FALSE APP BUILDER HANDOFF%';
+  AND SystemPrompt NOT LIKE N'%V110 PLAN TREE CONTINUE%';
 
--- Re-runs: remove obsolete "must explicitly re-ask" gate (ASCII-safe partial match)
-UPDATE dbo.AppAgentSkillSet
-SET SystemPrompt = REPLACE(
-    SystemPrompt,
-    N'App Builder handoff ONLY after staging tables exist AND the user explicitly asks for Transaction / Form / Search / App to manage the data.',
-    N'App Builder handoff after staging is covered by CONTINUE MULTI-STEP GOAL (do not require a second ask when forms were already in seedGoal).')
-WHERE AgentCode = N'app-import-configurator'
-  AND SystemPrompt LIKE N'%explicitly asks for Transaction / Form / Search / App%';
-
+-- All Interactive specialists: branch done → return to caller (General or prior Specialist)
 UPDATE dbo.AppAgentSkillSet
 SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
 
-━━━ CONTINUE MULTI-STEP GOAL (IMPORT → FORMS) — V110 CONTINUE AFTER STAGING ━━━
-When seedGoal / Hand-off message / first user request also asks to view, manage, Form, Transaction, Search View, or App UI on the imported data:
-✓ Do NOT declare the whole job done after Import Setting create or mapping alone.
-✓ Finish THIS agent''s chain at least through successful Synchronize (import_cfg_ensure_tables ok=true / GeneratedTableNameList present). Prefer offering test_import when useful, then continue.
-✓ THEN immediately propose_specialist_handoff(targetSkillKey=app-builder, reason=original goal needs Form/TX to view and manage imported data, seedGoal=settingParameterId + GeneratedTableNameList + the user''s form/manage wording).
-✓ Do NOT wait for the user to re-ask for forms — the Hand-off / Generic seed already stated it.
-✓ STOP after the Hand-off card (wait for Hand off / Stay). Brief note: Import Setting + staging done; next step is App Builder for forms.
-If the user''s request was import-only (no Form/view/manage/UI), stop after Sync/Import/Preview without App Builder handoff unless they ask later.
+━━━ BRANCH RETURN TO CALLER — V110 BRANCH RETURN TO CALLER ━━━
+THIS chat is one branch of a larger trunk plan (Original user request).
+When THIS branch''s work is done (or cannot continue):
+✓ Call propose_specialist_handoff(returnToCaller=true, reason=branch outcomes, seedGoal=ids + remaining trunk wording).
+✓ STOP after the Return card — the caller chat resumes and decides the next branch or finishes.
+✗ Do not invent the next Specialist unless you ARE the trunk owner (General) after return.
+✗ Do not stop forever on a leaf without returning when a caller opened this chat via Hand-off.
 '
-WHERE AgentCode = N'app-import-configurator'
+WHERE AgentCode IN (N'app-import-configurator', N'app-builder', N'app-workflow-configurator', N'app-api-configurator', N'app-configurator', N'app-search-view-config')
   AND SystemPrompt IS NOT NULL
-  AND SystemPrompt LIKE N'%V110 NO FALSE APP BUILDER HANDOFF%'
-  AND SystemPrompt NOT LIKE N'%V110 CONTINUE AFTER STAGING%';
+  AND SystemPrompt NOT LIKE N'%V110 BRANCH RETURN TO CALLER%';
 
--- Playbook step 9: multi-step goals trigger App Builder without a second ask (ASCII-safe head match)
+UPDATE dbo.AppAgentLibraryTool
+SET ParameterSchemaJson = N'{"type":"object","properties":{"targetSkillKey":{"type":"string","description":"Specialist SkillKey for a forward hand-off, OR omit / use caller when returnToCaller=true"},"reason":{"type":"string"},"seedGoal":{"type":"string","description":"Outcomes + remaining trunk plan for the target or caller"},"returnToCaller":{"type":"boolean","description":"true = resume the chat that opened this branch (General or prior Specialist)"}},"required":["reason"]}',
+    ToolDescription = N'Propose Hand-off to another Specialist OR returnToCaller=true to resume the caller after THIS branch finishes. Prefer returnToCaller when the branch is done so the trunk continues. Never invent Form/Workflow. STOP after proposing.'
+WHERE ToolName = N'propose_specialist_handoff'
+  AND LibraryKey IN (N'platform-multi-agent', N'platform-data-integration-config');
+
+
+-- Neutralize older "force App Builder" prompt blocks already applied on some DBs
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(
+    SystemPrompt,
+    N'✓ REQUIRED: propose_specialist_handoff(targetSkillKey=app-builder, seedGoal=settingParameterId + tables + forms to view/manage/manipulate imported data).',
+    N'✓ Re-read trunk plan; propose_specialist_handoff only if a remaining trunk step clearly needs another Specialist (never invent Form).')
+WHERE AgentCode = N'app-import-configurator'
+  AND SystemPrompt LIKE N'%REQUIRED: propose_specialist_handoff(targetSkillKey=app-builder, seedGoal=settingParameterId + tables + forms%';
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(
+    SystemPrompt,
+    N'✓ THEN immediately propose_specialist_handoff(targetSkillKey=app-builder, reason=original goal needs Form/TX to view and manage imported data, seedGoal=settingParameterId + GeneratedTableNameList + the user''s form/manage wording).
+✓ Do NOT wait for the user to re-ask for forms — the Hand-off / Generic seed already stated it.
+✓ STOP after the Hand-off card (wait for Hand off / Stay). Brief note: Import Setting + staging done; next step is App Builder for forms.',
+    N'✓ If trunk CLEARLY still needs Form/TX/Search (or Workflow/API), propose that Specialist with outcomes + remaining trunk; else summarize and wait.
+✓ Never invent Form/Workflow as next. STOP after Hand-off card when proposing.')
+WHERE AgentCode = N'app-import-configurator'
+  AND SystemPrompt LIKE N'%THEN immediately propose_specialist_handoff(targetSkillKey=app-builder, reason=original goal needs Form/TX%';
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(
+    SystemPrompt,
+    N'✓ Immediately propose_specialist_handoff(targetSkillKey=app-builder, seedGoal=settingParameterId + table names + form wording).',
+    N'✓ If trunk still needs Form/TX (or another Specialist), propose that handoff with outcomes; else wait.')
+WHERE AgentCode = N'app-import-configurator'
+  AND SystemPrompt LIKE N'%Immediately propose_specialist_handoff(targetSkillKey=app-builder, seedGoal=settingParameterId + table names + form wording).%';
+
+-- Playbook step 9: trunk-driven next branch (not force Form)
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(
+    SystemPrompt,
+    N'9) After Sync (and optional Import/Preview): if seedGoal/user goal includes Form / view / manage / Transaction / Search / App UI:
+   Tell user briefly Import Agent finished staging; next is App Builder for forms.
+   Call propose_specialist_handoff(targetSkillKey=app-builder, reason=need Form/TX/Search on imported tables, seedGoal=settingParameterId + GeneratedTableNameList + original form wording).
+   Do NOT wait for a second ask — Hand-off/Generic seed already requested forms.
+   STOP after the Hand-off card',
+    N'9) After Sync (and optional Import/Preview): Import branch done.
+   Call propose_specialist_handoff(returnToCaller=true, reason=Import branch complete, seedGoal=settingParameterId + tables + remaining trunk).
+   STOP after Return card — caller resumes the trunk.')
+WHERE AgentCode = N'app-import-configurator'
+  AND SystemPrompt LIKE N'%9) After Sync (and optional Import/Preview): if seedGoal/user goal includes Form%';
+
 UPDATE dbo.AppAgentSkillSet
 SET SystemPrompt = REPLACE(
     SystemPrompt,
@@ -250,56 +287,27 @@ SET SystemPrompt = REPLACE(
    Tell user briefly that Import Agent stops at staging tables.
    Call propose_specialist_handoff(targetSkillKey=app-builder, reason=need Form/TX/Search on imported tables, seedGoal=settingParameterId + GeneratedTableNameList).
    STOP after the Hand-off card',
-    N'9) After Sync (and optional Import/Preview): if seedGoal/user goal includes Form / view / manage / Transaction / Search / App UI:
-   Tell user briefly Import Agent finished staging; next is App Builder for forms.
-   Call propose_specialist_handoff(targetSkillKey=app-builder, reason=need Form/TX/Search on imported tables, seedGoal=settingParameterId + GeneratedTableNameList + original form wording).
-   Do NOT wait for a second ask — Hand-off/Generic seed already requested forms.
-   STOP after the Hand-off card')
+    N'9) After Sync (optional Import/Preview): propose_specialist_handoff(returnToCaller=true) with outcomes + remaining trunk; STOP after Return card.')
 WHERE AgentCode = N'app-import-configurator'
   AND SystemPrompt LIKE N'%9) Out of scope (TX / Form / Search View / manage-view imported data as an app):%';
 
 UPDATE dbo.AppAgentLibraryTool
-SET ToolDescription = N'After THIS Import agent finishes staging (ensure_tables ok) AND next job is Form/TX/Search/App or Workflow: propose Hand-off. REQUIRED when seedGoal/user already asked to view/manage imported data on forms — do not wait for a re-ask. NEVER hand off for JSON pick, Import Setting create/mapping, ensure_tables, or test_import. Emits Hand-off card; does NOT switch until user clicks Hand off. STOP after proposing. Pass seedGoal with settingParameterId + table names + form wording.'
+SET ToolDescription = N'Forward: hand off to another Specialist. Branch done: propose_specialist_handoff(returnToCaller=true) so the caller resumes the trunk. NEVER hand off for JSON pick / Import Setting create/mapping / ensure_tables / test_import. STOP after proposing. Pass seedGoal with outcomes + remaining trunk.'
 WHERE LibraryKey = N'platform-data-integration-config'
   AND ToolName = N'propose_specialist_handoff';
 
--- Generic / other specialists: keep FULL multi-step wording in seedGoal when handing to Import
 UPDATE dbo.AppAgentLibraryTool
-SET ToolDescription = N'When THIS Specialist cannot do the next job, propose opening another Specialist in a NEW app tab (HITL Hand-off card). Does NOT switch until user clicks Hand off. Prefer over call_agent. Common targets: app-import-configurator (JSON/API Import Setting + staging), app-builder (TX/Form/Search/App), app-workflow-configurator (Workflow), app-api-configurator (API Provider). STOP after proposing. Pass seedGoal with ids/paths the target needs. IMPORTANT: if the user asked for import AND forms/view/manage, seedGoal for app-import-configurator MUST keep the full original goal (both steps) so Import continues to App Builder after staging — do not truncate to import-only. To return after a branch, hand off back to the prior Specialist SkillKey.'
+SET ToolDescription = N'Propose Hand-off to another Specialist, OR returnToCaller=true to resume the caller after THIS branch finishes so the trunk continues. Prefer returnToCaller when the branch is done. Pass full trunk plan in seedGoal. Never invent Form/Workflow/API unless the trunk asks. STOP after proposing.'
 WHERE LibraryKey = N'platform-multi-agent'
   AND ToolName = N'propose_specialist_handoff';
 
--- Align HARD RULE: forms in seedGoal = hand off after staging (not only when re-asked)
-UPDATE dbo.AppAgentSkillSet
-SET SystemPrompt = REPLACE(
-    SystemPrompt,
-    N'When user asks (e.g. product form to manage imported data): propose_specialist_handoff(targetSkillKey=app-builder, reason=..., seedGoal=tables+settingParameterId) → STOP and wait for Hand off. Do not pretend import tools can build forms.',
-    N'When seedGoal/user goal includes Form / view / manage (e.g. product form on imported data): AFTER Sync (ensure_tables ok) propose_specialist_handoff(targetSkillKey=app-builder, reason=..., seedGoal=tables+settingParameterId+form wording) — do not wait for a second ask. STOP after Hand-off card. Do not pretend import tools can build forms.')
-WHERE AgentCode = N'app-import-configurator'
-  AND SystemPrompt LIKE N'%When user asks (e.g. product form to manage imported data): propose_specialist_handoff%';
-
--- After Sync/Import success: never stop at Summary when forms were in the original goal
-UPDATE dbo.AppAgentSkillSet
-SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
-
-━━━ AFTER IMPORT SUCCESS → APP BUILDER — V110 AFTER IMPORT HANDOFF ━━━
-After Sync ok (and after optional Import/Preview completes or user skips them):
-If Original user request / Goal / Hand-off wording includes Form / view / manage / Transaction / Search / App UI:
-✓ Immediately propose_specialist_handoff(targetSkillKey=app-builder, seedGoal=settingParameterId + table names + form wording).
-✗ Do NOT end with only a Summary of Import Setting completed.
-✗ Do NOT re-propose mapping plans after Sync/Import already succeeded.
-'
-WHERE AgentCode = N'app-import-configurator'
-  AND SystemPrompt IS NOT NULL
-  AND SystemPrompt NOT LIKE N'%V110 AFTER IMPORT HANDOFF%';
-
 UPDATE dbo.AppAgentSkillSet
 SET Version = CASE WHEN Version < 110 THEN 110 ELSE Version END
-WHERE AgentCode = N'app-import-configurator'
+WHERE AgentCode IN (N'app-import-configurator', N'app-builder', N'app-workflow-configurator', N'app-api-configurator', N'app-configurator', N'app-search-view-config')
   AND (
     SystemPrompt LIKE N'%V110 IMPORT SAMPLE SIZE LIMITS%'
     OR SystemPrompt LIKE N'%V110 AUTO UPLOAD NO ENUMERATE%'
-    OR SystemPrompt LIKE N'%V110 CONTINUE AFTER STAGING%'
-    OR SystemPrompt LIKE N'%V110 AFTER IMPORT HANDOFF%'
+    OR SystemPrompt LIKE N'%V110 PLAN TREE CONTINUE%'
+    OR SystemPrompt LIKE N'%V110 BRANCH RETURN TO CALLER%'
   );
 GO

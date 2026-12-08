@@ -285,16 +285,16 @@ Headless delivery (no UI) remains valid; editor is for visual ProcessMode/column
 
 Contract / applier: `WorkflowContractCatalog` + `WorkflowChangeSet` (`CreatableActionTypes` includes 66/76; `JsonFileTableImportSettingExists` resolver).
 
-### 10.1 Multi-step Generic → Import → App Builder
+### 10.1 Flow tree / trunk plan (Generic ↔ specialists)
 
-When Generic (or another specialist) hands off a goal that includes **both** JSON/API import **and** Form / view / manage UI:
+Treat the original user request as the **trunk plan**. Each Specialist is one **branch**.
 
-1. `seedGoal` for `app-import-configurator` must keep the **full** wording (do not truncate to import-only).
-2. Import Agent finishes create → mapping → **Sync** (`ensure_tables` ok). Do **not** stop after Import Setting alone and claim the whole job done.
-3. Then `propose_specialist_handoff(app-builder)` with `settingParameterId` + staging table names + form wording — **without** waiting for the user to re-ask for forms.
-4. Never hand off to App Builder for pick/create/mapping/ensure/test failures (those stay on Import).
+1. Handoff `seedGoal` must keep the **full** trunk wording (never replace with the specialist skill blurb).
+2. Specialist finishes its branch, then `propose_specialist_handoff(returnToCaller=true)` so the **caller** (General or prior Specialist) resumes.
+3. Caller re-reads the trunk and opens the next branch only when clearly needed (Form/TX, Workflow, API, Query, …) — or finishes.
+4. Never invent the next branch on a leaf. Never hand off to App Builder for Import pick/create/mapping failures.
 
-Prompt patches: `V110_Workflow_and_ImportSetting_Agents_xhu.sql` (`V110 CONTINUE AFTER STAGING`).
+Prompt: `V110 BRANCH RETURN TO CALLER` / `V110 PLAN TREE CONTINUE`. Tool: `returnToCaller` on `propose_specialist_handoff`.
 
 ---
 
@@ -369,5 +369,5 @@ List pages default dock **closed** (`defaultOpen={false}`); editors default **op
 | 2026-12-07 | Editor open handoff: sessionStorage + `currentChatSessionKey` backup; auto-continue mapping ask; `localFilePath` create sets Original File (`ExternalFieldName`). |
 | 2026-12-07 | After user picks mapping plan: `apply_mapping_patch(confirmed=true)` immediately — no second Confirm Mapping Patches. |
 | 2026-12-07 | `apply_mapping_patch` saves via `SaveAppIntergrationSettingParameterExDto` (keeps HierachyNodeNameList); old UpdateSchemaMapping path wiped the JSON tree. |
-| 2026-12-08 | Multi-step Generic→Import→App Builder: after Sync, Import proposes `app-builder` when seedGoal already asked for forms/view/manage (V110 CONTINUE AFTER STAGING); no second ask. |
-| 2026-12-08 | Fix: Generic handoff LLM was rewriting Goal as Import skill description (dropped forms). `CreateHandoffAsync` now injects Original user request verbatim + `EnsureHandoffSummaryKeepsUserGoal`. Editor auto-continue branches: after Sync/Import do not re-propose mapping — hand off to App Builder when forms were requested. |
+| 2026-12-08 | Handoff keeps Original user request / trunk plan verbatim (`CreateHandoffAsync`). |
+| 2026-12-08 | Flow tree: after any Specialist branch, `propose_specialist_handoff(returnToCaller=true)` resumes the caller (incl. General) to continue the trunk. `V110 BRANCH RETURN TO CALLER`. |

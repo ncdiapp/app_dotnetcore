@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using APP.Components.Dto;
 using APP.Components.EntityDto;
 using APP.Framework;
+using APP.Framework.Plugin;
 using App.BL.AIAgent.GenericAgent.DataAnalyze;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -37,6 +38,8 @@ namespace App.BL.AIAgent.GenericAgent
         public string TargetSessionKey { get; set; } = "";
         public string TargetName { get; set; } = "";
         public string Summary { get; set; } = "";
+        /// <summary>True when resuming an existing caller chat (branch return), not opening a new Specialist.</summary>
+        public bool ReturnToCaller { get; set; }
     }
 
     /// <summary>
@@ -215,35 +218,49 @@ namespace App.BL.AIAgent.GenericAgent
             string targetSkillKey,
             string reason,
             CancellationToken ct,
-            string sourceSkillKey = null)
+            string sourceSkillKey = null,
+            bool returnToCaller = false,
+            string targetSessionKeyHint = null)
         {
             var userId = UserIdOf(identity);
             var dsId = ResolveDataSourceId(identity);
             if (userId <= 0 || dsId <= 0)
                 throw new InvalidOperationException("User identity required.");
 
-            var sourceKeySkill = string.IsNullOrWhiteSpace(sourceSkillKey)
+            var branchSkillKey = string.IsNullOrWhiteSpace(sourceSkillKey)
                 ? GeneralAgentConstants.SkillKey
                 : sourceSkillKey.Trim();
-            if (GeneralAgentConstants.IsGeneralAgentKey(sourceKeySkill))
-                sourceKeySkill = GeneralAgentConstants.SkillKey;
+            if (GeneralAgentConstants.IsGeneralAgentKey(branchSkillKey))
+                branchSkillKey = GeneralAgentConstants.SkillKey;
+
+            // Branch return: resume the existing caller chat (often General) with outcomes.
+            if (returnToCaller || GeneralAgentConstants.IsGeneralAgentKey(targetSkillKey))
+            {
+                return CreateReturnToCaller(
+                    identity,
+                    sourceSessionKey.Trim(),
+                    branchSkillKey,
+                    reason,
+                    targetSessionKeyHint,
+                    targetSkillKey);
+            }
 
             var agent = FindActiveSpecialist(dsId, targetSkillKey);
             if (agent == null)
                 throw new InvalidOperationException("Specialist agent was not found or is inactive.");
 
-            if (string.Equals(agent.SkillKey, sourceKeySkill, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(agent.SkillKey, branchSkillKey, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Cannot hand off to the same Specialist.");
 
-            var evidence = LoadEvidence(identity, sourceSessionKey, sourceKeySkill);
+            var evidence = LoadEvidence(identity, sourceSessionKey, branchSkillKey);
             var summary = await WriteHandoffSummaryAsync(identity, evidence, agent, reason, ct).ConfigureAwait(false);
             summary = EnsureHandoffSummaryKeepsUserGoal(summary, evidence);
             var targetName = string.IsNullOrWhiteSpace(agent.DisplayName) ? agent.SkillKey : agent.DisplayName.Trim();
 
-            var sourceAgentLabel = ResolveSourceAgentLabel(dsId, sourceKeySkill);
-            var sourceAgentCode = GeneralAgentConstants.IsGeneralAgentKey(sourceKeySkill)
+            var sourceAgentLabel = ResolveSourceAgentLabel(dsId, branchSkillKey);
+            var sourceAgentCode = GeneralAgentConstants.IsGeneralAgentKey(branchSkillKey)
                 ? "UniversalAgent"
-                : sourceKeySkill;
+                : branchSkillKey;
 
             var targetSessionKey = AppGenericAgentSessionBL.CreateChat(agent.SkillKey, userId, dsId);
             if (string.IsNullOrWhiteSpace(targetSessionKey))
@@ -260,7 +277,7 @@ namespace App.BL.AIAgent.GenericAgent
                 + (string.IsNullOrWhiteSpace(transferBlock) ? "" : "\n\n" + transferBlock);
 
             var sourceDetail = AppGenericAgentSessionBL.LoadBySessionKey(
-                sourceKey, sourceKeySkill, userId, dsId);
+                sourceKey, branchSkillKey, userId, dsId);
             var lastRenders = ExtractLastDataRenders(sourceDetail?.Messages);
             if (lastRenders != null && lastRenders.Count > 0)
             {
@@ -296,7 +313,7 @@ namespace App.BL.AIAgent.GenericAgent
 
             AppGenericAgentSessionBL.AppendMessage(
                 sourceSessionKey.Trim(),
-                sourceKeySkill,
+                branchSkillKey,
                 userId,
                 dsId,
                 new JObject
@@ -317,7 +334,128 @@ namespace App.BL.AIAgent.GenericAgent
                 TargetSkillKey = agent.SkillKey,
                 TargetSessionKey = targetSessionKey,
                 TargetName = targetName,
-                Summary = summary.Trim()
+                Summary = summary.Trim(),
+                ReturnToCaller = false
+            };
+        }
+
+        /// <summary>
+        /// Resume the existing caller session (General or prior Specialist) after a branch finishes.
+        /// </summary>
+        public static UniversalHandoffResult CreateReturnToCaller(
+            AppClientIdentity identity,
+            string branchSessionKey,
+            string branchSkillKey,
+            string reason,
+            string targetSessionKeyHint = null,
+            string targetSkillKeyHint = null)
+        {
+            var userId = UserIdOf(identity);
+            var dsId = ResolveDataSourceId(identity);
+            if (userId <= 0 || dsId <= 0)
+                throw new InvalidOperationException("User identity required.");
+
+            branchSessionKey = (branchSessionKey ?? "").Trim();
+            branchSkillKey = GeneralAgentConstants.IsGeneralAgentKey(branchSkillKey)
+                ? GeneralAgentConstants.SkillKey
+                : (branchSkillKey ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(branchSessionKey) || string.IsNullOrWhiteSpace(branchSkillKey))
+                throw new InvalidOperationException("Branch chat identity required.");
+
+            if (!SpecialistHandoffPlugin.TryResolveCaller(
+                    new AgentToolContext
+                    {
+                        ChatSessionKey = branchSessionKey,
+                        SkillKey = branchSkillKey,
+                        UserId = userId,
+                        DataSourceId = dsId
+                    },
+                    out var callerSkill,
+                    out var callerSession,
+                    out var callerLabel))
+            {
+                // Fallback to explicit hints from the Hand-off card.
+                callerSession = (targetSessionKeyHint ?? "").Trim();
+                callerSkill = SpecialistHandoffPlugin.NormalizeCallerSkillKey(targetSkillKeyHint);
+                callerLabel = GeneralAgentConstants.IsGeneralAgentKey(callerSkill)
+                    ? "General Agent"
+                    : ResolveSourceAgentLabel(dsId, callerSkill);
+            }
+
+            if (string.IsNullOrWhiteSpace(callerSession) || string.IsNullOrWhiteSpace(callerSkill))
+                throw new InvalidOperationException(
+                    "No caller session found to return to. Open this branch via Hand-off so sourceSessionKey is recorded.");
+
+            if (GeneralAgentConstants.IsGeneralAgentKey(callerSkill))
+                callerSkill = GeneralAgentConstants.SkillKey;
+
+            var branchLabel = ResolveSourceAgentLabel(dsId, branchSkillKey);
+            var outcomes = string.IsNullOrWhiteSpace(reason)
+                ? "Branch work completed."
+                : reason.Trim();
+
+            var evidence = LoadEvidence(identity, branchSessionKey, branchSkillKey);
+            var originalBlock = BuildOriginalUserRequestBlock(evidence);
+            var content = new StringBuilder();
+            content.AppendLine("Returned from " + branchLabel + " (branch complete).");
+            content.AppendLine();
+            content.AppendLine("Branch outcomes:");
+            content.AppendLine("- " + TrimTo(OneLine(outcomes), 800));
+            content.AppendLine();
+            if (!string.IsNullOrWhiteSpace(originalBlock))
+            {
+                content.AppendLine(originalBlock);
+                content.AppendLine();
+            }
+            content.AppendLine(
+                "Resume the trunk plan at the node before this branch. " +
+                "Decide the next clear branch (another Specialist) or finish if nothing remains. " +
+                "Do not re-do work this branch already completed. Never invent Form/Workflow/API unless the trunk asks.");
+
+            AgentDataAnalyzeCacheBL.CopySession(branchSessionKey, callerSession);
+
+            AppGenericAgentSessionBL.AppendMessage(
+                callerSession,
+                callerSkill,
+                userId,
+                dsId,
+                new JObject
+                {
+                    ["role"] = "user",
+                    ["content"] = content.ToString().Trim(),
+                    ["sourceAgent"] = GeneralAgentConstants.IsGeneralAgentKey(branchSkillKey)
+                        ? "UniversalAgent"
+                        : branchSkillKey,
+                    ["sourceSessionKey"] = branchSessionKey,
+                    ["branchReturn"] = true
+                });
+
+            AppGenericAgentSessionBL.AppendMessage(
+                branchSessionKey,
+                branchSkillKey,
+                userId,
+                dsId,
+                new JObject
+                {
+                    ["role"] = "assistant",
+                    ["content"] = "Returned to " + (string.IsNullOrWhiteSpace(callerLabel) ? "caller" : callerLabel) + ".",
+                    ["handoff"] = new JObject
+                    {
+                        ["targetSkillKey"] = callerSkill,
+                        ["targetSessionKey"] = callerSession,
+                        ["targetName"] = string.IsNullOrWhiteSpace(callerLabel) ? callerSkill : callerLabel,
+                        ["summary"] = TrimTo(OneLine(outcomes), 400),
+                        ["returnToCaller"] = true
+                    }
+                });
+
+            return new UniversalHandoffResult
+            {
+                TargetSkillKey = callerSkill,
+                TargetSessionKey = callerSession,
+                TargetName = string.IsNullOrWhiteSpace(callerLabel) ? callerSkill : callerLabel,
+                Summary = TrimTo(OneLine(outcomes), 400),
+                ReturnToCaller = true
             };
         }
 
@@ -478,6 +616,20 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             ev.GoalVerbatim = goalUserVerbatim;
+            // Prefer the richest real user ask (forms + import often lost when first/last turn is a short gate answer).
+            var bestGoal = (ev.UserRequestLines ?? new List<string>())
+                .Where(LooksLikeRealUserGoal)
+                .OrderByDescending(s => s.Length)
+                .FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(bestGoal))
+            {
+                ev.GoalVerbatim = bestGoal;
+                ev.Goal = TrimTo(OneLine(bestGoal), 400);
+            }
+            else if (!string.IsNullOrWhiteSpace(goalUserVerbatim) && LooksLikeRealUserGoal(goalUserVerbatim))
+            {
+                ev.GoalVerbatim = goalUserVerbatim;
+            }
             ev.ProvenChain = lastProvenChain ?? new List<ProvenToolStep>();
             if (ev.ProvenChain.Count > 0)
             {
@@ -811,7 +963,7 @@ namespace App.BL.AIAgent.GenericAgent
             sb.AppendLine(string.IsNullOrWhiteSpace(evidence.FinalAnswer)
                 ? "- Use only information already established in this handoff."
                 : "- Latest result: " + evidence.FinalAnswer);
-            sb.AppendLine("- Keep the full multi-step user goal (e.g. import + forms); do not drop later steps.");
+            sb.AppendLine("- Keep the full multi-step trunk plan; do not drop later steps or invent new branches.");
             return sb.ToString().Trim();
         }
 
@@ -842,10 +994,10 @@ namespace App.BL.AIAgent.GenericAgent
             if (lines.Count == 0) return "";
 
             var sb = new StringBuilder();
-            sb.AppendLine("Original user request (verbatim — keep ALL steps for multi-step goals; do not replace with specialist description):");
+            sb.AppendLine("Original user request / trunk plan (verbatim — keep ALL steps; do not replace with specialist description):");
             foreach (var line in lines)
                 sb.AppendLine(line);
-            sb.AppendLine("If this includes Form / view / manage / Transaction / Search after import: finish THIS specialist's scope, then propose_specialist_handoff to the next specialist (e.g. app-builder) — do not stop after the first step alone.");
+            sb.AppendLine("Flow-tree: THIS Specialist is one branch. When the branch is done, propose_specialist_handoff(returnToCaller=true) so the caller resumes the trunk and picks the next branch (or finishes). Never invent the next branch on this leaf.");
             return sb.ToString().Trim();
         }
 
@@ -898,6 +1050,20 @@ namespace App.BL.AIAgent.GenericAgent
                     return v.Trim();
             }
             return "";
+        }
+
+        private static bool LooksLikeRealUserGoal(string text)
+        {
+            var s = (text ?? "").Trim();
+            if (s.Length < 40) return false;
+            if (s.StartsWith("Transferred from ", StringComparison.OrdinalIgnoreCase)) return false;
+            if (s.StartsWith("Import Setting Editor is open", StringComparison.OrdinalIgnoreCase)) return false;
+            if (s.StartsWith("HostContext.mode=", StringComparison.OrdinalIgnoreCase)) return false;
+            if (s.StartsWith("Results transferred from ", StringComparison.OrdinalIgnoreCase)) return false;
+            // Specialist display names used as ask_user answers
+            if (string.Equals(s, "Import Setting Configurator Agent", StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.Equals(s, "App Builder Agent", StringComparison.OrdinalIgnoreCase)) return false;
+            return true;
         }
 
         private static string BuildFallbackSkillContentBody(ChatEvidence evidence)
@@ -1757,9 +1923,10 @@ Known inputs and constraints:
 
 Critical rules for Goal:
 - Goal MUST be the user's verbatim request from PRIMARY USER REQUEST / ALL USER REQUESTS.
-- Keep the FULL multi-step intent (e.g. import JSON AND view/manage on forms). Never drop later steps.
+- Keep the FULL multi-step trunk plan (every step the user asked). Never drop later steps.
 - NEVER replace Goal with the Specialist description, skill blurb, or what the specialist generally does.
 - Specialist description is only context for what the target can do — it is not the Goal.
+- Do not invent Form/Workflow/API as Goal steps the user did not ask for.
 
 Do not paste the raw transcript or full tool results. Mention tool names and field names only.
 If the user wants export/PDF/document of results already shown, say so: convert the transferred cached dataset / card view; do not search or query again.";

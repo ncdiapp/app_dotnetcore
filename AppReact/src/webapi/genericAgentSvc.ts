@@ -56,6 +56,7 @@ export interface UniversalHandoffResult {
     TargetSessionKey: string;
     TargetName: string;
     Summary: string;
+    ReturnToCaller?: boolean;
 }
 
 function firstValidationMessage(data: { ValidationResult?: { Items?: Array<{ Message?: string }> } } | null): string {
@@ -736,6 +737,7 @@ class GenericAgentService {
         sessionKey: string,
         targetSkillKey: string,
         reason: string,
+        opts?: { returnToCaller?: boolean; targetSessionKey?: string },
     ): Promise<UniversalHandoffResult> {
         const res = await fetch(`${BASE}/CreateSpecialistHandoff`, {
             method: 'POST',
@@ -745,6 +747,8 @@ class GenericAgentService {
                 SessionKey: sessionKey || '',
                 TargetSkillKey: targetSkillKey || '',
                 Reason: reason || '',
+                ReturnToCaller: !!opts?.returnToCaller,
+                TargetSessionKey: opts?.targetSessionKey || '',
             }),
         });
         const data = await res.json().catch(() => null);

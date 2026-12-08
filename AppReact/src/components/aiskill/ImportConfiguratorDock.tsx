@@ -21,11 +21,9 @@ export const IMPORT_CONFIG_SKILL_KEY = 'app-import-configurator';
 const EDITOR_AUTO_CONTINUE =
   'Import Setting Editor is open. ' +
   'BRANCH — if this chat ALREADY finished mapping + Synchronize (ensure_tables ok) and optional Import/Preview: ' +
-  'do NOT propose mapping plans again. Briefly confirm staging is ready. ' +
-  'If Original user request / Goal / Hand-off also asks for Form / view / manage / Transaction / Search / App UI: ' +
-  'immediately call propose_specialist_handoff(targetSkillKey=app-builder, reason=need Form/TX to view and manage imported data, ' +
-  'seedGoal=settingParameterId + GeneratedTableNameList + the form/manage wording) then STOP and wait for Hand off. ' +
-  'Do not declare the whole multi-step job done after Import Setting alone. ' +
+  'do NOT propose mapping plans again. Summarize Import Setting branch outcomes (settingParameterId + tables). ' +
+  'REQUIRED: propose_specialist_handoff(returnToCaller=true, reason=Import Setting branch complete, seedGoal=outcomes + remaining Original trunk). STOP for Return card. ' +
+  'Caller resumes the trunk plan — do NOT invent Form/Workflow/Query/API on this branch. ' +
   'BRANCH — if mapping is NOT done yet: Propose 2-3 best mapping plans via ask_user. ' +
   'Use propose_mapping suggestedAskUserOptions Display as-is (multi-line: title then one table per line like "• products — Key: id"). ' +
   'Do NOT pack tables into one comma sentence. Last option: I will configure myself in the editor. Do not offer Open Import Setting Editor again. ' +
@@ -40,7 +38,7 @@ const EDITOR_AUTO_CONTINUE =
   'If Import fails (ok=false/Error): tell the user the error and STOP — do NOT ask Preview; do NOT patch Overwrite Type during Import. ' +
   'Fix mapping (bigint from sample) then Sync forceDrop then retry Import. ' +
   'Only after Import succeeds: optionally ask Open Preview Tables. ' +
-  'After Sync (and optional Import/Preview) succeeds, if the original goal includes forms/view/manage: propose_specialist_handoff(app-builder) — do not wait for a second ask. ' +
+  'After Sync/Import/Preview: returnToCaller so the trunk continues. Never default to App Builder on this branch. ' +
   'Never auto-run Sync/Import/Preview without ask_user.';
 
 /** Fresh JSON list dock: open File MGT picker (upload or select existing) — never ask_user for path/paste. */
@@ -237,7 +235,13 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
         }
         try {
           await onOpenPreviewTablesRef.current();
-          return { ok: true, opened: true, note: 'Tables Data Preview popup opened.' };
+          return {
+            ok: true,
+            opened: true,
+            note: 'Tables Data Preview popup opened.',
+            next:
+              'Import Setting branch outcomes ready. REQUIRED: propose_specialist_handoff(returnToCaller=true, reason=Import Setting branch complete, seedGoal=outcomes + remaining trunk). Caller resumes the trunk — do not invent Form/Workflow here.',
+          };
         } catch (e: any) {
           return { ok: false, error: e?.message || 'Could not open Preview Tables.' };
         }

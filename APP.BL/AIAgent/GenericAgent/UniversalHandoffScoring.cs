@@ -78,6 +78,7 @@ namespace App.BL.AIAgent.GenericAgent
             scored = MergeScores(scored, FallbackByName(catalog, userMessage));
             scored = MergeScores(scored, FallbackByCatalog(dataSourceId, catalog, userMessage, chatHistory));
             scored = ApplyMcpApiBoost(scored, catalog, mcpApis, userMessage);
+            scored = ApplyNextStepOwnershipFilter(scored, userMessage, chatHistory);
 
             return scored
                 .Where(x => x.Score >= GeneralAgentConstants.HandoffMinScore)
@@ -151,18 +152,25 @@ namespace App.BL.AIAgent.GenericAgent
             return
                 "You score Specialist Agents for a General Agent triage step. " +
                 "Use the current user message, recent chat, and each specialist's Code, Display, Description, Tools, and Prompt. " +
-                "Score 0-100 how well THAT specialist should own the next step.\n" +
-                "90-100: user named this agent, or its tools/prompt/description are the specific capability asked for.\n" +
-                GeneralAgentConstants.HandoffMinScore + "-89: same job/domain; this specialist is a better entry than a generic helper.\n" +
+                "Score 0-100 how well THAT specialist should own the IMMEDIATE next step (not every eventual step).\n" +
+                "90-100: user named this agent, or its tools/prompt/description are the specific capability for the next step.\n" +
+                GeneralAgentConstants.HandoffMinScore + "-89: same job/domain; this specialist is the better entry for the next step.\n" +
                 "40-69: only loosely related.\n" +
-                "0-39: not a fit.\n" +
+                "0-39: not a fit for the next step.\n" +
                 "Rules:\n" +
+                "- Score ONLY who should run NEXT. Multi-step goals (import then forms, then workflow) must NOT give high scores to later specialists on this turn.\n" +
+                "- JSON / sample file → Import Setting / staging tables / JsonFileTableImport / Excel table import: " +
+                "score app-import-configurator 90-100. Score app-builder and app-api-configurator 0-25 for this turn " +
+                "(they cannot create Import Settings; forms/OpenAPI come after Import returns to General).\n" +
+                "- OpenAPI / API Provider / 3rd-party provider documents: app-api-configurator. Not Import Setting from a local JSON sample.\n" +
+                "- Transaction / Form / Search View / App package (without needing Import Setting first): app-builder.\n" +
                 "- Judge only the specialist's Code, Display, Description, Tools, MCP APIs, and Prompt against the user request.\n" +
                 "- Do not assume product or domain synonyms. Distinct specialists stay distinct unless the user's words match that specialist's own settings.\n" +
                 "- If an MCP API name (split on _ or camel case) matches the user's words, score that specialist 90-100. " +
                 "An API like Product_ForwardTimeline matches a request for product forward timeline.\n" +
                 "- A specialist that can technically query or search data is not a match unless those settings or MCP APIs describe this request.\n" +
                 "- Overlap with General Agent tools is not a reason to raise a specialist's score.\n" +
+                "- Shared words like data, json, api, form, manage, import must NOT raise unrelated specialists.\n" +
                 "- If the user asks for the SQL, query, or statement that produced the current Result/card view, score a specialist whose tools or prompt are SQL/database work at 88-95. Do not leave every specialist below threshold just because General could recap the chat.\n" +
                 "- Score every listed skillKey. Do not invent keys.\n" +
                 "Return only JSON: {\"scores\":[{\"skillKey\":\"x\",\"score\":82,\"reason\":\"one short sentence\"}]}.";
@@ -468,6 +476,192 @@ namespace App.BL.AIAgent.GenericAgent
             return byKey.Values.ToList();
         }
 
+        /// <summary>
+        /// Keep shortlist focused on who owns the IMMEDIATE next step.
+        /// Example: JSON Import Setting first → drop App Builder / API Provider even if later forms are mentioned.
+        /// </summary>
+        private static List<SpecialistHandoffCandidate> ApplyNextStepOwnershipFilter(
+            List<SpecialistHandoffCandidate> scored,
+            string userMessage,
+            List<JObject> chatHistory)
+        {
+            var list = (scored ?? new List<SpecialistHandoffCandidate>())
+                .Where(x => x != null && !string.IsNullOrWhiteSpace(x.SkillKey))
+                .ToList();
+            if (list.Count == 0) return list;
+
+            var hay = NormalizeWords(userMessage + " " + BuildRecentPlain(chatHistory, 4));
+            var importNext = IsImportSettingNextStep(hay);
+            var apiProviderNext = IsApiProviderNextStep(hay);
+            var appBuilderNext = IsAppBuilderNextStep(hay) && !importNext;
+
+            if (importNext)
+            {
+                var hasImport = false;
+                foreach (var row in list)
+                {
+                    var key = (row.SkillKey ?? "").Trim();
+                    if (string.Equals(key, "app-import-configurator", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasImport = true;
+                        if (row.Score < 90) row.Score = Math.Max(row.Score, 92);
+                        row.Reason = "Owns JSON/API/Excel Import Setting + staging for the next step.";
+                        continue;
+                    }
+                    // Later-step specialists must not appear beside Import on this turn.
+                    if (string.Equals(key, "app-builder", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, "app-configurator", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, "app-search-view-config", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, "app-api-configurator", StringComparison.OrdinalIgnoreCase))
+                    {
+                        row.Score = Math.Min(row.Score, 20);
+                        row.Reason = "Not the next step — Import Setting must be configured first; resume trunk after Import returns.";
+                    }
+                }
+                if (!hasImport)
+                {
+                    list.Add(new SpecialistHandoffCandidate
+                    {
+                        SkillKey = "app-import-configurator",
+                        Name = "Import Setting Configurator Agent",
+                        Description = "Configures JSON / API / Excel table Import Settings.",
+                        Reason = "Owns JSON/API/Excel Import Setting + staging for the next step.",
+                        Score = 94,
+                        ModelScore = 94
+                    });
+                }
+            }
+            else if (apiProviderNext && !appBuilderNext)
+            {
+                foreach (var row in list)
+                {
+                    var key = (row.SkillKey ?? "").Trim();
+                    if (string.Equals(key, "app-api-configurator", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (string.Equals(key, "app-import-configurator", StringComparison.OrdinalIgnoreCase)
+                        && !importNext)
+                    {
+                        row.Score = Math.Min(row.Score, 25);
+                        row.Reason = "Not the next step — this request is API Provider / OpenAPI, not file Import Setting.";
+                    }
+                }
+            }
+
+            return list;
+        }
+
+        private static bool IsImportSettingNextStep(string hay)
+        {
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+            // Strong Import Setting signals
+            if (hay.IndexOf("import setting", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("jsonfiletable", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("staging table", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("table import", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("excel import", StringComparison.Ordinal) >= 0) return true;
+
+            var hasJsonOrExcelSample =
+                hay.IndexOf(" json ", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("json file", StringComparison.Ordinal) >= 0
+                || hay.EndsWith(" json", StringComparison.Ordinal)
+                || hay.StartsWith("json ", StringComparison.Ordinal)
+                || hay.IndexOf(".json", StringComparison.Ordinal) >= 0
+                || hay.IndexOf(" excel ", StringComparison.Ordinal) >= 0
+                || hay.IndexOf(".xlsx", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("sample", StringComparison.Ordinal) >= 0;
+
+            var hasImportVerb =
+                hay.IndexOf(" import ", StringComparison.Ordinal) >= 0
+                || hay.StartsWith("import ", StringComparison.Ordinal)
+                || hay.IndexOf("imported", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("importing", StringComparison.Ordinal) >= 0;
+
+            // "import … from json/sample" is Import Setting next — even if forms are mentioned later.
+            if (hasImportVerb && hasJsonOrExcelSample) return true;
+            if (hasImportVerb
+                && (hay.IndexOf("live data", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("large volume", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("same json structure", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("json structure", StringComparison.Ordinal) >= 0))
+                return true;
+
+            return false;
+        }
+
+        private static bool IsApiProviderNextStep(string hay)
+        {
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+            if (hay.IndexOf("openapi", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("api provider", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("swagger", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("3rd party", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("third party", StringComparison.Ordinal) >= 0)
+                return true;
+            // Bare "api" alone is not enough — often appears in Import/Form chats.
+            return false;
+        }
+
+        private static bool IsAppBuilderNextStep(string hay)
+        {
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+            if (hay.IndexOf("transaction", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("search view", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("data model", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf(" app ", StringComparison.Ordinal) >= 0
+                && hay.IndexOf("builder", StringComparison.Ordinal) >= 0)
+                return true;
+            // Forms alone often co-occur with import; only treat as next when import is not the next step.
+            if (hay.IndexOf(" form ", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("forms", StringComparison.Ordinal) >= 0)
+                return true;
+            return false;
+        }
+
+        private static bool IsGenericTriageToken(string token)
+        {
+            switch ((token ?? "").Trim().ToLowerInvariant())
+            {
+                case "data":
+                case "file":
+                case "json":
+                case "from":
+                case "with":
+                case "this":
+                case "that":
+                case "have":
+                case "need":
+                case "also":
+                case "allow":
+                case "later":
+                case "large":
+                case "volume":
+                case "volumes":
+                case "live":
+                case "same":
+                case "based":
+                case "create":
+                case "necessary":
+                case "containing":
+                case "sample":
+                case "manage":
+                case "view":
+                case "through":
+                case "ability":
+                case "imported":
+                case "import":
+                case "forms":
+                case "form":
+                case "table":
+                case "tables":
+                case "api":
+                case "user":
+                case "profile":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private static List<SpecialistHandoffCandidate> FallbackByCatalog(
             int dataSourceId,
             List<TbSkillSetDto> catalog,
@@ -502,15 +696,20 @@ namespace App.BL.AIAgent.GenericAgent
                     reason = "This request is about the SQL/query behind the current result.";
                 }
 
+                // Loose token overlap used to pull App Builder / API Provider into Import shortlists
+                // (shared words: data, json, form, manage, api). Require stronger, longer hits.
                 var userParts = hay.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
                 var hits = 0;
                 foreach (var p in userParts)
                 {
-                    if (p.Length < 4) continue;
+                    if (p.Length < 5) continue;
+                    if (IsGenericTriageToken(p)) continue;
                     if (blob.IndexOf(p, StringComparison.Ordinal) >= 0) hits++;
                 }
-                if (hits >= 2)
+                if (hits >= 3)
                     score = Math.Max(score, 86);
+                else if (hits == 2)
+                    score = Math.Max(score, 70); // below HandoffMinScore — needs LLM/name/MCP to qualify
 
                 if (score < GeneralAgentConstants.HandoffMinScore) continue;
                 list.Add(new SpecialistHandoffCandidate

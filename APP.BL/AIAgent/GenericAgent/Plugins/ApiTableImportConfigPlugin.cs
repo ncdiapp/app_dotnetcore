@@ -956,10 +956,18 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     "Do NOT call apply_mapping_patch / ensure_tables in the same breath as Import — never change table structure while importing. " +
                     "If int overflow: ask_user to fix Overwrite Type=bigint (only columns with sample values > Int32) in the left editor or via apply_mapping_patch, " +
                     "THEN ensure_tables(forceDrop=true) to recreate columns, THEN retry test_import.";
+                // After import/preview: return to caller so the trunk plan continues (do NOT assume Form).
+                const string importOkNextTrunk =
+                    "Import Setting branch outcomes ready (settingParameterId + staging tables). " +
+                    "REQUIRED: propose_specialist_handoff(returnToCaller=true, reason=Import Setting branch complete, " +
+                    "seedGoal=settingParameterId + tables + remaining Original trunk wording). STOP for Return card. " +
+                    "Caller (usually General) resumes the trunk and picks the next branch if any. " +
+                    "Do NOT invent Form/Workflow/Query/API here unless you are the trunk owner — prefer returnToCaller.";
                 const string importOkNextPreview =
                     "Import succeeded. ONLY NOW optional ask_user: Open Preview Tables? " +
-                    "Yes → request_import_preview_tables(settingParameterId); Skip/Stop → done. " +
-                    "Never offer Preview after a failed import.";
+                    "Yes → request_import_preview_tables(settingParameterId); Skip/Stop → resume trunk plan below. " +
+                    "Never offer Preview after a failed import. " +
+                    "After Preview opens OR user skips Preview: " + importOkNextTrunk;
 
                 if (kind == ImportSettingConfigBL.KindApi)
                 {
@@ -1102,26 +1110,45 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "Host tool: open the Tables Data Preview popup on the Import Setting EDITOR (same as Preview Tables button). " +
             "Requires HostContext.mode=editor AND staging tables already synchronized (after ensure_tables). " +
             "Do NOT call if user skipped Sync. Call only after user opts in via ask_user. " +
-            "Pass settingParameterId to verify GeneratedTableNameList before opening.")]
+            "Pass settingParameterId to verify GeneratedTableNameList before opening. " +
+            "After Preview: resume Original trunk plan — hand off next Specialist only if trunk clearly needs it (never default to App Builder).")]
         public async Task<string> RequestImportPreviewTables(
             AgentToolContext context = null,
             [AgentParam("Import Setting SettingParameterId (recommended — verifies Sync first).")] int? settingParameterId = null)
         {
+            var tableNames = new List<string>();
+            int? sid = settingParameterId;
             if (settingParameterId.HasValue && settingParameterId.Value > 0)
             {
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
-                var tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList ?? new List<string>();
-                if (tables.Count == 0)
+                tableNames = dto.SchemaDataSetMappingDto?.GeneratedTableNameList ?? new List<string>();
+                if (tableNames.Count == 0)
                     return ApiIntegrationConfigBL.Fail(
                         "No synchronized staging tables to preview. " +
                         "Run Synchronize Table Structure first: import_cfg_ensure_tables. " +
                         "Do not skip Sync and jump to Preview.");
+                sid = Convert.ToInt32(dto.Id);
             }
+
+            var afterPreviewNext =
+                "Preview opened. Import Setting branch outcomes: settingParameterId="
+                + (sid.HasValue ? sid.Value.ToString() : "")
+                + " tables=[" + string.Join(", ", tableNames.Take(12)) + "]. "
+                + "REQUIRED: propose_specialist_handoff(returnToCaller=true, reason=Import Setting branch complete, "
+                + "seedGoal=settingParameterId + tables + remaining Original trunk wording). STOP for Return card. "
+                + "Caller resumes the trunk. Never invent Form/Workflow here.";
 
             var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
             if (callbacks?.OnHostTool == null)
-                return ApiIntegrationConfigBL.Ok(new { opened = false, note = "No host dock; tell the user to click Preview Tables." });
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    opened = false,
+                    settingParameterId = sid,
+                    tables = tableNames,
+                    note = "No host dock; tell the user to click Preview Tables.",
+                    next = afterPreviewNext
+                });
             var evt = new FormHostToolEvent
             {
                 RequestId = Guid.NewGuid().ToString("N"),
@@ -1131,7 +1158,16 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             try
             {
                 var result = await callbacks.OnHostTool(evt).ConfigureAwait(false);
-                return string.IsNullOrWhiteSpace(result) ? ApiIntegrationConfigBL.Fail("Empty host result.") : result;
+                if (string.IsNullOrWhiteSpace(result))
+                    return ApiIntegrationConfigBL.Fail("Empty host result.");
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    opened = true,
+                    settingParameterId = sid,
+                    tables = tableNames,
+                    host = result,
+                    next = afterPreviewNext
+                });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }

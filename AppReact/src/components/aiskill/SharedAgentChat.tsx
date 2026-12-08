@@ -247,6 +247,9 @@ interface HandoffProposal {
     reason?: string;
     description?: string;
     score?: number;
+    /** Resume existing caller chat (branch return) instead of opening a new Specialist. */
+    returnToCaller?: boolean;
+    targetSessionKey?: string;
 }
 
 interface HandoffMarker {
@@ -254,6 +257,7 @@ interface HandoffMarker {
     targetSessionKey: string;
     targetName?: string;
     summary?: string;
+    returnToCaller?: boolean;
 }
 
 interface ToolStep {
@@ -542,12 +546,16 @@ const parseHandoffProposal = (raw: unknown): HandoffProposal | null => {
     const description = o.description ?? o.Description;
     const scoreRaw = o.score ?? o.Score;
     const score = typeof scoreRaw === 'number' ? scoreRaw : Number(scoreRaw);
+    const returnToCaller = !!(o.returnToCaller ?? o.ReturnToCaller);
+    const targetSessionKey = String(o.targetSessionKey ?? o.TargetSessionKey ?? '').trim();
     return {
         targetSkillKey,
         name: String(o.name ?? o.Name ?? targetSkillKey),
         reason: reason == null ? undefined : String(reason),
         description: description == null ? undefined : String(description),
         score: Number.isFinite(score) ? score : undefined,
+        returnToCaller: returnToCaller || undefined,
+        targetSessionKey: targetSessionKey || undefined,
     };
 };
 
@@ -564,6 +572,7 @@ const parseHandoffMarker = (raw: unknown): HandoffMarker | undefined => {
         targetSessionKey,
         targetName: targetName == null ? undefined : String(targetName),
         summary: summary == null ? undefined : String(summary),
+        returnToCaller: !!(o.returnToCaller ?? o.ReturnToCaller) || undefined,
     };
 };
 
@@ -2399,6 +2408,10 @@ const SharedAgentChat: React.FC<Props> = ({
                 sessionKey,
                 proposal.targetSkillKey,
                 proposal.reason || '',
+                {
+                    returnToCaller: !!proposal.returnToCaller,
+                    targetSessionKey: proposal.targetSessionKey || '',
+                },
             );
             await resolveHandoffGate(proposal.targetSkillKey);
             const q = new URLSearchParams({
@@ -2406,9 +2419,12 @@ const SharedAgentChat: React.FC<Props> = ({
                 chat: created.TargetSessionKey,
                 handoffRun: '1',
             });
+            const tabTitle = created.ReturnToCaller
+                ? (created.TargetName || 'General Agent')
+                : (created.TargetName || proposal.name || created.TargetSkillKey);
             addTabAndNavigate(
                 `/agent-chat?${q.toString()}`,
-                created.TargetName || proposal.name || created.TargetSkillKey,
+                tabTitle,
                 {},
             );
         } catch (e: any) {
@@ -2842,7 +2858,9 @@ const SharedAgentChat: React.FC<Props> = ({
                                                     </div>
                                                     <div className="min-w-0 w-1 flex-auto">
                                                         <div className={`text-xs font-medium ${t('text_default')}`}>
-                                                            {done ? 'Handed off' : 'Hand off to a Specialist?'}
+                                                            {done
+                                                                ? (s.returnToCaller ? 'Returned' : 'Handed off')
+                                                                : (s.returnToCaller ? 'Return to caller?' : 'Hand off to a Specialist?')}
                                                         </div>
                                                         <div className={`text-sm mt-0.5 ${t('text_default')}`}>{s.name || s.targetSkillKey}</div>
                                                         {s.score != null && (
@@ -2872,7 +2890,7 @@ const SharedAgentChat: React.FC<Props> = ({
                                                             onClick={() => { void confirmHandoff(s); }}
                                                         >
                                                             {busy ? <i className="fa-solid fa-spinner fa-spin mr-1" aria-hidden /> : null}
-                                                            Hand off
+                                                            {s.returnToCaller ? 'Return' : 'Hand off'}
                                                         </button>
                                                     )}
                                                 </div>

@@ -1902,7 +1902,9 @@ public class SharedAgentController : SecureBaseController
                 request.TargetSkillKey,
                 request.Reason,
                 ct,
-                request.SkillKey?.Trim()).ConfigureAwait(false);
+                request.SkillKey?.Trim(),
+                request.ReturnToCaller,
+                request.TargetSessionKey?.Trim()).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -2007,4 +2009,8 @@ public class UniversalHandoffRequest
     public string SessionKey { get; set; }
     public string TargetSkillKey { get; set; }
     public string Reason { get; set; }
+    /// <summary>When true, resume the existing caller chat (branch return) instead of creating a new Specialist.</summary>
+    public bool ReturnToCaller { get; set; }
+    /// <summary>Existing caller session key when ReturnToCaller is true.</summary>
+    public string TargetSessionKey { get; set; }
 }
