@@ -289,12 +289,13 @@ Contract / applier: `WorkflowContractCatalog` + `WorkflowChangeSet` (`CreatableA
 
 Treat the original user request as the **trunk plan**. Each Specialist is one **branch**.
 
-1. Handoff `seedGoal` must keep the **full** trunk wording (never replace with the specialist skill blurb).
-2. Specialist finishes its branch, then `propose_specialist_handoff(returnToCaller=true)` so the **caller** (General or prior Specialist) resumes.
-3. Caller re-reads the trunk and opens the next branch only when clearly needed (Form/TX, Workflow, API, Query, …) — or finishes.
-4. Never invent the next branch on a leaf. Never hand off to App Builder for Import pick/create/mapping failures.
+1. Multi-step asks: General shows a **trunk plan card** (`trunk_plan` OnStep + `confirm_trunk_plan` ask_user) before Specialist Hand-off; Approve then offers Step 1 only.
+2. Handoff `seedGoal` must keep the **full** trunk wording (never replace with the specialist skill blurb).
+3. Specialist finishes its branch, then `propose_specialist_handoff(returnToCaller=true)` so the **caller** (General or prior Specialist) resumes; caller session advances persisted `trunkPlan` and shows remaining steps.
+4. Caller re-reads the trunk and opens the next branch only when clearly needed (Form/TX, Workflow, API, Query, …) — or finishes.
+5. Never invent the next branch on a leaf. Never hand off to App Builder for Import pick/create/mapping failures.
 
-Prompt: `V110 BRANCH RETURN TO CALLER` / `V110 PLAN TREE CONTINUE`. Tool: `returnToCaller` on `propose_specialist_handoff`.
+Prompt: `V110 BRANCH RETURN TO CALLER` / `V110 PLAN TREE CONTINUE`. Tool: `returnToCaller` on `propose_specialist_handoff`. Helpers: `UniversalTrunkPlanBL`.
 
 ---
 
@@ -371,3 +372,4 @@ List pages default dock **closed** (`defaultOpen={false}`); editors default **op
 | 2026-12-07 | `apply_mapping_patch` saves via `SaveAppIntergrationSettingParameterExDto` (keeps HierachyNodeNameList); old UpdateSchemaMapping path wiped the JSON tree. |
 | 2026-12-08 | Handoff keeps Original user request / trunk plan verbatim (`CreateHandoffAsync`). |
 | 2026-12-08 | Flow tree: after any Specialist branch, `propose_specialist_handoff(returnToCaller=true)` resumes the caller (incl. General) to continue the trunk. `V110 BRANCH RETURN TO CALLER`. |
+| 2026-12-08 | Multi-step: trunk plan HITL before Step-1 Hand-off (`UniversalTrunkPlanBL` + `trunk_plan` UI card); return advances persisted `trunkPlan`. |

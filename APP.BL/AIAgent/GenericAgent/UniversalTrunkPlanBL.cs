@@ -1,0 +1,566 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using APP.Components.Dto;
+using APP.Components.EntityDto;
+using Microsoft.SemanticKernel;
+using Microsoft.SemanticKernel.ChatCompletion;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace App.BL.AIAgent.GenericAgent
+{
+    internal sealed class TrunkPlanStep
+    {
+        public int Index { get; set; }
+        public string Title { get; set; } = "";
+        public string Detail { get; set; } = "";
+        /// <summary>Specialist SkillKey, __general_agent__, or empty for passive steps (return/finish).</summary>
+        public string OwnerSkillKey { get; set; } = "";
+        public string OwnerName { get; set; } = "";
+        public string DoneWhen { get; set; } = "";
+        /// <summary>return | specialist | finish</summary>
+        public string Kind { get; set; } = "specialist";
+    }
+
+    internal sealed class TrunkPlan
+    {
+        public string Title { get; set; } = "Plan";
+        public string Summary { get; set; } = "";
+        public int CurrentStepIndex { get; set; }
+        public List<TrunkPlanStep> Steps { get; set; } = new List<TrunkPlanStep>();
+
+        public TrunkPlanStep Step1Specialist =>
+            Steps?.FirstOrDefault(s =>
+                string.Equals(s.Kind, "specialist", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(s.OwnerSkillKey)
+                && !GeneralAgentConstants.IsGeneralAgentKey(s.OwnerSkillKey));
+    }
+
+    /// <summary>
+    /// Builds a multi-step trunk plan for General Agent before Specialist hand-off.
+    /// Known templates (Import→Forms) are deterministic; other multi-step asks may use a short LLM call.
+    /// </summary>
+    internal static class UniversalTrunkPlanBL
+    {
+        public const string ApproveMarker = "[approve_trunk_plan]";
+        public const string PlanContextKey = "confirm_trunk_plan";
+        public const string StepEventType = "trunk_plan";
+
+        public static bool LooksMultiStep(string userMessage, List<JObject> chatHistory = null)
+        {
+            var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+            if (IsImportThenForms(hay)) return true;
+            if (IsImportThenWorkflow(hay)) return true;
+            // Generic: two distinct capability verbs
+            var n = 0;
+            if (HasImportSignal(hay)) n++;
+            if (HasFormsSignal(hay)) n++;
+            if (HasWorkflowSignal(hay)) n++;
+            if (HasApiProviderSignal(hay)) n++;
+            return n >= 2;
+        }
+
+        public static async Task<TrunkPlan> TryBuildAsync(
+            string userMessage,
+            List<JObject> chatHistory,
+            List<SpecialistHandoffCandidate> shortlist,
+            Kernel kernel,
+            CancellationToken ct)
+        {
+            var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
+            if (IsImportThenForms(hay))
+                return BuildImportThenFormsPlan();
+            if (IsImportThenWorkflow(hay))
+                return BuildImportThenWorkflowPlan();
+
+            if (!LooksMultiStep(userMessage, chatHistory))
+                return null;
+
+            var fromLlm = await TryBuildWithLlmAsync(userMessage, chatHistory, shortlist, kernel, ct)
+                .ConfigureAwait(false);
+            if (fromLlm != null && fromLlm.Steps != null && fromLlm.Steps.Count >= 2)
+                return fromLlm;
+
+            // Fallback: shortlist step1 + return + optional later from signals
+            if (shortlist == null || shortlist.Count == 0) return null;
+            var first = shortlist[0];
+            var plan = new TrunkPlan
+            {
+                Title = "Proposed plan",
+                Summary = "Do the next Specialist step first, then return here to continue.",
+                CurrentStepIndex = 0
+            };
+            plan.Steps.Add(new TrunkPlanStep
+            {
+                Index = 0,
+                Title = first.Name,
+                Detail = first.Reason ?? first.Description ?? "",
+                OwnerSkillKey = first.SkillKey,
+                OwnerName = first.Name,
+                DoneWhen = "Specialist branch finishes and returns.",
+                Kind = "specialist"
+            });
+            plan.Steps.Add(new TrunkPlanStep
+            {
+                Index = 1,
+                Title = "Return to General Agent",
+                Detail = "Bring back outcomes; resume the trunk plan.",
+                OwnerSkillKey = GeneralAgentConstants.SkillKey,
+                OwnerName = "General Agent",
+                DoneWhen = "Caller chat resumes.",
+                Kind = "return"
+            });
+            if (HasFormsSignal(hay))
+            {
+                plan.Steps.Add(new TrunkPlanStep
+                {
+                    Index = 2,
+                    Title = "App Builder — Forms",
+                    Detail = "View / manage data on Transaction / Form / Search.",
+                    OwnerSkillKey = "app-builder",
+                    OwnerName = "App Builder Agent",
+                    DoneWhen = "Forms ready for the imported (or existing) data.",
+                    Kind = "specialist"
+                });
+            }
+            Renumber(plan);
+            return plan.Steps.Count >= 2 ? plan : null;
+        }
+
+        public static bool ShouldShowPlanGate(TrunkPlan plan, List<SpecialistHandoffCandidate> shortlist)
+        {
+            if (plan?.Steps == null || plan.Steps.Count < 2) return false;
+            // Single specialist and no later specialist/return beyond one leaf → skip
+            var specialistSteps = plan.Steps.Count(s =>
+                string.Equals(s.Kind, "specialist", StringComparison.OrdinalIgnoreCase));
+            if (specialistSteps <= 1 && plan.Steps.All(s =>
+                    string.Equals(s.Kind, "specialist", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(s.Kind, "finish", StringComparison.OrdinalIgnoreCase)))
+            {
+                // Import-only finish: 1 specialist + finish still worth showing if multi-step wording
+                // Plan with return + later specialist → always show
+            }
+            if (specialistSteps >= 2) return true;
+            if (plan.Steps.Any(s => string.Equals(s.Kind, "return", StringComparison.OrdinalIgnoreCase))
+                && specialistSteps >= 1)
+                return true;
+            return false;
+        }
+
+        public static List<SpecialistHandoffCandidate> FilterShortlistToStep1(
+            List<SpecialistHandoffCandidate> shortlist,
+            TrunkPlan plan)
+        {
+            var step1 = plan?.Step1Specialist;
+            if (step1 == null || string.IsNullOrWhiteSpace(step1.OwnerSkillKey))
+                return shortlist ?? new List<SpecialistHandoffCandidate>();
+            var key = step1.OwnerSkillKey.Trim();
+            var hit = (shortlist ?? new List<SpecialistHandoffCandidate>())
+                .Where(c => c != null && string.Equals(c.SkillKey, key, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (hit.Count > 0) return hit;
+            return new List<SpecialistHandoffCandidate>
+            {
+                new SpecialistHandoffCandidate
+                {
+                    SkillKey = key,
+                    Name = string.IsNullOrWhiteSpace(step1.OwnerName) ? key : step1.OwnerName,
+                    Description = step1.Detail ?? "",
+                    Reason = step1.Detail ?? "Step 1 of the approved trunk plan.",
+                    Score = 95,
+                    ModelScore = 95
+                }
+            };
+        }
+
+        public static string ToStepEventJson(TrunkPlan plan)
+        {
+            return JsonConvert.SerializeObject(plan, new JsonSerializerSettings
+            {
+                NullValueHandling = NullValueHandling.Ignore
+            });
+        }
+
+        public static TrunkPlan TryParse(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            try
+            {
+                return JsonConvert.DeserializeObject<TrunkPlan>(json);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static bool IsApproveChoice(AgentAskUserResponse response)
+        {
+            if (response == null || response.Cancelled) return false;
+            if (response.SelectedIds != null)
+            {
+                foreach (var id in response.SelectedIds)
+                {
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    if (id.IndexOf("approve_trunk_plan", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                    if (id.Equals("approve", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            var text = response.FreeText ?? "";
+            return text.IndexOf("approve_trunk_plan", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("approve plan", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>Latest trunkPlan attached to any message in the General (caller) session.</summary>
+        public static TrunkPlan TryFindLatest(IEnumerable<JObject> messages)
+        {
+            TrunkPlan latest = null;
+            if (messages == null) return null;
+            foreach (var m in messages)
+            {
+                if (m == null) continue;
+                var token = m["trunkPlan"] ?? m["TrunkPlan"];
+                if (token == null || token.Type == JTokenType.Null) continue;
+                try
+                {
+                    var plan = token.ToObject<TrunkPlan>();
+                    if (plan?.Steps != null && plan.Steps.Count > 0)
+                        latest = plan;
+                }
+                catch
+                {
+                    // ignore corrupt plan blobs
+                }
+            }
+            return latest;
+        }
+
+        /// <summary>
+        /// After a Specialist returns: advance past the completed specialist (+ following return node).
+        /// </summary>
+        public static TrunkPlan AdvanceAfterBranchReturn(TrunkPlan plan, string completedBranchSkillKey)
+        {
+            if (plan?.Steps == null || plan.Steps.Count == 0) return plan;
+            var clone = Clone(plan);
+            var key = (completedBranchSkillKey ?? "").Trim();
+            var start = Math.Max(0, clone.CurrentStepIndex);
+            var match = -1;
+            for (var i = start; i < clone.Steps.Count; i++)
+            {
+                var s = clone.Steps[i];
+                if (!string.Equals(s.Kind, "specialist", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (string.IsNullOrWhiteSpace(key)
+                    || string.Equals(s.OwnerSkillKey, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    match = i;
+                    break;
+                }
+            }
+            if (match < 0)
+            {
+                // Already past this branch — keep pointer; still skip a pending return after current
+                match = start - 1;
+            }
+
+            var next = match + 1;
+            if (next < clone.Steps.Count
+                && string.Equals(clone.Steps[next].Kind, "return", StringComparison.OrdinalIgnoreCase))
+                next++;
+            if (next > clone.Steps.Count) next = clone.Steps.Count;
+            clone.CurrentStepIndex = next;
+            return clone;
+        }
+
+        public static string FormatRemaining(TrunkPlan plan)
+        {
+            if (plan?.Steps == null || plan.Steps.Count == 0) return "";
+            var sb = new StringBuilder();
+            sb.AppendLine("Remaining trunk plan (" + (string.IsNullOrWhiteSpace(plan.Title) ? "Plan" : plan.Title.Trim()) + "):");
+            var cur = Math.Max(0, plan.CurrentStepIndex);
+            if (cur >= plan.Steps.Count)
+            {
+                sb.AppendLine("- (all steps complete — finish unless the user asks for more)");
+                return sb.ToString().TrimEnd();
+            }
+            for (var i = cur; i < plan.Steps.Count; i++)
+            {
+                var s = plan.Steps[i];
+                var label = string.IsNullOrWhiteSpace(s.Title) ? ("Step " + (i + 1)) : s.Title.Trim();
+                var owner = string.IsNullOrWhiteSpace(s.OwnerName) ? s.OwnerSkillKey : s.OwnerName;
+                sb.Append("- ").Append(label);
+                if (!string.IsNullOrWhiteSpace(owner))
+                    sb.Append(" — ").Append(owner.Trim());
+                if (!string.IsNullOrWhiteSpace(s.Kind))
+                    sb.Append(" [").Append(s.Kind.Trim()).Append("]");
+                sb.AppendLine();
+            }
+            return sb.ToString().TrimEnd();
+        }
+
+        public static TrunkPlan Clone(TrunkPlan plan)
+        {
+            if (plan == null) return null;
+            try
+            {
+                return JsonConvert.DeserializeObject<TrunkPlan>(JsonConvert.SerializeObject(plan));
+            }
+            catch
+            {
+                return plan;
+            }
+        }
+
+        private static TrunkPlan BuildImportThenFormsPlan()
+        {
+            var plan = new TrunkPlan
+            {
+                Title = "Import data, then manage on forms",
+                Summary = "Configure Import Setting first, return here, then build Forms to view and manage the data.",
+                CurrentStepIndex = 0,
+                Steps = new List<TrunkPlanStep>
+                {
+                    new TrunkPlanStep
+                    {
+                        Index = 0,
+                        Title = "Import Setting",
+                        Detail = "Sample JSON → mapping → synchronize staging tables → optional test import / preview.",
+                        OwnerSkillKey = "app-import-configurator",
+                        OwnerName = "Import Setting Configurator Agent",
+                        DoneWhen = "Staging tables ready (and sample import if you choose).",
+                        Kind = "specialist"
+                    },
+                    new TrunkPlanStep
+                    {
+                        Index = 1,
+                        Title = "Return to General Agent",
+                        Detail = "Bring back settingParameterId and table names; resume this plan.",
+                        OwnerSkillKey = GeneralAgentConstants.SkillKey,
+                        OwnerName = "General Agent",
+                        DoneWhen = "Caller chat resumes with Import outcomes.",
+                        Kind = "return"
+                    },
+                    new TrunkPlanStep
+                    {
+                        Index = 2,
+                        Title = "Forms to view & manage data",
+                        Detail = "Transaction / Form / Search so you can view, manage, and manipulate imported data.",
+                        OwnerSkillKey = "app-builder",
+                        OwnerName = "App Builder Agent",
+                        DoneWhen = "Forms ready on the imported tables.",
+                        Kind = "specialist"
+                    },
+                    new TrunkPlanStep
+                    {
+                        Index = 3,
+                        Title = "Done",
+                        Detail = "Optional later: Workflow schedule, more imports, or analysis — say what you need.",
+                        OwnerSkillKey = "",
+                        OwnerName = "",
+                        DoneWhen = "User is satisfied or asks for another branch.",
+                        Kind = "finish"
+                    }
+                }
+            };
+            return plan;
+        }
+
+        private static TrunkPlan BuildImportThenWorkflowPlan()
+        {
+            return new TrunkPlan
+            {
+                Title = "Import Setting, then Workflow",
+                Summary = "Configure Import Setting, return here, then bind Workflow (66/76/71).",
+                CurrentStepIndex = 0,
+                Steps = new List<TrunkPlanStep>
+                {
+                    new TrunkPlanStep
+                    {
+                        Index = 0,
+                        Title = "Import Setting",
+                        Detail = "Sample → mapping → staging tables.",
+                        OwnerSkillKey = "app-import-configurator",
+                        OwnerName = "Import Setting Configurator Agent",
+                        DoneWhen = "Import Setting + staging ready.",
+                        Kind = "specialist"
+                    },
+                    new TrunkPlanStep
+                    {
+                        Index = 1,
+                        Title = "Return to General Agent",
+                        Detail = "Resume trunk with setting ids.",
+                        OwnerSkillKey = GeneralAgentConstants.SkillKey,
+                        OwnerName = "General Agent",
+                        DoneWhen = "Caller resumes.",
+                        Kind = "return"
+                    },
+                    new TrunkPlanStep
+                    {
+                        Index = 2,
+                        Title = "Workflow",
+                        Detail = "Schedule / bind Import tasks (Type 66 / 76 / 71).",
+                        OwnerSkillKey = "app-workflow-configurator",
+                        OwnerName = "Workflow Configurator Agent",
+                        DoneWhen = "Workflow bound to the Import Setting.",
+                        Kind = "specialist"
+                    }
+                }
+            };
+        }
+
+        private static async Task<TrunkPlan> TryBuildWithLlmAsync(
+            string userMessage,
+            List<JObject> chatHistory,
+            List<SpecialistHandoffCandidate> shortlist,
+            Kernel kernel,
+            CancellationToken ct)
+        {
+            if (kernel == null) return null;
+            try
+            {
+                var chat = kernel.GetRequiredService<IChatCompletionService>();
+                var prompt = new ChatHistory();
+                prompt.AddSystemMessage(
+                    "You write a short trunk plan for a General Agent before Specialist hand-off. " +
+                    "Return ONLY JSON: {\"title\":\"\",\"summary\":\"\",\"steps\":[{\"title\":\"\",\"detail\":\"\"," +
+                    "\"ownerSkillKey\":\"app-import-configurator|app-builder|app-workflow-configurator|app-api-configurator|__general_agent__|empty\"," +
+                    "\"ownerName\":\"\",\"doneWhen\":\"\",\"kind\":\"specialist|return|finish\"}]}. " +
+                    "2-4 steps. First actionable specialist step first. Include a return-to-General step between specialist branches. " +
+                    "Do not invent specialists not listed. Prefer known keys: app-import-configurator, app-builder, " +
+                    "app-workflow-configurator, app-api-configurator, __general_agent__.");
+                var allowed = string.Join(", ",
+                    (shortlist ?? new List<SpecialistHandoffCandidate>()).Select(c => c.SkillKey + " (" + c.Name + ")"));
+                prompt.AddUserMessage(
+                    "Allowed specialists: " + (string.IsNullOrWhiteSpace(allowed) ? "(catalog defaults)" : allowed) +
+                    "\n\nUser request:\n" + (userMessage ?? "") +
+                    "\n\nRecent chat:\n" + RecentPlain(chatHistory, 4));
+                var raw = await chat.GetChatMessageContentAsync(prompt, cancellationToken: ct).ConfigureAwait(false);
+                return ParseLlmPlan(raw?.Content);
+            }
+            catch (Exception ex)
+            {
+                SwallowLog.Write(ex, "Universal trunk plan LLM failed");
+                return null;
+            }
+        }
+
+        private static TrunkPlan ParseLlmPlan(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            var raw = text.Trim();
+            var fence = Regex.Match(raw, @"```(?:json)?\s*([\s\S]*?)```", RegexOptions.IgnoreCase);
+            if (fence.Success) raw = fence.Groups[1].Value.Trim();
+            var start = raw.IndexOf('{');
+            var end = raw.LastIndexOf('}');
+            if (start < 0 || end <= start) return null;
+            try
+            {
+                var obj = JObject.Parse(raw.Substring(start, end - start + 1));
+                var plan = new TrunkPlan
+                {
+                    Title = (obj.Value<string>("title") ?? "Proposed plan").Trim(),
+                    Summary = (obj.Value<string>("summary") ?? "").Trim(),
+                    CurrentStepIndex = 0
+                };
+                var arr = obj["steps"] as JArray;
+                if (arr == null) return null;
+                var i = 0;
+                foreach (var t in arr.OfType<JObject>())
+                {
+                    var kind = (t.Value<string>("kind") ?? "specialist").Trim().ToLowerInvariant();
+                    if (kind != "specialist" && kind != "return" && kind != "finish")
+                        kind = "specialist";
+                    plan.Steps.Add(new TrunkPlanStep
+                    {
+                        Index = i++,
+                        Title = (t.Value<string>("title") ?? "").Trim(),
+                        Detail = (t.Value<string>("detail") ?? "").Trim(),
+                        OwnerSkillKey = (t.Value<string>("ownerSkillKey") ?? "").Trim(),
+                        OwnerName = (t.Value<string>("ownerName") ?? "").Trim(),
+                        DoneWhen = (t.Value<string>("doneWhen") ?? "").Trim(),
+                        Kind = kind
+                    });
+                }
+                Renumber(plan);
+                return plan.Steps.Count >= 2 ? plan : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void Renumber(TrunkPlan plan)
+        {
+            if (plan?.Steps == null) return;
+            for (var i = 0; i < plan.Steps.Count; i++)
+                plan.Steps[i].Index = i;
+        }
+
+        private static bool IsImportThenForms(string hay) =>
+            HasImportSignal(hay) && HasFormsSignal(hay);
+
+        private static bool IsImportThenWorkflow(string hay) =>
+            HasImportSignal(hay) && HasWorkflowSignal(hay) && !HasFormsSignal(hay);
+
+        private static bool HasImportSignal(string hay) =>
+            hay.IndexOf("import setting", StringComparison.Ordinal) >= 0
+            || hay.IndexOf("staging table", StringComparison.Ordinal) >= 0
+            || ((hay.IndexOf(" import ", StringComparison.Ordinal) >= 0
+                    || hay.StartsWith("import ", StringComparison.Ordinal)
+                    || hay.IndexOf("imported", StringComparison.Ordinal) >= 0)
+                && (hay.IndexOf("json", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("excel", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("sample", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("live data", StringComparison.Ordinal) >= 0));
+
+        private static bool HasFormsSignal(string hay) =>
+            hay.IndexOf(" form ", StringComparison.Ordinal) >= 0
+            || hay.IndexOf("forms", StringComparison.Ordinal) >= 0
+            || hay.IndexOf("transaction", StringComparison.Ordinal) >= 0
+            || hay.IndexOf("search view", StringComparison.Ordinal) >= 0
+            || ((hay.IndexOf("view", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("manage", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("manipulate", StringComparison.Ordinal) >= 0)
+                && hay.IndexOf("import", StringComparison.Ordinal) >= 0);
+
+        private static bool HasWorkflowSignal(string hay) =>
+            hay.IndexOf("workflow", StringComparison.Ordinal) >= 0
+            || hay.IndexOf("schedule", StringComparison.Ordinal) >= 0
+            || hay.IndexOf("batch job", StringComparison.Ordinal) >= 0;
+
+        private static bool HasApiProviderSignal(string hay) =>
+            hay.IndexOf("openapi", StringComparison.Ordinal) >= 0
+            || hay.IndexOf("api provider", StringComparison.Ordinal) >= 0
+            || hay.IndexOf("swagger", StringComparison.Ordinal) >= 0;
+
+        private static string Normalize(string text)
+        {
+            var s = Regex.Replace((text ?? "").ToLowerInvariant(), @"[^a-z0-9\u4e00-\u9fff]+", " ");
+            return Regex.Replace(s, @"\s+", " ").Trim();
+        }
+
+        private static string RecentPlain(List<JObject> chatHistory, int take)
+        {
+            if (chatHistory == null || chatHistory.Count == 0) return "";
+            return string.Join(" ", chatHistory
+                .Skip(Math.Max(0, chatHistory.Count - Math.Max(1, take)))
+                .Select(m =>
+                {
+                    if (m == null) return "";
+                    var c = m["content"];
+                    if (c == null || c.Type == JTokenType.Null) return "";
+                    if (c.Type == JTokenType.String) return c.ToString();
+                    return c.ToString();
+                }));
+        }
+    }
+}

@@ -62,7 +62,9 @@ type StoredChatMessage = {
     HandoffStayHere?: boolean;
     sourceAgent?: string;
     SourceAgent?: string;
-}; 
+    trunkPlan?: unknown;
+    TrunkPlan?: unknown;
+};
 
 /** Normalize persisted Ui/Layout to DataRenderPanel keys (server often stores Layout in Ui, e.g. "cards"). */
 const normalizeStoredRenderUi = (uiRaw: string, layoutRaw: string): string => {
@@ -234,11 +236,30 @@ interface ChatMessage {
     handoffProposals?: HandoffProposal[];
     handoff?: HandoffMarker;
     handoffStayHere?: boolean;
+    /** Multi-step trunk plan (approve before Step-1 hand-off). */
+    trunkPlan?: TrunkPlanView;
     /** Read-only ask_user question bubble (controls dismissed). */
     askUserSummary?: boolean;
     /** Read-only ask_user answer bubble on the user side. */
     askUserAnswer?: boolean;
     sourceAgent?: string;
+}
+
+interface TrunkPlanStepView {
+    index: number;
+    title: string;
+    detail?: string;
+    ownerSkillKey?: string;
+    ownerName?: string;
+    doneWhen?: string;
+    kind?: string;
+}
+
+interface TrunkPlanView {
+    title: string;
+    summary?: string;
+    currentStepIndex: number;
+    steps: TrunkPlanStepView[];
 }
 
 interface HandoffProposal {
@@ -582,6 +603,62 @@ const parseStoredHandoffProposals = (stored: StoredChatMessage): HandoffProposal
     const list = raw.map(parseHandoffProposal).filter((x): x is HandoffProposal => !!x);
     return list.length > 0 ? list : undefined;
 };
+
+const parseTrunkPlan = (raw: unknown): TrunkPlanView | undefined => {
+    if (!raw) return undefined;
+    let o: Record<string, unknown> | null = null;
+    if (typeof raw === 'string') {
+        try { o = JSON.parse(raw) as Record<string, unknown>; } catch { return undefined; }
+    } else if (typeof raw === 'object') {
+        o = raw as Record<string, unknown>;
+    }
+    if (!o) return undefined;
+    const stepsRaw = o.steps ?? o.Steps;
+    if (!Array.isArray(stepsRaw) || stepsRaw.length === 0) return undefined;
+    const steps: TrunkPlanStepView[] = stepsRaw.map((s, i) => {
+        const step = (s && typeof s === 'object') ? s as Record<string, unknown> : {};
+        const indexRaw = step.index ?? step.Index ?? i;
+        const index = typeof indexRaw === 'number' ? indexRaw : Number(indexRaw);
+        return {
+            index: Number.isFinite(index) ? index : i,
+            title: String(step.title ?? step.Title ?? `Step ${i + 1}`).trim() || `Step ${i + 1}`,
+            detail: (() => {
+                const d = step.detail ?? step.Detail;
+                return d == null || !String(d).trim() ? undefined : String(d).trim();
+            })(),
+            ownerSkillKey: (() => {
+                const k = step.ownerSkillKey ?? step.OwnerSkillKey;
+                return k == null || !String(k).trim() ? undefined : String(k).trim();
+            })(),
+            ownerName: (() => {
+                const n = step.ownerName ?? step.OwnerName;
+                return n == null || !String(n).trim() ? undefined : String(n).trim();
+            })(),
+            doneWhen: (() => {
+                const d = step.doneWhen ?? step.DoneWhen;
+                return d == null || !String(d).trim() ? undefined : String(d).trim();
+            })(),
+            kind: (() => {
+                const k = step.kind ?? step.Kind;
+                return k == null || !String(k).trim() ? undefined : String(k).trim().toLowerCase();
+            })(),
+        };
+    });
+    const curRaw = o.currentStepIndex ?? o.CurrentStepIndex ?? 0;
+    const currentStepIndex = typeof curRaw === 'number' ? curRaw : Number(curRaw);
+    return {
+        title: String(o.title ?? o.Title ?? 'Plan').trim() || 'Plan',
+        summary: (() => {
+            const s = o.summary ?? o.Summary;
+            return s == null || !String(s).trim() ? undefined : String(s).trim();
+        })(),
+        currentStepIndex: Number.isFinite(currentStepIndex) ? currentStepIndex : 0,
+        steps,
+    };
+};
+
+const parseStoredTrunkPlan = (stored: StoredChatMessage): TrunkPlanView | undefined =>
+    parseTrunkPlan(stored.trunkPlan ?? stored.TrunkPlan);
 
 const findSkillKeyInValue = (v: unknown, depth = 0): string | undefined => {
     if (depth > 4 || v == null) return undefined;
@@ -1092,6 +1169,29 @@ const SharedAgentChat: React.FC<Props> = ({
                     }];
                 });
             };
+            if (s.Type === 'trunk_plan') {
+                const plan = parseTrunkPlan((() => {
+                    try { return s.Details ? JSON.parse(s.Details) : null; } catch { return null; }
+                })());
+                if (!plan) return;
+                setMessages(prev => {
+                    const last = prev[prev.length - 1];
+                    if (last?.role === 'assistant' && (last.isStreaming || isRunningRef.current)) {
+                        return [...prev.slice(0, -1), {
+                            ...last,
+                            trunkPlan: plan,
+                            isStreaming: true,
+                        }];
+                    }
+                    return [...prev, {
+                        role: 'assistant' as const,
+                        content: '',
+                        trunkPlan: plan,
+                        isStreaming: true,
+                    }];
+                });
+                return;
+            }
             if (s.Type === 'handoff_proposal') {
                 const proposal = parseHandoffProposal((() => {
                     try { return s.Details ? JSON.parse(s.Details) : null; } catch { return null; }
@@ -1796,6 +1896,7 @@ const SharedAgentChat: React.FC<Props> = ({
                                     handoffProposals: parseStoredHandoffProposals(storedMsg),
                                     handoff: parseHandoffMarker(storedMsg.handoff ?? storedMsg.Handoff),
                                     handoffStayHere: !!(storedMsg.handoffStayHere ?? storedMsg.HandoffStayHere),
+                                    trunkPlan: parseStoredTrunkPlan(storedMsg),
                                     askUserSummary: isAskSummary || undefined,
                                 });
                             }
@@ -2802,7 +2903,10 @@ const SharedAgentChat: React.FC<Props> = ({
                         const hasFollowups = m.role === 'assistant' && !m.isStreaming
                             && turnHasAnalysis && split.followups.length > 0;
                         const largeOpen = hasRenders && m.dataRenders!.some(dr => placeRender(dr).panel);
-                        if (!showBubble && !hasRenders && !hasFollowups && !showThinking) return null;
+                        const hasTrunkPlan = m.role === 'assistant' && (m.trunkPlan?.steps?.length ?? 0) > 0;
+                        const hasHandoffCards = m.role === 'assistant'
+                            && ((m.handoffProposals?.length ?? 0) > 0 || !!m.handoff);
+                        if (!showBubble && !hasRenders && !hasFollowups && !showThinking && !hasTrunkPlan && !hasHandoffCards) return null;
                         return (
                         <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                             <div className={m.role === 'user' ? 'max-w-xl' : 'w-full min-w-0 flex flex-col gap-2'}>
@@ -2840,6 +2944,85 @@ const SharedAgentChat: React.FC<Props> = ({
                                         )}
                                         {m.isStreaming && !largeOpen && <span className="inline-block w-0.5 h-4 ml-0.5 align-middle animate-pulse">|</span>}
                                     </div>
+                            )}
+                            {hasTrunkPlan && m.trunkPlan && (
+                                <div className={`w-full max-w-xl rounded-[8px] border px-3 py-2.5 ${theme.mainContentSection} ${regionBorder}`}>
+                                    <div className="flex items-start gap-2 mb-2">
+                                        <div className={`w-7 h-7 rounded-[4px] flex items-center justify-center shrink-0 ${theme.button_default}`}>
+                                            <i className="fa-solid fa-diagram-project" aria-hidden />
+                                        </div>
+                                        <div className="min-w-0 w-1 flex-auto">
+                                            <div className={`text-xs font-medium ${t('text_default')}`}>Trunk plan</div>
+                                            <div className={`text-sm mt-0.5 ${t('text_default')}`}>{m.trunkPlan.title}</div>
+                                            {m.trunkPlan.summary && (
+                                                <div className={`text-xs mt-1 ${theme.label}`}>{m.trunkPlan.summary}</div>
+                                            )}
+                                            <div className={`text-xs mt-1 ${theme.label}`}>
+                                                Approve this plan first, then Hand off Step 1.
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-col">
+                                        {m.trunkPlan.steps.map((step, si) => {
+                                            const cur = m.trunkPlan!.currentStepIndex;
+                                            const done = step.index < cur;
+                                            const current = step.index === cur;
+                                            const kind = (step.kind || '').toLowerCase();
+                                            const icon = kind === 'return'
+                                                ? 'fa-solid fa-rotate-left'
+                                                : kind === 'finish'
+                                                    ? 'fa-solid fa-flag-checkered'
+                                                    : 'fa-solid fa-arrow-right';
+                                            return (
+                                                <div key={`${step.index}-${step.title}`} className="flex flex-col">
+                                                    <div
+                                                        className={`rounded-[6px] border px-2.5 py-2 ${regionBorder} ${
+                                                            current
+                                                                ? theme.button_default
+                                                                : theme.mainContentSection
+                                                        }`}
+                                                    >
+                                                        <div className="flex items-start gap-2">
+                                                            <div className={`text-xs font-medium shrink-0 w-12 ${current ? t('text_default') : theme.label}`}>
+                                                                Step {si + 1}
+                                                            </div>
+                                                            <div className="min-w-0 w-1 flex-auto">
+                                                                <div className={`text-sm flex items-center gap-1.5 ${t('text_default')}`}>
+                                                                    <i className={`${icon} text-xs opacity-70`} aria-hidden />
+                                                                    <span>{step.title}</span>
+                                                                    {done && (
+                                                                        <span className={`text-xs ${theme.label}`}>Done</span>
+                                                                    )}
+                                                                    {current && (
+                                                                        <span className={`text-xs ${theme.label}`}>Current</span>
+                                                                    )}
+                                                                </div>
+                                                                {(step.ownerName || step.detail) && (
+                                                                    <div className={`text-xs mt-0.5 ${theme.label}`}>
+                                                                        {step.ownerName || step.detail}
+                                                                    </div>
+                                                                )}
+                                                                {step.ownerName && step.detail && (
+                                                                    <div className={`text-xs mt-0.5 ${theme.label}`}>{step.detail}</div>
+                                                                )}
+                                                                {step.doneWhen && (
+                                                                    <div className={`text-xs mt-0.5 ${theme.label}`}>
+                                                                        Done when: {step.doneWhen}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    {si < m.trunkPlan!.steps.length - 1 && (
+                                                        <div className={`flex justify-center py-0.5 ${theme.label}`} aria-hidden>
+                                                            <i className="fa-solid fa-chevron-down text-[10px]" />
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
                             )}
                             {m.role === 'assistant' && ((m.handoffProposals?.length ?? 0) > 0 || !!m.handoff) && (
                                 <div className="w-full max-w-xl flex flex-col gap-2">

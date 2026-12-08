@@ -72,7 +72,7 @@ Do not call call_agent. Nothing switches until the user confirms the hand-off ca
         private static readonly string UniversalHandoffPreferHardRule = @"
 
 ## Specialist hand-off (platform hard rule — General Agent only)
-The platform may pause for Specialist hand-off before tools run.
+For multi-step goals the platform shows a trunk plan first (flowchart steps). After the user approves, it offers Hand-off for Step 1 only.
 If the user stayed in this chat, complete the request with tools. Do not call propose_specialist_handoff or call_agent.";
         /// <summary>
         /// Platform hard rule — always appended to Instructions. Not stored in AppAgentSkillSet;
@@ -334,7 +334,8 @@ A render button click arrives as a user message. If the user picked a row or a f
                         systemPrompt = (systemPrompt ?? "") + "\n\n" + skillPrompt;
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + UniversalHandoffPreferHardRule;
                     var stayHere = await OfferSpecialistHandoffAsync(
-                        dsId, userMessage, chatHistory, kernel, callbacks, ct).ConfigureAwait(false);
+                        dsId, userMessage, chatHistory, kernel, callbacks, ct,
+                        resolvedChatKey, userId).ConfigureAwait(false);
                     if (!stayHere)
                     {
                         runSw.Stop();
@@ -687,7 +688,9 @@ A render button click arrives as a user message. If the user picked a row or a f
             List<JObject> chatHistory,
             Kernel kernel,
             GenericAgentCallbacks callbacks,
-            CancellationToken ct)
+            CancellationToken ct,
+            string chatSessionKey = null,
+            int userId = 0)
         {
             List<SpecialistHandoffCandidate> shortlist;
             try
@@ -703,32 +706,103 @@ A render button click arrives as a user message. If the user picked a row or a f
             }
             if (shortlist == null || shortlist.Count == 0) return true;
 
-            await EmitHandoffShortlistAsync(shortlist, callbacks).ConfigureAwait(false);
+            TrunkPlan plan = null;
+            try
+            {
+                plan = await UniversalTrunkPlanBL.TryBuildAsync(
+                    userMessage, chatHistory, shortlist, kernel, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception swallowed)
+            {
+                SwallowLog.Write(swallowed, "Universal trunk plan build must not fail the run");
+            }
 
             var onAsk = callbacks?.OnAskUser;
-            if (onAsk == null) return true;
-
-            var options = new List<LookupItemDto>();
-            foreach (var c in shortlist)
+            if (onAsk == null)
             {
-                options.Add(new LookupItemDto
-                {
-                    Id = c.SkillKey,
-                    Display = string.IsNullOrWhiteSpace(c.Name) ? c.SkillKey : c.Name
-                });
+                await EmitHandoffShortlistAsync(shortlist, callbacks).ConfigureAwait(false);
+                return true;
             }
-            options.Add(new LookupItemDto
+
+            var planApproved = false;
+            // Multi-step: show trunk plan first; only after Approve emit Step-1 hand-off.
+            if (UniversalTrunkPlanBL.ShouldShowPlanGate(plan, shortlist))
             {
-                Id = GeneralAgentConstants.StayInGeneralMarker,
-                Display = "Stay in this chat"
-            });
+                await EmitTrunkPlanAsync(plan, callbacks).ConfigureAwait(false);
+
+                AgentAskUserResponse planResponse;
+                try
+                {
+                    var step1Name = plan.Step1Specialist?.OwnerName
+                        ?? plan.Steps.FirstOrDefault()?.Title
+                        ?? "Step 1";
+                    planResponse = await onAsk(new AgentAskUserEvent
+                    {
+                        Prompt = "Review the plan above. Approve to start Step 1 (" + step1Name + "), or stay here to discuss.",
+                        Mode = "single_choice",
+                        Ui = "button_group",
+                        ContextKey = UniversalTrunkPlanBL.PlanContextKey,
+                        Options = new List<LookupItemDto>
+                        {
+                            new LookupItemDto
+                            {
+                                Id = UniversalTrunkPlanBL.ApproveMarker,
+                                Display = "Approve plan — start Step 1: " + step1Name
+                            },
+                            new LookupItemDto
+                            {
+                                Id = GeneralAgentConstants.StayInGeneralMarker,
+                                Display = "Stay in this chat (discuss or revise)"
+                            }
+                        }
+                    }).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception swallowed)
+                {
+                    SwallowLog.Write(swallowed, "Trunk plan HITL wait must not fail the run");
+                    return true;
+                }
+
+                if (IsStayInGeneralChoice(planResponse) || !UniversalTrunkPlanBL.IsApproveChoice(planResponse))
+                    return true;
+
+                planApproved = true;
+                PersistTrunkPlan(chatSessionKey, userId, dataSourceId, plan);
+                shortlist = UniversalTrunkPlanBL.FilterShortlistToStep1(shortlist, plan);
+            }
+
+            if (shortlist == null || shortlist.Count == 0) return true;
+
+            await EmitHandoffShortlistAsync(shortlist, callbacks).ConfigureAwait(false);
+
+            var stepLabel = shortlist[0].Name;
+            if (string.IsNullOrWhiteSpace(stepLabel)) stepLabel = shortlist[0].SkillKey;
 
             AgentAskUserResponse response;
             try
             {
+                var options = new List<LookupItemDto>();
+                foreach (var c in shortlist)
+                {
+                    options.Add(new LookupItemDto
+                    {
+                        Id = c.SkillKey,
+                        Display = string.IsNullOrWhiteSpace(c.Name) ? c.SkillKey : c.Name
+                    });
+                }
+                options.Add(new LookupItemDto
+                {
+                    Id = GeneralAgentConstants.StayInGeneralMarker,
+                    Display = "Stay in this chat"
+                });
+
                 response = await onAsk(new AgentAskUserEvent
                 {
-                    Prompt = "Hand off to a Specialist, or stay in General Agent?",
+                    Prompt = planApproved
+                        ? "Start Step 1: " + stepLabel + " — Hand off, or stay in General Agent?"
+                        : "Hand off to a Specialist, or stay in General Agent?",
                     Mode = "single_choice",
                     Ui = "button_group",
                     ContextKey = GeneralAgentConstants.HandoffConfirmContextKey,
@@ -743,6 +817,58 @@ A render button click arrives as a user message. If the user picked a row or a f
             }
 
             return IsStayInGeneralChoice(response);
+        }
+
+        private static async Task EmitTrunkPlanAsync(TrunkPlan plan, GenericAgentCallbacks callbacks)
+        {
+            if (plan == null || callbacks?.OnStep == null) return;
+            await Safe(callbacks.OnStep, new AgentStepEvent
+            {
+                Type = UniversalTrunkPlanBL.StepEventType,
+                ToolName = "trunk_plan",
+                Description = string.IsNullOrWhiteSpace(plan.Title) ? "Trunk plan" : plan.Title.Trim(),
+                Details = UniversalTrunkPlanBL.ToStepEventJson(plan),
+                IsSuccess = true
+            }).ConfigureAwait(false);
+        }
+
+        private static void PersistTrunkPlan(string chatSessionKey, int userId, int dataSourceId, TrunkPlan plan)
+        {
+            if (plan == null || userId <= 0 || string.IsNullOrWhiteSpace(chatSessionKey)) return;
+            try
+            {
+                var sb = new StringBuilder();
+                sb.AppendLine("**" + (string.IsNullOrWhiteSpace(plan.Title) ? "Plan" : plan.Title.Trim()) + "**");
+                if (!string.IsNullOrWhiteSpace(plan.Summary))
+                    sb.AppendLine(plan.Summary.Trim());
+                sb.AppendLine();
+                foreach (var s in plan.Steps ?? new List<TrunkPlanStep>())
+                {
+                    var n = s.Index + 1;
+                    sb.AppendLine(n + ". **" + (s.Title ?? "").Trim() + "**"
+                        + (string.IsNullOrWhiteSpace(s.OwnerName) ? "" : " — " + s.OwnerName.Trim()));
+                    if (!string.IsNullOrWhiteSpace(s.Detail))
+                        sb.AppendLine("   " + s.Detail.Trim());
+                }
+                sb.AppendLine();
+                sb.AppendLine("_Plan approved. Starting Step 1._");
+
+                AppGenericAgentSessionBL.AppendMessage(
+                    chatSessionKey.Trim(),
+                    GeneralAgentConstants.SkillKey,
+                    userId,
+                    dataSourceId,
+                    new JObject
+                    {
+                        ["role"] = "assistant",
+                        ["content"] = sb.ToString().Trim(),
+                        ["trunkPlan"] = JObject.FromObject(plan)
+                    });
+            }
+            catch (Exception ex)
+            {
+                SwallowLog.Write(ex, "Persist trunk plan must not fail the run");
+            }
         }
 
         private static bool IsStayInGeneralChoice(AgentAskUserResponse response)

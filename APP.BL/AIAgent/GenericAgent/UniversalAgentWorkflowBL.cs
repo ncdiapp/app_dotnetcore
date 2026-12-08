@@ -396,6 +396,20 @@ namespace App.BL.AIAgent.GenericAgent
 
             var evidence = LoadEvidence(identity, branchSessionKey, branchSkillKey);
             var originalBlock = BuildOriginalUserRequestBlock(evidence);
+
+            TrunkPlan advancedPlan = null;
+            try
+            {
+                var callerDetail = AppGenericAgentSessionBL.LoadBySessionKey(
+                    callerSession, callerSkill, userId, dsId);
+                var priorPlan = UniversalTrunkPlanBL.TryFindLatest(callerDetail?.Messages);
+                advancedPlan = UniversalTrunkPlanBL.AdvanceAfterBranchReturn(priorPlan, branchSkillKey);
+            }
+            catch (Exception swallowed)
+            {
+                SwallowLog.Write(swallowed, "Advance trunk plan on return must not fail handoff");
+            }
+
             var content = new StringBuilder();
             content.AppendLine("Returned from " + branchLabel + " (branch complete).");
             content.AppendLine();
@@ -407,8 +421,14 @@ namespace App.BL.AIAgent.GenericAgent
                 content.AppendLine(originalBlock);
                 content.AppendLine();
             }
+            var remaining = UniversalTrunkPlanBL.FormatRemaining(advancedPlan);
+            if (!string.IsNullOrWhiteSpace(remaining))
+            {
+                content.AppendLine(remaining);
+                content.AppendLine();
+            }
             content.AppendLine(
-                "Resume the trunk plan at the node before this branch. " +
+                "Resume the trunk plan at the next remaining node. " +
                 "Decide the next clear branch (another Specialist) or finish if nothing remains. " +
                 "Do not re-do work this branch already completed. Never invent Form/Workflow/API unless the trunk asks.");
 
@@ -429,6 +449,28 @@ namespace App.BL.AIAgent.GenericAgent
                     ["sourceSessionKey"] = branchSessionKey,
                     ["branchReturn"] = true
                 });
+
+            if (advancedPlan != null)
+            {
+                try
+                {
+                    AppGenericAgentSessionBL.AppendMessage(
+                        callerSession,
+                        callerSkill,
+                        userId,
+                        dsId,
+                        new JObject
+                        {
+                            ["role"] = "assistant",
+                            ["content"] = "Trunk plan updated after return from " + branchLabel + ".",
+                            ["trunkPlan"] = JObject.FromObject(advancedPlan)
+                        });
+                }
+                catch (Exception swallowed)
+                {
+                    SwallowLog.Write(swallowed, "Persist advanced trunk plan on return must not fail handoff");
+                }
+            }
 
             AppGenericAgentSessionBL.AppendMessage(
                 branchSessionKey,
