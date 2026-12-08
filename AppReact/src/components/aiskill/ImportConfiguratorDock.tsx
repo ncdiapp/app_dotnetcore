@@ -9,8 +9,7 @@ import { useTheme } from '../../redux/hooks/useTheme';
 import { useAlertConfirm } from '../common/AlertConfirmProvider';
 import { useTabNavigation } from '../../redux/hooks/useTabNavigation';
 import { genericAgentSvc } from '../../webapi/genericAgentSvc';
-import FileUploader from '../common/FileUploader';
-import type { DataImageUploadResult } from '../../webapi/dataImageUploadSvc';
+import AppFilePickOrUploadDialog from '../common/AppFilePickOrUploadDialog';
 import AgentUiChatHost from './AgentUiChatHost';
 import {
   consumeImportConfigChatHandoff,
@@ -20,7 +19,14 @@ import {
 export const IMPORT_CONFIG_SKILL_KEY = 'app-import-configurator';
 
 const EDITOR_AUTO_CONTINUE =
-  'Import Setting Editor is open. Propose 2-3 best mapping plans via ask_user. ' +
+  'Import Setting Editor is open. ' +
+  'BRANCH — if this chat ALREADY finished mapping + Synchronize (ensure_tables ok) and optional Import/Preview: ' +
+  'do NOT propose mapping plans again. Briefly confirm staging is ready. ' +
+  'If Original user request / Goal / Hand-off also asks for Form / view / manage / Transaction / Search / App UI: ' +
+  'immediately call propose_specialist_handoff(targetSkillKey=app-builder, reason=need Form/TX to view and manage imported data, ' +
+  'seedGoal=settingParameterId + GeneratedTableNameList + the form/manage wording) then STOP and wait for Hand off. ' +
+  'Do not declare the whole multi-step job done after Import Setting alone. ' +
+  'BRANCH — if mapping is NOT done yet: Propose 2-3 best mapping plans via ask_user. ' +
   'Use propose_mapping suggestedAskUserOptions Display as-is (multi-line: title then one table per line like "• products — Key: id"). ' +
   'Do NOT pack tables into one comma sentence. Last option: I will configure myself in the editor. Do not offer Open Import Setting Editor again. ' +
   'When the user picks a plan, call import_cfg_apply_mapping_patch with processMode + logicalKeys and confirmed=true immediately — ' +
@@ -34,7 +40,16 @@ const EDITOR_AUTO_CONTINUE =
   'If Import fails (ok=false/Error): tell the user the error and STOP — do NOT ask Preview; do NOT patch Overwrite Type during Import. ' +
   'Fix mapping (bigint from sample) then Sync forceDrop then retry Import. ' +
   'Only after Import succeeds: optionally ask Open Preview Tables. ' +
+  'After Sync (and optional Import/Preview) succeeds, if the original goal includes forms/view/manage: propose_specialist_handoff(app-builder) — do not wait for a second ask. ' +
   'Never auto-run Sync/Import/Preview without ask_user.';
+
+/** Fresh JSON list dock: open File MGT picker (upload or select existing) — never ask_user for path/paste. */
+const LIST_JSON_UPLOAD_NOW =
+  'HostContext.mode=list kind=json. IMMEDIATELY call import_cfg_pick_json_sample() with NO suggestedPath to open the File Management picker now ' +
+  '(user can Upload to File Management — default folder, Change folder allowed — OR Select from File Management). ' +
+  'Do NOT ask_user for JSON sample text, paste, absolute file path, or existing Import Setting ids. ' +
+  'After fileId is returned, call import_cfg_create_from_json_file(fileId) (preview → ask_user confirm → confirmed=true). ' +
+  'Sample must be ≤500 KB (structure sample). If cancelled, wait for the user.';
 
 export type ImportHostContext = {
   surface?: string;
@@ -77,6 +92,7 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
   const [jsonUploadOpen, setJsonUploadOpen] = useState(false);
   const [uploadHint, setUploadHint] = useState<string | null>(null);
   const [autoContinueMessage, setAutoContinueMessage] = useState<string | null>(null);
+  const [autoContinueOnlyIfEmpty, setAutoContinueOnlyIfEmpty] = useState(false);
   const pendingReloadRef = useRef(false);
   const uploadWaiterRef = useRef<{
     resolve: (v: unknown) => void;
@@ -111,6 +127,7 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
     setChatKey(null);
     setError(null);
     setAutoContinueMessage(null);
+    setAutoContinueOnlyIfEmpty(false);
     (async () => {
       try {
         // Inherit prior list chat: route param first, then sessionStorage handoff from import_cfg_open.
@@ -123,12 +140,26 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
             // Agent-opened editor: keep proposing mapping plans in this dock.
             if (fromProp || handoff.autoContinue) {
               setAutoContinueMessage(EDITOR_AUTO_CONTINUE);
+              setAutoContinueOnlyIfEmpty(false);
             }
           }
           return;
         }
         const key = await genericAgentSvc.EnsureImportConfigChat(props.scope);
-        if (!cancelled) setChatKey(key);
+        if (!cancelled) {
+          setChatKey(key);
+          const kind = String(props.hostContext.kind || '').toLowerCase();
+          const mode = String(props.hostContext.mode || '').toLowerCase();
+          // Fresh JSON list: auto-open upload (skip if chat already has user turns).
+          if (
+            mode === 'list' &&
+            kind === 'json' &&
+            props.hostContext.settingParameterId == null
+          ) {
+            setAutoContinueMessage(LIST_JSON_UPLOAD_NOW);
+            setAutoContinueOnlyIfEmpty(true);
+          }
+        }
       } catch (e: any) {
         if (!cancelled) setError(e?.message || 'Could not open Import Setting Configurator chat.');
       }
@@ -136,7 +167,13 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
     return () => {
       cancelled = true;
     };
-  }, [props.scope, props.continueChatKey]);
+  }, [
+    props.scope,
+    props.continueChatKey,
+    props.hostContext.kind,
+    props.hostContext.mode,
+    props.hostContext.settingParameterId,
+  ]);
 
   const hostContextJson = useMemo(() => {
     const h = props.hostContext || {};
@@ -304,17 +341,17 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
     ],
   );
 
-  const handleJsonUploaded = useCallback(
-    (result: DataImageUploadResult) => {
-      const fileId = result.FileId;
-      if (fileId == null) {
-        finishUploadWait({ ok: false, error: 'Upload did not return a FileId.' });
+  const handleJsonSamplePicked = useCallback(
+    (result: { fileId: number; fileName?: string; source: 'upload' | 'library' }) => {
+      if (result.fileId == null) {
+        finishUploadWait({ ok: false, error: 'No FileId returned.' });
         return;
       }
       finishUploadWait({
         ok: true,
-        fileId: Number(fileId),
-        fileName: result.FileOrgPath || result.ResultMessage || undefined,
+        fileId: Number(result.fileId),
+        fileName: result.fileName,
+        source: result.source,
         next: 'Call import_cfg_create_from_json_file with this fileId (preview → ask_user → confirmed=true).',
       });
     },
@@ -430,29 +467,32 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
             onHostTool={handleHostTool}
             onRunComplete={handleRunComplete}
             autoContinueMessage={autoContinueMessage}
-            onAutoRunStarted={() => setAutoContinueMessage(null)}
+            autoContinueOnlyIfEmpty={autoContinueOnlyIfEmpty}
+            onAutoRunStarted={() => {
+              setAutoContinueMessage(null);
+              setAutoContinueOnlyIfEmpty(false);
+            }}
           />
         )}
       </div>
 
-      <FileUploader
+      <AppFilePickOrUploadDialog
         isOpen={jsonUploadOpen}
         onClose={() => {
           if (uploadWaiterRef.current) {
-            finishUploadWait({ ok: false, cancelled: true, error: 'User cancelled file upload.' });
+            finishUploadWait({ ok: false, cancelled: true, error: 'User cancelled file pick.' });
           } else {
             setJsonUploadOpen(false);
             setUploadHint(null);
           }
         }}
-        mode="appFile"
-        appFileCallingFrom="File"
-        targetFolderId={publicFileFolderId}
-        accept=".json,application/json,text/json,*/*"
-        title="Upload JSON sample for Import Setting"
-        queueLimit={1}
+        title="JSON sample for Import Setting"
         hint={uploadHint}
-        onUploaded={handleJsonUploaded}
+        accept=".json,application/json,text/json,*/*"
+        defaultFolderId={publicFileFolderId}
+        queueLimit={1}
+        preferUpload={false}
+        onPicked={handleJsonSamplePicked}
       />
     </div>
   );

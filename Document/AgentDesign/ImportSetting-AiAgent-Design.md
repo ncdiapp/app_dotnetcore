@@ -230,7 +230,7 @@ HITL on every durable write: **Preview → `ask_user` → `confirmed=true`**.
 | ToolName | Purpose |
 |----------|---------|
 | `import_cfg_create_from_api` | ApiTableImportSetting from API Operation |
-| `import_cfg_pick_json_sample` | Pass `suggestedPath` when user gave an absolute path: if APP server can read it → return `localFilePath` (no dialog); else host picker with file-name hint (browsers cannot auto-fill `<input type=file>` from a path). **Never** ask to paste JSON |
+| `import_cfg_pick_json_sample` | Host File Management picker: **Upload** (kept in File MGT; default folder + Change folder) or **Select existing**. Pass `suggestedPath` only when user typed an absolute path (server-disk may skip dialog). **Never** ask to paste JSON |
 | `import_cfg_create_from_json_file` | JsonFileTableImportSetting from `fileId` (preferred), server `localFilePath`, or `sampleJson` |
 | `import_cfg_propose_mapping` | Patch proposal (lean/full preference); read-only |
 | `import_cfg_apply_mapping_patch` | Apply patches + optional `tablePrefix`; sets `RollUpToParentNodeName` |
@@ -259,7 +259,7 @@ HITL on every durable write: **Preview → `ask_user` → `confirmed=true`**.
 
 ## 9. Skill playbook (SystemPrompt)
 
-0. User has a local JSON path → **`import_cfg_pick_json_sample(suggestedPath)`** → **`create_from_json_file`**. Do not ask to paste.
+0. Need a new JSON sample → **`import_cfg_pick_json_sample()`** (no path → open upload now) → **`create_from_json_file(fileId)`**. Absolute path only if user already typed one. Never enumerate existing Import Settings as ask_user options. Do not ask to paste.
 1. After create: brief structure note only (no multi-plan dump yet).
 2. **Gate (exactly 2 options)** when `mode=list`: **A) Open Import Setting Editor** · **B) Auto-suggest mapping here**.
 3A. **A** → **`import_cfg_open`** (same chat) → **`propose_mapping`** → `ask_user` with 2–3 best node-named plans + final **configure myself in the editor**.
@@ -284,6 +284,17 @@ Headless delivery (no UI) remains valid; editor is for visual ProcessMode/column
 `workflow_get_module_and_task_config_guide` **section=importPaths** documents Path A (Form Call API), Path B, and Path C.
 
 Contract / applier: `WorkflowContractCatalog` + `WorkflowChangeSet` (`CreatableActionTypes` includes 66/76; `JsonFileTableImportSettingExists` resolver).
+
+### 10.1 Multi-step Generic → Import → App Builder
+
+When Generic (or another specialist) hands off a goal that includes **both** JSON/API import **and** Form / view / manage UI:
+
+1. `seedGoal` for `app-import-configurator` must keep the **full** wording (do not truncate to import-only).
+2. Import Agent finishes create → mapping → **Sync** (`ensure_tables` ok). Do **not** stop after Import Setting alone and claim the whole job done.
+3. Then `propose_specialist_handoff(app-builder)` with `settingParameterId` + staging table names + form wording — **without** waiting for the user to re-ask for forms.
+4. Never hand off to App Builder for pick/create/mapping/ensure/test failures (those stay on Import).
+
+Prompt patches: `V110_Workflow_and_ImportSetting_Agents_xhu.sql` (`V110 CONTINUE AFTER STAGING`).
 
 ---
 
@@ -358,3 +369,5 @@ List pages default dock **closed** (`defaultOpen={false}`); editors default **op
 | 2026-12-07 | Editor open handoff: sessionStorage + `currentChatSessionKey` backup; auto-continue mapping ask; `localFilePath` create sets Original File (`ExternalFieldName`). |
 | 2026-12-07 | After user picks mapping plan: `apply_mapping_patch(confirmed=true)` immediately — no second Confirm Mapping Patches. |
 | 2026-12-07 | `apply_mapping_patch` saves via `SaveAppIntergrationSettingParameterExDto` (keeps HierachyNodeNameList); old UpdateSchemaMapping path wiped the JSON tree. |
+| 2026-12-08 | Multi-step Generic→Import→App Builder: after Sync, Import proposes `app-builder` when seedGoal already asked for forms/view/manage (V110 CONTINUE AFTER STAGING); no second ask. |
+| 2026-12-08 | Fix: Generic handoff LLM was rewriting Goal as Import skill description (dropped forms). `CreateHandoffAsync` now injects Original user request verbatim + `EnsureHandoffSummaryKeepsUserGoal`. Editor auto-continue branches: after Sync/Import do not re-propose mapping — hand off to App Builder when forms were requested. |

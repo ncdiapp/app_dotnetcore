@@ -270,9 +270,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("import_cfg_pick_json_sample",
             "Resolve a JSON sample for create_from_json_file. JSON AI sample hard limit: 500 KB. " +
-            "Pass suggestedPath when the user gave an absolute path " +
+            "Default: call with NO suggestedPath to open the File Management picker (Upload new file — stays in File MGT, default folder, user may Change folder — OR Select existing from File Management). " +
+            "Pass suggestedPath only when the user already typed an absolute path " +
             "(e.g. C:\\Users\\…\\file.json): if the APP server can read that path, returns localFilePath without opening the upload dialog; " +
-            "otherwise opens the browser picker (browsers cannot auto-select a file from a path string — user must pick). " +
+            "otherwise opens the browser picker. Do NOT ask_user for a file path instead of opening the picker. " +
             "Do NOT ask the user to paste JSON. Then create_from_json_file(fileId or localFilePath). Dock only.")]
         public async Task<string> PickJsonSample(
             AgentToolContext context = null,
@@ -302,7 +303,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
             if (callbacks?.OnHostTool == null)
                 return ApiIntegrationConfigBL.Fail(
-                    "File picker only works inside the Import Setting Configurator dock. Ask the user to open JSON File Import (or the editor) so the dock can upload, or pass an existing AppFile fileId."
+                    "File Management picker is unavailable in this run (no host tool bridge). "
+                    + "Stay on Import Setting Agent — do NOT hand off to App Builder. "
+                    + "Ask the user to retry in Interactive chat, or pass an existing AppFile fileId / server-readable localFilePath."
                     + (string.IsNullOrWhiteSpace(suggestedPath)
                         ? ""
                         : " suggestedPath was not found on the APP server: " + suggestedPath.Trim().Trim('"')));

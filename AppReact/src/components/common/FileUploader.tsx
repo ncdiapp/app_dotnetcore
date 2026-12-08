@@ -6,7 +6,9 @@
  * 2. folder: upload to a designated web folder (e.g. Company Logo / Login Background), returns ResultMessage (fileName) so the app can display image by URL.
  */
 
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useSelector } from 'react-redux';
+import type { RootState } from '../../redux/store';
 import { useTheme } from '../../redux/hooks/useTheme';
 import {
   uploadFileToDataImage,
@@ -14,6 +16,8 @@ import {
   type DataImageUploadParams,
   type DataImageUploadResult,
 } from '../../webapi/dataImageUploadSvc';
+import { FolderNavigation } from '../folderNavigation';
+import { appFolderNavigationService } from '../../webapi/appfoldernavigationsvc';
 
 export type FileUploaderMode = 'appFile' | 'folder';
 
@@ -30,6 +34,11 @@ export interface FileUploaderProps {
   appFileCallingFrom?: DataImageCallingFrom;
   /** For mode='appFile': target folder id in file management. Omit for default. */
   targetFolderId?: number;
+  /**
+   * When true (appFile mode), show the File Management upload folder and allow the user to change it.
+   * Uses targetFolderId as the initial folder (e.g. PublicFileFolderId).
+   */
+  allowChangeFolder?: boolean;
   /** Called after a successful upload with backend result (FileId or ResultMessage). */
   onUploaded: (result: DataImageUploadResult) => void;
   /** HTML accept attribute (e.g. "image/*" for images only). */
@@ -50,6 +59,7 @@ const FileUploader: React.FC<FileUploaderProps> = ({
   folderCallingFrom = 'UploadCompanyLogoImage',
   appFileCallingFrom = 'File',
   targetFolderId,
+  allowChangeFolder = false,
   onUploaded,
   accept,
   queueLimit,
@@ -57,14 +67,58 @@ const FileUploader: React.FC<FileUploaderProps> = ({
   hint,
 }) => {
   const { theme } = useTheme();
+  const sysFileTransactionId = useSelector(
+    (s: RootState) => s.userSession?.userContext?.DictAppSetup?.SystemDefinedFileTransactionId ?? null,
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [resolvedFolderId, setResolvedFolderId] = useState<number | undefined>(targetFolderId);
+  const [folderPath, setFolderPath] = useState('');
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const [pendingFolderId, setPendingFolderId] = useState<number | null>(null);
+  const [pendingFolderPath, setPendingFolderPath] = useState<string | null>(null);
 
   const effectiveAccept = accept ?? (mode === 'folder' ? DEFAULT_ACCEPT_IMAGE : undefined);
   const effectiveQueueLimit = queueLimit ?? (mode === 'folder' ? 1 : 10);
+  const showFolderPicker = allowChangeFolder && mode === 'appFile';
+
+  const formatFolderPath = (dto: any, fallbackId?: number | null) => {
+    const path = String(
+      dto?.FolderPath || dto?.folderPath || dto?.RelativePathDisplay || dto?.Name || dto?.FolderName || '',
+    ).trim();
+    if (path) return path;
+    return fallbackId != null ? `Folder ${fallbackId}` : '';
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setResolvedFolderId(targetFolderId);
+    setFolderPickerOpen(false);
+    setPendingFolderId(null);
+    setPendingFolderPath(null);
+  }, [isOpen, targetFolderId]);
+
+  useEffect(() => {
+    if (!isOpen || !showFolderPicker || resolvedFolderId == null) {
+      if (resolvedFolderId == null) setFolderPath('');
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const dto = await appFolderNavigationService.retrieveOneAppSeFolderExDto(String(resolvedFolderId));
+        if (!cancelled) setFolderPath(formatFolderPath(dto, resolvedFolderId));
+      } catch {
+        if (!cancelled) setFolderPath(`Folder ${resolvedFolderId}`);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, showFolderPicker, resolvedFolderId]);
 
   const getUploadParams = useCallback((): DataImageUploadParams => {
     if (mode === 'folder') {
@@ -72,9 +126,9 @@ const FileUploader: React.FC<FileUploaderProps> = ({
     }
     return {
       callingFrom: appFileCallingFrom,
-      targetFolderId,
+      targetFolderId: resolvedFolderId ?? targetFolderId,
     };
-  }, [mode, folderCallingFrom, appFileCallingFrom, targetFolderId]);
+  }, [mode, folderCallingFrom, appFileCallingFrom, resolvedFolderId, targetFolderId]);
 
   const handleSelectFiles = useCallback(
     (files: FileList | null) => {
@@ -160,7 +214,7 @@ const FileUploader: React.FC<FileUploaderProps> = ({
     >
       <div
         className={`${theme.mainContentSection} rounded-lg shadow-xl border flex flex-col overflow-hidden`}
-        style={{ width: '403px', maxWidth: '95vw' }}
+        style={{ width: showFolderPicker ? '460px' : '403px', maxWidth: '95vw' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className={`flex items-center justify-between px-3 py-2 border-b ${theme.mainContentSection} rounded-t-lg`}>
@@ -176,6 +230,38 @@ const FileUploader: React.FC<FileUploaderProps> = ({
         </div>
 
         <div className="p-3 flex flex-col gap-3">
+          {showFolderPicker && (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-1 min-w-0">
+                <label className={`w-28 text-xs ${theme.label} mr-2 shrink-0`}>Upload folder</label>
+                <i className={`fa-solid fa-folder text-xs shrink-0 ${theme.label}`} aria-hidden />
+                <div
+                  className={`text-xs flex-auto min-w-0 truncate ${theme.title}`}
+                  title={folderPath || undefined}
+                >
+                  {folderPath || (resolvedFolderId != null ? `Folder ${resolvedFolderId}` : 'Default')}
+                </div>
+                <button
+                  type="button"
+                  className={`w-7 h-7 p-0 inline-flex items-center justify-center rounded-[4px] ${theme.button_default} shrink-0`}
+                  disabled={uploading || !sysFileTransactionId}
+                  onClick={() => {
+                    setPendingFolderId(resolvedFolderId ?? null);
+                    setPendingFolderPath(folderPath || null);
+                    setFolderPickerOpen(true);
+                  }}
+                  title={
+                    sysFileTransactionId
+                      ? 'Change upload folder'
+                      : 'SystemDefinedFileTransactionId is missing'
+                  }
+                >
+                  <i className="fa-solid fa-pen-to-square text-xs" aria-hidden />
+                </button>
+              </div>
+              <p className={`text-xs ${theme.label}`}>File is saved in File Management under this folder.</p>
+            </div>
+          )}
           <input
             ref={fileInputRef}
             type="file"
@@ -255,6 +341,72 @@ const FileUploader: React.FC<FileUploaderProps> = ({
           </button>
         </div>
       </div>
+
+      {folderPickerOpen && (
+        <div
+          className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[10003]"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className={`${theme.mainContentSection} rounded-lg shadow-xl border flex flex-col overflow-hidden`}
+            style={{ width: '420px', height: '520px', maxWidth: '95vw', maxHeight: '90vh' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className={`flex items-center justify-between px-3 py-2 border-b ${theme.mainContentSection}`}>
+              <div className={`text-sm font-semibold ${theme.title}`}>
+                <i className="fa-solid fa-folder-tree mr-2" aria-hidden />
+                Choose upload folder
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default} disabled:opacity-50`}
+                  disabled={pendingFolderId == null}
+                  onClick={() => {
+                    if (pendingFolderId == null) return;
+                    setResolvedFolderId(pendingFolderId);
+                    setFolderPath(pendingFolderPath || `Folder ${pendingFolderId}`);
+                    setFolderPickerOpen(false);
+                  }}
+                >
+                  Use this folder
+                </button>
+                <button
+                  type="button"
+                  className={`p-1 ${theme.button_default} rounded-[4px] text-xs`}
+                  onClick={() => setFolderPickerOpen(false)}
+                  title="Close"
+                >
+                  <i className="fa-solid fa-xmark" aria-hidden />
+                </button>
+              </div>
+            </div>
+            {pendingFolderPath && (
+              <div className={`px-3 py-1.5 text-xs border-b truncate ${theme.label}`} title={pendingFolderPath}>
+                <i className="fa-solid fa-folder mr-1" aria-hidden />
+                {pendingFolderPath}
+              </div>
+            )}
+            <div className="w-full h-1 flex-auto min-h-0 overflow-hidden">
+              {sysFileTransactionId ? (
+                <FolderNavigation
+                  transactionId={sysFileTransactionId}
+                  defaultCategoryId={3}
+                  initialFolderId={resolvedFolderId ?? targetFolderId ?? null}
+                  isFileMgt
+                  treeOnly
+                  onCurrentFolderChange={(id, _name, path) => {
+                    setPendingFolderId(id);
+                    setPendingFolderPath(path || _name || (id != null ? `Folder ${id}` : null));
+                  }}
+                />
+              ) : (
+                <div className={`p-3 text-xs ${theme.label}`}>File Management is not configured.</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

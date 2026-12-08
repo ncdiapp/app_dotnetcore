@@ -47,7 +47,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return JsonConvert.SerializeObject(new { ok = false, error = "prompt is required." });
             }
 
-            var promptError = ValidateAskUserPrompt(prompt);
+            var promptError = ValidateAskUserPrompt(prompt, context?.SkillKey, optionsJson);
             if (promptError != null)
             {
                 return JsonConvert.SerializeObject(new { ok = false, error = promptError });
@@ -214,7 +214,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         /// ROOT sometimes titles a successful Phase A as "Cancelled" and pastes child JSON.
         /// Reject that so the model retries the real checklist (A/B1/B2/C).
         /// </summary>
-        private static string ValidateAskUserPrompt(string prompt)
+        private static string ValidateAskUserPrompt(string prompt, string skillKey = null, string optionsJson = null)
         {
             var trimmed = SanitizeAskUserPrompt(prompt);
             if (string.IsNullOrWhiteSpace(trimmed))
@@ -241,7 +241,55 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     + "If the user cancelled, use [Menu] Repeatable imports with optionsJson buttons.";
             }
 
+            // Import Setting Configurator: never collect sample JSON / file path via ask_user — open the picker.
+            if (IsImportConfiguratorSkill(skillKey)
+                && LooksLikeImportSampleOrPathAsk(trimmed, optionsJson))
+            {
+                return "Do not ask_user for JSON sample text, paste, or a file path. "
+                    + "Call import_cfg_pick_json_sample() with no suggestedPath to open the File Management picker now "
+                    + "(Upload or Select from File MGT), then import_cfg_create_from_json_file(fileId). "
+                    + "Stay on Import Setting Agent — do NOT hand off to App Builder for JSON→table import. "
+                    + "Do not list existing Import Settings as ask_user options.";
+            }
+
             return null;
+        }
+
+        private static bool IsImportConfiguratorSkill(string skillKey) =>
+            !string.IsNullOrWhiteSpace(skillKey)
+            && skillKey.Trim().Equals("app-import-configurator", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Detect ask_user prompts/options that try to collect a JSON sample or absolute path
+        /// instead of calling import_cfg_pick_json_sample.
+        /// </summary>
+        private static bool LooksLikeImportSampleOrPathAsk(string prompt, string optionsJson)
+        {
+            if (ContainsAny(prompt,
+                "JSON sample data",
+                "provide the JSON sample",
+                "provide the JSON",
+                "paste the JSON",
+                "paste JSON",
+                "absolute local file path",
+                "absolute file path",
+                "local file path",
+                "sample.json",
+                "C:\\data\\",
+                "e.g., C:\\",
+                "e.g. C:\\"))
+                return true;
+
+            if (!string.IsNullOrWhiteSpace(optionsJson)
+                && ContainsAny(optionsJson,
+                    "absolute file path",
+                    "absolute local file path",
+                    "Use existing Import Setting",
+                    "sample JSON file",
+                    "Provide absolute"))
+                return true;
+
+            return false;
         }
 
         /// <summary>

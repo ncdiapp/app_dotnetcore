@@ -29,9 +29,12 @@ import { AgentMarkdown, FollowupChips, splitFollowups, type AgentFileLink } from
 import { GENERAL_AGENT_KEY, HANDOFF_CONFIRM_CONTEXT_KEY, isGeneralAgentKey, STAY_IN_GENERAL_MARKER } from './generalAgent';
 import { FormAgentResultSlotContext, FormGroupDockSlotContext, formGroupDockShowsNav } from '../formMgt/FormAgent/formGroupDock';
 import { MicButton } from '../common/MicButton';
+import AppFilePickOrUploadDialog from '../common/AppFilePickOrUploadDialog';
+import { stashImportConfigChatHandoff } from './importConfigChatHandoff';
 
 const SESSION_START = '[session_start]';
 const RUN_IN_PROGRESS = '[run_in_progress]';
+const IMPORT_CONFIG_SKILL_KEY = 'app-import-configurator';
 
 type StoredChatMessage = {
     role: string;
@@ -326,6 +329,8 @@ interface Props {
     onAutoRunStarted?: () => void;
     /** After LoadChat, if idle, send once (e.g. Import Setting editor handoff). */
     autoContinueMessage?: string | null;
+    /** When true, autoContinueMessage runs only if the chat has no real user turns yet. */
+    autoContinueOnlyIfEmpty?: boolean;
     getHostContext?: () => string | undefined;
     onHostTool?: (toolName: string, args: any) => Promise<unknown>;
     /** Fired when a run ends (Done / Error) — polling already stopped. */
@@ -667,6 +672,7 @@ const SharedAgentChat: React.FC<Props> = ({
     autoRunPendingUser,
     onAutoRunStarted,
     autoContinueMessage,
+    autoContinueOnlyIfEmpty,
     getHostContext,
     onHostTool,
     onRunComplete,
@@ -781,6 +787,8 @@ const SharedAgentChat: React.FC<Props> = ({
     autoRunPendingUserRef.current = !!autoRunPendingUser;
     const autoContinueMessageRef = useRef((autoContinueMessage || '').trim());
     autoContinueMessageRef.current = (autoContinueMessage || '').trim();
+    const autoContinueOnlyIfEmptyRef = useRef(!!autoContinueOnlyIfEmpty);
+    autoContinueOnlyIfEmptyRef.current = !!autoContinueOnlyIfEmpty;
     const autoContinueFiredRef = useRef(false);
     const onAutoRunStartedRef = useRef(onAutoRunStarted);
     onAutoRunStartedRef.current = onAutoRunStarted;
@@ -861,6 +869,23 @@ const SharedAgentChat: React.FC<Props> = ({
     onHostToolRef.current = onHostTool;
     const onRunCompleteRef = useRef(onRunComplete);
     onRunCompleteRef.current = onRunComplete;
+
+    /** Fallback when Import Setting Agent runs outside the Import Configurator dock (e.g. Agent Management). */
+    const [importPickOpen, setImportPickOpen] = useState(false);
+    const [importPickHint, setImportPickHint] = useState<string | null>(null);
+    const importPickWaiterRef = useRef<{ resolve: (v: unknown) => void } | null>(null);
+    const publicFileFolderId = useSelector((state: RootState) => {
+        const raw = state.userSession?.userContext?.DictAppSetup?.PublicFileFolderId;
+        return raw != null && raw !== '' ? Number(raw) : undefined;
+    });
+
+    const finishImportPickWait = (payload: unknown) => {
+        const waiter = importPickWaiterRef.current;
+        importPickWaiterRef.current = null;
+        setImportPickOpen(false);
+        setImportPickHint(null);
+        if (waiter) waiter.resolve(payload);
+    };
 
     useEffect(() => {
         const el = scrollRef.current;
@@ -1154,6 +1179,111 @@ const SharedAgentChat: React.FC<Props> = ({
                         message: 'Reload skipped — open API MANAGEMENT Configurator dock to refresh the list.',
                     };
                 }
+                // Import Setting Agent: File MGT pick/upload works without the Import page dock.
+                if (
+                    (tool === 'import_cfg_pick_json_sample' || tool === 'import_cfg_upload_json_file')
+                    && (skillKey === IMPORT_CONFIG_SKILL_KEY || skillKey.indexOf('import') >= 0)
+                ) {
+                    if (importPickWaiterRef.current) {
+                        return { ok: false, error: 'Another file pick is already in progress.' };
+                    }
+                    const suggested =
+                        typeof args?.suggestedPath === 'string'
+                            ? args.suggestedPath.trim()
+                            : typeof args?.localFilePath === 'string'
+                                ? args.localFilePath.trim()
+                                : '';
+                    const fileName = suggested ? suggested.replace(/^.*[\\/]/, '') || suggested : '';
+                    return await new Promise<unknown>((resolve) => {
+                        importPickWaiterRef.current = { resolve };
+                        setImportPickHint(fileName || null);
+                        setImportPickOpen(true);
+                    });
+                }
+                if (tool === 'request_import_setting_reload') {
+                    return {
+                        ok: true,
+                        skipped: true,
+                        reloaded: false,
+                        message:
+                            'Reload skipped — open JSON/API Import Setting Management (Configurator dock) to refresh the list. Continue create/mapping here with import_cfg_*.',
+                    };
+                }
+                if (tool === 'import_cfg_open') {
+                    const kind = String(args?.kind || 'json').toLowerCase();
+                    const id = Number(args?.settingParameterId ?? args?.dataSetId ?? 0);
+                    if (!id || Number.isNaN(id)) {
+                        return { ok: false, error: 'settingParameterId / dataSetId required.' };
+                    }
+                    const continueChatKey =
+                        (chatSessionKey || '').trim()
+                        || (genericAgentSvc.currentChatSessionKey || '').trim()
+                        || undefined;
+                    if (continueChatKey) {
+                        stashImportConfigChatHandoff(continueChatKey, true);
+                    }
+                    try {
+                        if (kind === 'excel') {
+                            addTabAndNavigate(
+                                'excel-table-import-editor',
+                                `Excel Import ${id}`,
+                                { id, continueChatKey: continueChatKey || undefined },
+                                true,
+                            );
+                        } else {
+                            const jsonFileImport = kind === 'json';
+                            addTabAndNavigate(
+                                'rest-api-import-editor',
+                                jsonFileImport ? `JSON Import ${id}` : `API Import ${id}`,
+                                { id, jsonFileImport, continueChatKey: continueChatKey || undefined },
+                                true,
+                            );
+                        }
+                        const openResult = {
+                            ok: true,
+                            opened: true,
+                            handedOff: true,
+                            endListRun: true,
+                            kind,
+                            id,
+                            continuedChat: !!continueChatKey,
+                            note: continueChatKey
+                                ? 'Editor opened; this chat must stop. Editor Configurator will auto-continue with mapping plans.'
+                                : 'Editor opened; conversation may start fresh if no prior chat key.',
+                        };
+                        // Same handedOff cleanup as dock path below.
+                        const sid = sessionIdRef.current || genericAgentSvc.currentSessionId;
+                        setPendingAskUser(null);
+                        setPendingPlan(null);
+                        setPendingSchema(null);
+                        setIsRunning(false);
+                        isRunningRef.current = false;
+                        setMessages(prev => {
+                            const last = prev[prev.length - 1];
+                            if (last?.role === 'assistant' && last.isStreaming) {
+                                return [...prev.slice(0, -1), {
+                                    ...last,
+                                    isStreaming: false,
+                                    content: (last.content || '').trim() || 'Opened Import Setting Editor — continue in that tab.',
+                                }];
+                            }
+                            return prev;
+                        });
+                        window.setTimeout(() => {
+                            void genericAgentSvc.CancelRun(sid).catch(() => {});
+                        }, 300);
+                        return openResult;
+                    } catch (e: any) {
+                        return { ok: false, error: e?.message || 'Could not open Import Setting editor.' };
+                    }
+                }
+                if (tool === 'request_import_preview_tables') {
+                    return {
+                        ok: false,
+                        error:
+                            'Preview Tables needs the Import Setting editor open. Call import_cfg_open first, then Preview from the editor Configurator.',
+                    };
+                }
                 return { ok: false, error: `Host tool "${tool || 'unknown'}" is not available in this chat (no page host).` };
             }
             const result = await onHostToolRef.current(String(evt.ToolName || ''), args);
@@ -1348,6 +1478,16 @@ const SharedAgentChat: React.FC<Props> = ({
             if (cancelled || autoContinueFiredRef.current) return;
             const msg = autoContinueMessageRef.current;
             if (!msg) return;
+            // List→upload seed: only on an empty chat (no real user turns yet).
+            if (autoContinueOnlyIfEmptyRef.current) {
+                const hasUserTurn = (messagesRef.current || []).some(
+                    (m) => m.role === 'user' && !m.askUserAnswer && (m.content || '').trim(),
+                );
+                if (hasUserTurn) {
+                    autoContinueFiredRef.current = true;
+                    return;
+                }
+            }
             // List run may still be cancelling after import_cfg_open handoff — retry briefly.
             if (pendingAskUserRef.current || isRunningRef.current || genericAgentSvc.isPolling()) {
                 if (attempt < 40) {
@@ -3641,6 +3781,37 @@ const SharedAgentChat: React.FC<Props> = ({
                     </div>
                 </div>
             )}
+
+            <AppFilePickOrUploadDialog
+                isOpen={importPickOpen}
+                onClose={() => {
+                    if (importPickWaiterRef.current) {
+                        finishImportPickWait({
+                            ok: false,
+                            cancelled: true,
+                            error: 'User cancelled file pick.',
+                        });
+                    } else {
+                        setImportPickOpen(false);
+                        setImportPickHint(null);
+                    }
+                }}
+                title="JSON sample for Import Setting"
+                hint={importPickHint}
+                accept=".json,application/json,text/json,*/*"
+                defaultFolderId={publicFileFolderId}
+                queueLimit={1}
+                preferUpload={false}
+                onPicked={(result) => {
+                    finishImportPickWait({
+                        ok: true,
+                        fileId: Number(result.fileId),
+                        fileName: result.fileName,
+                        source: result.source,
+                        next: 'Call import_cfg_create_from_json_file with this fileId (preview → ask_user → confirmed=true).',
+                    });
+                }}
+            />
         </div>
     );
 };

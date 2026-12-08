@@ -254,7 +254,15 @@ type Props = {
   initialFolderId?: string | number | null;
   isFileMgt?: boolean;
   isUseAsSelector?: boolean;
+  /** Show only the folder tree (no file list / upload / toolbar). For "pick a folder" dialogs. */
+  treeOnly?: boolean;
   onFileSelected?: (fileId: string | number) => void;
+  /** Fires when the user navigates to a folder (or clears folder). Used for "pick upload destination folder". */
+  onCurrentFolderChange?: (
+    folderId: number | null,
+    folderName?: string | null,
+    folderPath?: string | null,
+  ) => void;
 };
 
 type FolderDto = {
@@ -279,7 +287,9 @@ const FolderNavigation: React.FC<Props> = ({
   initialFolderId,
   isFileMgt = true,
   isUseAsSelector = false,
+  treeOnly = false,
   onFileSelected,
+  onCurrentFolderChange,
 }) => {
   const dispatch = useDispatch();
   const userContext = useSelector((state: any) => state?.userSession?.userContext);
@@ -710,6 +720,19 @@ const FolderNavigation: React.FC<Props> = ({
   useEffect(() => {
     loadFolderContent();
   }, [loadFolderContent]);
+
+  useEffect(() => {
+    if (!onCurrentFolderChange) return;
+    const path =
+      currentFolderData?.FolderPath
+      || currentFolderData?.Name
+      || null;
+    onCurrentFolderChange(
+      currentFolderId,
+      currentFolderData?.Name ?? null,
+      path,
+    );
+  }, [currentFolderId, currentFolderData?.Name, currentFolderData?.FolderPath, onCurrentFolderChange]);
 
   // Handle folder selection
   const handleFolderSelect = useCallback((folderId: number) => {
@@ -1340,12 +1363,14 @@ const FolderNavigation: React.FC<Props> = ({
   const getCategoryMenuClass = (categoryId: number) =>
     currentCategory === categoryId ? theme.tab_active : theme.tab;
 
-  const isFolderTreeVisible = isShowFolderTree && (!isFileMgt || !isLogicCategory);
+  const isFolderTreeVisible = treeOnly
+    ? (!isFileMgt || !isLogicCategory)
+    : (isShowFolderTree && (!isFileMgt || !isLogicCategory));
 
   return (
     <div className={`w-full h-full flex overflow-hiddenss`}>
       {/* Left vertical category menu (My Application Editor style), only on File Management */}
-      {isFileMgt && (
+      {isFileMgt && !treeOnly && (
         <div
           className={`w-[90px] mr-1 flex-none flex flex-col overflow-y-auto rounded-l-md ${theme.mainContentSection}`}
         >
@@ -1396,8 +1421,8 @@ const FolderNavigation: React.FC<Props> = ({
         {/* Folder Tree Panel — resize handle is a sibling so it does not cover the tree scrollbar */}
         {isFolderTreeVisible && (
           <div
-            className="flex flex-col flex-none"
-            style={{ width: folderTreeWidth, minWidth: 200, maxWidth: 600 }}
+            className={`flex flex-col ${treeOnly ? 'w-1 flex-auto min-w-0' : 'flex-none'}`}
+            style={treeOnly ? undefined : { width: folderTreeWidth, minWidth: 200, maxWidth: 600 }}
           >
             {/* Folder Tree Header (title = category name when file mgt, else folder name) */}
             <div className={`flex items-center justify-between px-3 py-2 ${theme.mainContentSection}`}>
@@ -1414,14 +1439,16 @@ const FolderNavigation: React.FC<Props> = ({
                 >
                   <i className="fa-solid fa-rotate" />
                 </button>
-                <button
-                  type="button"
-                  className={`w-6 h-6 ${theme.button_default} rounded-[4px] text-xs`}
-                  onClick={() => setIsShowFolderTree(false)}
-                  title="Hide"
-                >
-                  <i className="fa-solid fa-chevron-left" />
-                </button>
+                {!treeOnly && (
+                  <button
+                    type="button"
+                    className={`w-6 h-6 ${theme.button_default} rounded-[4px] text-xs`}
+                    onClick={() => setIsShowFolderTree(false)}
+                    title="Hide"
+                  >
+                    <i className="fa-solid fa-chevron-left" />
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1484,7 +1511,7 @@ const FolderNavigation: React.FC<Props> = ({
                   }}
                 >
                   <FlexGridColumn binding="Name" header="Folder" width="*" />
-                  {!isUseAsSelector && (
+                  {!isUseAsSelector && !treeOnly && (
                     <FlexGridColumn header="" binding="" width={32} isReadOnly allowSorting={false}>
                       <FlexGridCellTemplate
                         cellType="Cell"
@@ -1514,7 +1541,7 @@ const FolderNavigation: React.FC<Props> = ({
         )}
 
         {/* Resize handle between folder tree and content (sibling, not overlaid on scrollbar) */}
-        {isFolderTreeVisible && (
+        {isFolderTreeVisible && !treeOnly && (
           <div
             role="separator"
             aria-orientation="vertical"
@@ -1533,7 +1560,7 @@ const FolderNavigation: React.FC<Props> = ({
         )}
 
         {/* Show Folder Tree Button (when hidden) */}
-        {!isFolderTreeVisible && !isLogicCategory && (
+        {!isFolderTreeVisible && !isLogicCategory && !treeOnly && (
           <div className="h-full flex flex-col items-center mr-1">
             <button
               type="button"
@@ -1548,6 +1575,7 @@ const FolderNavigation: React.FC<Props> = ({
         )}
 
         {/* Content Panel */}
+        {!treeOnly && (
         <div className="w-1 flex-auto flex flex-col overflow-hidden min-w-0">
           {/* Angular-style: horizontal toolbar row (File Management only) */}
           {isFileMgt && (
@@ -1915,6 +1943,7 @@ const FolderNavigation: React.FC<Props> = ({
           )}
           </div>
         </div>
+        )}
       </div>
 
       {/* Folder tree context menu (Angular: folderMenuPopup) */}

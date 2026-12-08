@@ -48,7 +48,7 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             return "JSON file sample too large for AI Import Setting setup: `" + name + "` is " + sizeLabel
                 + " (" + actualBytes + " bytes), limit is " + MaxJsonFileSampleBytes + " bytes (500 KB). "
                 + "AI only configures Import Setting + JSON↔table mapping — keep every property and at least 1 record (ideally 1–5) for types; omit bulk rows. "
-                + "Use the full file later for runtime import. ask_user options: Upload a minimized JSON sample (≤500 KB) | Provide a path to a minimized JSON sample (≤500 KB).";
+                + "Use the full file later for runtime import. Tell the user briefly, then call import_cfg_pick_json_sample() with NO suggestedPath to open upload now (do not ask_user for a path menu).";
         }
 
         /// <summary>
@@ -64,7 +64,7 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             return "Excel file sample too large for AI Import Setting setup: `" + name + "` is " + sizeLabel
                 + " (" + actualBytes + " bytes), limit is " + MaxExcelFileSampleBytes + " bytes (500 KB). "
                 + "AI only needs sheets/columns + types — keep all intended columns and header + about 5–20 data rows per sheet. "
-                + "Use the full workbook later for runtime import. ask_user options: Upload a minimized Excel sample (≤500 KB) | Provide a path to a minimized Excel sample (≤500 KB).";
+                + "Use the full workbook later for runtime import. Tell the user briefly and have them upload a minimized Excel sample now (do not list Import Settings as ask_user options).";
         }
 
         public static string MappingCodeForKind(string kind)

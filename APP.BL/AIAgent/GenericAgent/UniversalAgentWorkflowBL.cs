@@ -237,6 +237,7 @@ namespace App.BL.AIAgent.GenericAgent
 
             var evidence = LoadEvidence(identity, sourceSessionKey, sourceKeySkill);
             var summary = await WriteHandoffSummaryAsync(identity, evidence, agent, reason, ct).ConfigureAwait(false);
+            summary = EnsureHandoffSummaryKeepsUserGoal(summary, evidence);
             var targetName = string.IsNullOrWhiteSpace(agent.DisplayName) ? agent.SkillKey : agent.DisplayName.Trim();
 
             var sourceAgentLabel = ResolveSourceAgentLabel(dsId, sourceKeySkill);
@@ -251,8 +252,11 @@ namespace App.BL.AIAgent.GenericAgent
             var sourceKey = sourceSessionKey.Trim();
             var copied = AgentDataAnalyzeCacheBL.CopySession(sourceKey, targetSessionKey);
             var transferBlock = BuildTransferredDataInstructions(copied, sourceKey);
+            var originalBlock = BuildOriginalUserRequestBlock(evidence);
             var content =
-                "Transferred from " + sourceAgentLabel + ".\n\n" + summary.Trim()
+                "Transferred from " + sourceAgentLabel + ".\n\n"
+                + (string.IsNullOrWhiteSpace(originalBlock) ? "" : originalBlock + "\n\n")
+                + summary.Trim()
                 + (string.IsNullOrWhiteSpace(transferBlock) ? "" : "\n\n" + transferBlock);
 
             var sourceDetail = AppGenericAgentSessionBL.LoadBySessionKey(
@@ -779,7 +783,20 @@ namespace App.BL.AIAgent.GenericAgent
             var tools = evidence.ToolNames.Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList();
             var sb = new StringBuilder();
             sb.AppendLine("Goal:");
-            sb.AppendLine(string.IsNullOrWhiteSpace(evidence.Goal) ? "- Continue the user's current task." : "- " + evidence.Goal);
+            var goalLine = FirstNonEmpty(
+                evidence.GoalVerbatim,
+                evidence.UserRequestLines != null && evidence.UserRequestLines.Count > 0
+                    ? evidence.UserRequestLines[0]
+                    : null,
+                evidence.Goal);
+            sb.AppendLine(string.IsNullOrWhiteSpace(goalLine)
+                ? "- Continue the user's current task."
+                : "- " + TrimTo(OneLine(goalLine), 500));
+            if (evidence.UserRequestLines != null && evidence.UserRequestLines.Count > 1)
+            {
+                for (var i = 1; i < evidence.UserRequestLines.Count && i < 4; i++)
+                    sb.AppendLine("- " + TrimTo(OneLine(evidence.UserRequestLines[i]), 400));
+            }
             sb.AppendLine();
             sb.AppendLine("Decisions already made:");
             sb.AppendLine(string.IsNullOrWhiteSpace(reason) ? "- None recorded beyond the chat so far." : "- " + TrimTo(OneLine(reason), 400));
@@ -794,7 +811,93 @@ namespace App.BL.AIAgent.GenericAgent
             sb.AppendLine(string.IsNullOrWhiteSpace(evidence.FinalAnswer)
                 ? "- Use only information already established in this handoff."
                 : "- Latest result: " + evidence.FinalAnswer);
+            sb.AppendLine("- Keep the full multi-step user goal (e.g. import + forms); do not drop later steps.");
             return sb.ToString().Trim();
+        }
+
+        /// <summary>
+        /// Always surface the user's verbatim ask so specialists (e.g. Import → App Builder)
+        /// keep later steps like "view/manage on forms" that LLM summaries often drop.
+        /// </summary>
+        private static string BuildOriginalUserRequestBlock(ChatEvidence evidence)
+        {
+            if (evidence == null) return "";
+            var lines = new List<string>();
+            if (!string.IsNullOrWhiteSpace(evidence.GoalVerbatim))
+                lines.Add("- " + TrimTo(OneLine(evidence.GoalVerbatim), 600));
+            if (evidence.UserRequestLines != null)
+            {
+                foreach (var req in evidence.UserRequestLines)
+                {
+                    if (string.IsNullOrWhiteSpace(req)) continue;
+                    var bullet = "- " + TrimTo(OneLine(req), 500);
+                    if (lines.Any(x => string.Equals(x, bullet, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    lines.Add(bullet);
+                    if (lines.Count >= 5) break;
+                }
+            }
+            if (lines.Count == 0 && !string.IsNullOrWhiteSpace(evidence.Goal))
+                lines.Add("- " + TrimTo(OneLine(evidence.Goal), 500));
+            if (lines.Count == 0) return "";
+
+            var sb = new StringBuilder();
+            sb.AppendLine("Original user request (verbatim — keep ALL steps for multi-step goals; do not replace with specialist description):");
+            foreach (var line in lines)
+                sb.AppendLine(line);
+            sb.AppendLine("If this includes Form / view / manage / Transaction / Search after import: finish THIS specialist's scope, then propose_specialist_handoff to the next specialist (e.g. app-builder) — do not stop after the first step alone.");
+            return sb.ToString().Trim();
+        }
+
+        /// <summary>
+        /// If the LLM rewrote Goal as the specialist skill blurb, force the user's request back in.
+        /// </summary>
+        private static string EnsureHandoffSummaryKeepsUserGoal(string summary, ChatEvidence evidence)
+        {
+            var userGoal = FirstNonEmpty(
+                evidence?.GoalVerbatim,
+                evidence?.UserRequestLines != null && evidence.UserRequestLines.Count > 0
+                    ? evidence.UserRequestLines[0]
+                    : null,
+                evidence?.Goal);
+            if (string.IsNullOrWhiteSpace(userGoal))
+                return summary ?? "";
+
+            var text = summary ?? "";
+            var goalLooksWrong =
+                string.IsNullOrWhiteSpace(text)
+                || text.IndexOf(TrimTo(OneLine(userGoal), 40), StringComparison.OrdinalIgnoreCase) < 0;
+            if (!goalLooksWrong)
+                return text;
+
+            var sb = new StringBuilder();
+            sb.AppendLine("Goal:");
+            sb.AppendLine("- " + TrimTo(OneLine(userGoal), 500));
+            if (evidence.UserRequestLines != null)
+            {
+                foreach (var req in evidence.UserRequestLines.Skip(1).Take(3))
+                {
+                    if (string.IsNullOrWhiteSpace(req)) continue;
+                    sb.AppendLine("- " + TrimTo(OneLine(req), 400));
+                }
+            }
+            sb.AppendLine();
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                sb.AppendLine(text.Trim());
+            }
+            return sb.ToString().Trim();
+        }
+
+        private static string FirstNonEmpty(params string[] values)
+        {
+            if (values == null) return "";
+            foreach (var v in values)
+            {
+                if (!string.IsNullOrWhiteSpace(v))
+                    return v.Trim();
+            }
+            return "";
         }
 
         private static string BuildFallbackSkillContentBody(ChatEvidence evidence)
@@ -1651,6 +1754,13 @@ Goal:
 Decisions already made:
 Relevant tool outcomes:
 Known inputs and constraints:
+
+Critical rules for Goal:
+- Goal MUST be the user's verbatim request from PRIMARY USER REQUEST / ALL USER REQUESTS.
+- Keep the FULL multi-step intent (e.g. import JSON AND view/manage on forms). Never drop later steps.
+- NEVER replace Goal with the Specialist description, skill blurb, or what the specialist generally does.
+- Specialist description is only context for what the target can do — it is not the Goal.
+
 Do not paste the raw transcript or full tool results. Mention tool names and field names only.
 If the user wants export/PDF/document of results already shown, say so: convert the transferred cached dataset / card view; do not search or query again.";
 
