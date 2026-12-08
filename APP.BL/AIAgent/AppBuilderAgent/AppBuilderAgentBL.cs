@@ -442,6 +442,17 @@ LIST EDIT WORKFLOW (lookup/reference tables only):
   Step D: create_search_view(transactionId)       ← creates list/navigation view
   DONE — skip all form design steps.
 
+━━━ IMPORT STAGING KEYS + CHOOSE TRANSACTION TYPE ━━━━━━━━━━━━━━━━━━━━━━━━━
+When building TX from Import staging tables (JsonImport___* / similar), tools map:
+  • InternalKeyId = unit PRIMARY KEY (surrogate IDENTITY; may lack SQL PK)
+  • InternalForeginKeyId = child Link-to-parent → parent InternalKeyId
+  • Logical Key (e.g. id) = Import upsert only — NOT the Transaction unit PK
+Choose Master-Detail vs List Edit from USER INTENT + relationship analysis — not from ""import"" alone:
+  • User wants Form / Master-Detail / parent+children management → create_hierarchy_from_tables (ONE TX)
+  • User wants List Edit / grid per table (or a single flat table) → create_transaction_from_table (+ create_list_edit_form)
+✗ Do not mismatch: if the plan is Master-Detail, do not emit List Edit scaffolds (and vice versa).
+Ask the user when intent is ambiguous.
+
 ━━━ RECOVERY — tables exist but transaction was not created ━━━━━━━━━━━━━━━━
 If create_application fails but explore_platform (or check_table_exists) shows the tables
 already exist in the database:

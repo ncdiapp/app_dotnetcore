@@ -2278,6 +2278,11 @@ const SharedAgentChat: React.FC<Props> = ({
         }
     };
 
+    const isGeneralSkillKey = (key: string | null | undefined) => {
+        const k = (key || '').trim().toLowerCase();
+        return k === '__general_agent__' || k === '__universal_agent__';
+    };
+
     const stayInCurrentChat = async (messageIndex: number) => {
         const gated = isHandoffGateAsk(pendingAskUserRef.current);
         if (isRunningRef.current && !gated) return;
@@ -2292,6 +2297,9 @@ const SharedAgentChat: React.FC<Props> = ({
                 await resolveHandoffGate(STAY_IN_GENERAL_MARKER);
                 return;
             }
+            // Specialist → Specialist: declining the card is enough (no General stay-marker re-run).
+            if (!isGeneralSkillKey(skillKeyRef.current))
+                return;
             const original = [...messagesRef.current]
                 .reverse()
                 .find(m => m.role === 'user'
@@ -2741,7 +2749,9 @@ const SharedAgentChat: React.FC<Props> = ({
                                                     <div className={`text-xs font-medium ${t('text_default')}`}>
                                                         {m.handoffStayHere ? 'Staying in this chat' : 'Stay in this chat'}
                                                     </div>
-                                                    <div className={`text-sm mt-0.5 ${t('text_default')}`}>General Agent</div>
+                                                    <div className={`text-sm mt-0.5 ${t('text_default')}`}>
+                                                        {isGeneralSkillKey(skillKey) ? 'General Agent' : 'This chat'}
+                                                    </div>
                                                     <div className={`text-xs mt-1 ${theme.label}`}>
                                                         Do not switch. Continue here and handle the request in this conversation.
                                                     </div>

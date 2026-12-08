@@ -1879,7 +1879,8 @@ public class SharedAgentController : SecureBaseController
         CancellationToken ct)
     {
         var result = new OperationCallResult<UniversalHandoffResult>();
-        if (!TryRequireUniversalChat(request?.SkillKey, request?.SessionKey, out var ai, out var error))
+        // General → Specialist and Specialist → Specialist (new app tab).
+        if (!TryRequireAgentChatForHandoff(request?.SkillKey, request?.SessionKey, out var ai, out var error))
         {
             result.ValidationResult.Items.Add(new ValidationItem(
                 typeof(SharedAgentController), "CreateSpecialistHandoff",
@@ -1900,7 +1901,8 @@ public class SharedAgentController : SecureBaseController
                 request.SessionKey.Trim(),
                 request.TargetSkillKey,
                 request.Reason,
-                ct).ConfigureAwait(false);
+                ct,
+                request.SkillKey?.Trim()).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1917,6 +1919,23 @@ public class SharedAgentController : SecureBaseController
         out AppClientIdentity ai,
         out string error)
     {
+        if (!TryRequireAgentChatForHandoff(skillKey, sessionKey, out ai, out error))
+            return false;
+        if (!GeneralAgentConstants.IsGeneralAgentKey(skillKey))
+        {
+            error = "This action is only available on General Agent.";
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Any owned chat (General or Specialist) may create a Specialist hand-off tab.</summary>
+    private bool TryRequireAgentChatForHandoff(
+        string skillKey,
+        string sessionKey,
+        out AppClientIdentity ai,
+        out string error)
+    {
         ai = default;
         error = "";
         var identity = ServerContext.Instance.CurrnetClientIdentity;
@@ -1926,9 +1945,9 @@ public class SharedAgentController : SecureBaseController
             return false;
         }
         ai = current;
-        if (!GeneralAgentConstants.IsGeneralAgentKey(skillKey))
+        if (string.IsNullOrWhiteSpace(skillKey))
         {
-            error = "This action is only available on General Agent.";
+            error = "SkillKey is required.";
             return false;
         }
         if (string.IsNullOrWhiteSpace(sessionKey))
@@ -1945,9 +1964,12 @@ public class SharedAgentController : SecureBaseController
             error = "Data source is not available.";
             return false;
         }
-        if (SessionBL.LoadBySessionKey(sessionKey.Trim(), skillKey.Trim(), userId, dsId) == null)
+        var key = skillKey.Trim();
+        if (GeneralAgentConstants.IsGeneralAgentKey(key))
+            key = GeneralAgentConstants.SkillKey;
+        if (SessionBL.LoadBySessionKey(sessionKey.Trim(), key, userId, dsId) == null)
         {
-            error = "Universal chat was not found.";
+            error = "Chat session was not found.";
             return false;
         }
         return true;

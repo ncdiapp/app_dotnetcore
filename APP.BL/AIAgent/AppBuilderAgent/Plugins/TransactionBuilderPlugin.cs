@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using App.BL.DbGenie;
 using APP.Components.EntityDto;
 using DatabaseSchemaMrg;
+using DatabaseSchemaMrg.DataSchema;
 using Newtonsoft.Json;
 using APP.Framework.Plugin;
 
@@ -155,12 +156,12 @@ namespace App.BL.AppBuilderAgent.Plugins
 
         // Legacy: Generic Agent reads tool description from AppAgentToolRegister DB; this attribute is used by AppBuilderAgentBL only.
         [AgentTool("create_transaction_from_table",
-            "Create a single AppTransaction (data model + form) from a PRE-EXISTING database table. " +
-            "Produces EntityInfo_* List scaffolds — OK for browse/nav / Path B viewing ONLY. " +
-            "FORBIDDEN as Path A Call API peer destination (do not put Call API 59 / Data Transfer / Process Composition on it; use propose_schema FULL response or create_hierarchy_from_tables / existing business DM instead). " +
-            "WARNING: ONLY use this for tables that existed BEFORE your current session (discovered via explore_platform). " +
-            "NEVER call this after create_application — create_application already creates all transactions. " +
-            "The table must already exist in the database.")]
+            "Create a single List AppTransaction from a PRE-EXISTING table when the user wants List Edit / flat grid " +
+            "(lookups, or Import staging managed as List — not Master-Detail Form). " +
+            "Unit PK: SQL PK, else InternalKeyId when present. " +
+            "If the user/plan needs Master-Detail Form (parent+children), use create_hierarchy_from_tables instead — do not mismatch. " +
+            "EntityInfo_* browse/nav; FORBIDDEN as Path A Call API peer. " +
+            "ONLY for pre-existing tables. NEVER after create_application for the same tables.")]
         public string CreateTransactionFromTable(
             [AgentParam("Name of the existing database table", isRequired: true)] string tableName,
             [AgentParam("The SaasApplicationId returned by create_app_package. Required — call create_app_package first, then pass its SaasApplicationId here.", isRequired: true)] int? saasApplicationId = null,
@@ -213,12 +214,10 @@ namespace App.BL.AppBuilderAgent.Plugins
 
         // Legacy: Generic Agent reads tool description from AppAgentToolRegister DB; this attribute is used by AppBuilderAgentBL only.
         [AgentTool("create_hierarchy_from_tables",
-            "RECOVERY TOOL — Create an AppTransaction hierarchy from tables that already exist in the database. " +
-            "Use this when create_application failed AFTER the tables were physically created " +
-            "(i.e. you can see the tables in explore_platform or check_table_exists confirms they exist). " +
-            "Provide the master (root) table name, child table names as a comma-separated list, " +
-            "and optionally grandChildMapJson to specify grandchild tables per child. " +
-            "FK relationships are auto-detected from the database schema.")]
+            "Create a Master-Detail AppTransaction from existing tables when the user/plan wants Form / parent+children. " +
+            "Import staging keys (if present): unit PK=InternalKeyId; child Link=InternalForeginKeyId→parent InternalKeyId (SQL FK optional). " +
+            "If the user wants List Edit instead, use create_transaction_from_table — do not mismatch types. " +
+            "Provide master table, childTableNames, optional grandChildMapJson.")]
         public string CreateHierarchyFromTables(
             [AgentParam("Name of the root/master table (the top-level parent)", isRequired: true)]
             string masterTableName,
@@ -308,24 +307,44 @@ namespace App.BL.AppBuilderAgent.Plugins
                     }
                 }
 
-                // ── Rule 2: every remaining child/grandchild must have a DB foreign key to its parent.
-                //    If any are missing, block creation so the agent knows what to fix.
+                // ── Rule 2: every remaining child/grandchild must link to its parent.
+                //    Accept: SQL FOREIGN KEY, OR Import staging InternalForeginKeyId → parent InternalKeyId.
                 if (_dataSourceId.HasValue && childList.Count > 0)
                 {
                     var fixture  = AppCacheManagerBL.GetOneDatabaseFixture(_dataSourceId.Value);
                     var fkErrors = new List<string>();
 
+                    DatabaseTable LoadTbl(string name)
+                    {
+                        var pairs = new List<KeyValuePair<string, string>>
+                        {
+                            new KeyValuePair<string, string>(owner, name)
+                        };
+                        var dict = AppMetaDataBL.GetDatabaseTableSchemaDictionaryBySchemaOwnerTableNames(
+                            pairs, _dataSourceId);
+                        var key = AppMetaDataBL.GetOwnerTableKey(owner, name);
+                        return dict != null && dict.ContainsKey(key) ? dict[key] : null;
+                    }
+
+                    var masterTbl = LoadTbl(masterTableName);
+
                     foreach (var child in childList)
                     {
-                        if (!FkExists(fixture, child.TableName, masterTableName))
-                            fkErrors.Add($"Child table '{child.TableName}' has no foreign key to parent table '{masterTableName}'.");
+                        var childTbl = LoadTbl(child.TableName);
+                        bool ok = FkExists(fixture, child.TableName, masterTableName)
+                            || AppTransactionBL.HasImportStagingParentLink(childTbl, masterTbl);
+                        if (!ok)
+                            fkErrors.Add($"Child table '{child.TableName}' has no SQL FK and no InternalForeginKeyId→InternalKeyId link to '{masterTableName}'.");
 
                         if (child.GrandChildTableNames != null)
                         {
                             foreach (var grandChild in child.GrandChildTableNames)
                             {
-                                if (!FkExists(fixture, grandChild, child.TableName))
-                                    fkErrors.Add($"Grandchild table '{grandChild}' has no foreign key to parent table '{child.TableName}'.");
+                                var grandTbl = LoadTbl(grandChild);
+                                bool gOk = FkExists(fixture, grandChild, child.TableName)
+                                    || AppTransactionBL.HasImportStagingParentLink(grandTbl, childTbl);
+                                if (!gOk)
+                                    fkErrors.Add($"Grandchild table '{grandChild}' has no SQL FK and no InternalForeginKeyId→InternalKeyId link to '{child.TableName}'.");
                             }
                         }
                     }
@@ -336,7 +355,7 @@ namespace App.BL.AppBuilderAgent.Plugins
                             IsSuccess = false,
                             Error = "Cannot create hierarchy — child unit(s) have no link key to their parent unit. " +
                                     string.Join(" ", fkErrors) +
-                                    " Add FK columns referencing the parent table's primary key, then retry.",
+                                    " Need a SQL FK, or Import staging columns InternalKeyId (parent) + InternalForeginKeyId (child).",
                             ExcludedEntityTables = excludedAsEntities
                         });
                 }

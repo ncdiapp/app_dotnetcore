@@ -3772,6 +3772,9 @@ namespace App.BL
                     rootUnitDto.AppTransactionFieldList.Add(aTransactionField);
                 }
 
+                // JSON/API Import staging: InternalKeyId is the surrogate unit PK (often no SQL PK).
+                MarkImportStagingSurrogatePrimaryKeyIfMissing(rootUnitDto);
+
                 aHierarchyAppTransactionExDto.AppTransactionUnitList.Add(rootUnitDto);
 
                 return SaveAppTransactionExDto(aHierarchyAppTransactionExDto);
@@ -3871,6 +3874,8 @@ namespace App.BL
             transactionDto.IsPhysicalModelTableCreated = true;
 
             AppTransactionUnitExDto rootUnit = BuildHierarchyUnitWithFields(dictDBTables[masterKey]);
+            // Import staging / tables without SQL PK: InternalKeyId is the unit PK.
+            MarkLogicalPrimaryKeyIfMissing(rootUnit, null);
             transactionDto.AppTransactionUnitList.Add(rootUnit);
 
             if (setupDto.SiblingTableNames != null)
@@ -4013,6 +4018,9 @@ namespace App.BL
                 tx.DictCurrentPKOrFKLinkToParentKeyGuidMap = new Dictionary<Guid, Guid>();
             if (root.Children == null)
                 root.Children = new List<AppTransactionUnitExDto>();
+
+            // Ensure root has InternalKeyId (or other) PK before linking children.
+            MarkLogicalPrimaryKeyIfMissing(root, null);
 
             bool added = false;
             foreach (var childDef in setupDto.ChildTables)
@@ -4206,12 +4214,61 @@ namespace App.BL
         }
 
         /// <summary>
-        /// VIEW / logical units often have no SQL PK. Mark the first *Id column that is not the
-        /// parent PK column so grandchild links can resolve ParentPKFieldGuid.
+        /// JSON/API Import staging tables always have InternalKeyId (IDENTITY / AUTO_INCREMENT).
+        /// SQL Server template often omits PRIMARY KEY; MySQL declares it. Either way, treat as unit PK.
+        /// </summary>
+        public const string ImportStagingSurrogatePkColumn = "InternalKeyId";
+
+        /// <summary>
+        /// Child staging rows store the parent's InternalKeyId here (import nesting), not a SQL FK.
+        /// </summary>
+        public const string ImportStagingParentLinkColumn = "InternalForeginKeyId";
+
+        /// <summary>
+        /// Prefer InternalKeyId as unit PK when the table has no SQL PRIMARY KEY marked on fields.
+        /// </summary>
+        public static bool MarkImportStagingSurrogatePrimaryKeyIfMissing(AppTransactionUnitExDto unit)
+        {
+            if (unit?.AppTransactionFieldList == null || unit.AppTransactionFieldList.Any(f => f.IsPrimaryKey))
+                return false;
+
+            var ik = unit.AppTransactionFieldList.FirstOrDefault(f =>
+                string.Equals(f.DataBaseFieldName, ImportStagingSurrogatePkColumn, StringComparison.OrdinalIgnoreCase));
+            if (ik == null)
+                return false;
+
+            ik.IsPrimaryKey = true;
+            ik.IsVisible = false;
+            ik.IsReadonly = true;
+            unit.IsPrimaryKeyIdentityInsert = true;
+            return true;
+        }
+
+        /// <summary>
+        /// True when child table has InternalForeginKeyId and parent has InternalKeyId —
+        /// Import staging parent/child link without a SQL FOREIGN KEY.
+        /// </summary>
+        public static bool HasImportStagingParentLink(DatabaseTable childTable, DatabaseTable parentTable)
+        {
+            if (childTable?.Columns == null || parentTable?.Columns == null)
+                return false;
+            bool childHas = childTable.Columns.Any(c =>
+                c != null && string.Equals(c.Name, ImportStagingParentLinkColumn, StringComparison.OrdinalIgnoreCase));
+            bool parentHas = parentTable.Columns.Any(c =>
+                c != null && string.Equals(c.Name, ImportStagingSurrogatePkColumn, StringComparison.OrdinalIgnoreCase));
+            return childHas && parentHas;
+        }
+
+        /// <summary>
+        /// VIEW / logical / Import staging units often have no SQL PK.
+        /// Prefer InternalKeyId; else first *Id column that is not the parent PK column.
         /// </summary>
         private static void MarkLogicalPrimaryKeyIfMissing(AppTransactionUnitExDto unit, AppTransactionUnitExDto parentUnit)
         {
             if (unit?.AppTransactionFieldList == null || unit.AppTransactionFieldList.Any(f => f.IsPrimaryKey))
+                return;
+
+            if (MarkImportStagingSurrogatePrimaryKeyIfMissing(unit))
                 return;
 
             string parentPkCol = parentUnit?.AppTransactionFieldList
@@ -4221,6 +4278,9 @@ namespace App.BL
             var candidate = unit.AppTransactionFieldList
                 .Where(f => !string.IsNullOrWhiteSpace(f.DataBaseFieldName)
                     && f.DataBaseFieldName.EndsWith("Id", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(f.DataBaseFieldName, ImportStagingParentLinkColumn, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(f.DataBaseFieldName, "ForeginKeyId", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(f.DataBaseFieldName, "ExternalForeginKeyId", StringComparison.OrdinalIgnoreCase)
                     && (parentPkCol == null || !f.DataBaseFieldName.Equals(parentPkCol, StringComparison.OrdinalIgnoreCase)))
                 .OrderBy(f => f.SortOrder)
                 .FirstOrDefault();
@@ -4312,6 +4372,13 @@ namespace App.BL
                 list.Add(s);
             }
 
+            // JSON/API Import staging: child.InternalForeginKeyId → parent.InternalKeyId (before name heuristics).
+            if (string.Equals(parentPkColumn, ImportStagingSurrogatePkColumn, StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(parentPkColumn))
+            {
+                add(ImportStagingParentLinkColumn);
+            }
+
             // Prefer entity-named FKs before bare Id (child's own PK is also often Id).
             if (!string.IsNullOrWhiteSpace(parentTableName))
             {
@@ -4332,6 +4399,9 @@ namespace App.BL
                 if (!string.IsNullOrWhiteSpace(alias))
                     add(alias);
             }
+
+            // Always allow Import staging link column as a last-chance candidate.
+            add(ImportStagingParentLinkColumn);
 
             return list;
         }

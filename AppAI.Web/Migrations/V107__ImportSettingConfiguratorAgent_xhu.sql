@@ -1,4 +1,5 @@
 -- V107: Import Setting Configurator Agent (app-import-configurator)
+-- + App Builder Import staging keys (InternalKeyId / InternalForeginKeyId) + intent-based MD vs List Edit
 -- Extends platform-data-integration-config with JSON+API summary/write tools + Excel Phase 2 list/get/test.
 -- Subscribes app-import-configurator (+ keeps Workflow subscription). Idempotent.
 -- Design: Document/AgentDesign/ImportSetting-AiAgent-Design.md
@@ -123,6 +124,46 @@ FROM dbo.AppAgentLibraryTool x
 JOIN @Tools t ON t.ToolName = x.ToolName
 WHERE x.LibraryKey = @Lib;
 
+-- Specialist → Specialist hand-off (new app tab). TypeName is SpecialistHandoffPlugin, not Import plugin.
+IF NOT EXISTS (SELECT 1 FROM dbo.AppAgentLibraryTool WHERE LibraryKey = @Lib AND ToolName = N'propose_specialist_handoff')
+INSERT INTO dbo.AppAgentLibraryTool
+    (LibraryKey, ToolName, ToolDescription, ParameterSchemaJson, ToolType, ToolConfig, IsActive, SortOrder)
+VALUES (
+    @Lib,
+    N'propose_specialist_handoff',
+    N'When THIS Import agent cannot do the next job (Transaction / Form / Search View / App Builder / Workflow), propose opening that Specialist in a NEW app tab. Emits Hand-off card — does NOT switch until user clicks Hand off. Prefer targetSkillKey=app-builder for TX/Form/Search; app-workflow-configurator for Workflow. STOP after proposing. Do NOT invent Form/TX with import tools.',
+    N'{"type":"object","properties":{"targetSkillKey":{"type":"string","description":"e.g. app-builder, app-workflow-configurator"},"reason":{"type":"string"},"seedGoal":{"type":"string","description":"Optional goal + table/setting ids for the target Specialist"}},"required":["targetSkillKey","reason"]}',
+    N'BuiltIn',
+    N'{"TypeName":"App.BL.AIAgent.GenericAgent.SpecialistHandoffPlugin","MethodName":"ProposeSpecialistHandoff"}',
+    1,
+    97);
+
+UPDATE dbo.AppAgentLibraryTool
+SET ToolDescription = N'When THIS Import agent cannot do the next job (Transaction / Form / Search View / App Builder / Workflow), propose opening that Specialist in a NEW app tab. Emits Hand-off card — does NOT switch until user clicks Hand off. Prefer targetSkillKey=app-builder for TX/Form/Search; app-workflow-configurator for Workflow. STOP after proposing. Do NOT invent Form/TX with import tools.',
+    ParameterSchemaJson = N'{"type":"object","properties":{"targetSkillKey":{"type":"string","description":"e.g. app-builder, app-workflow-configurator"},"reason":{"type":"string"},"seedGoal":{"type":"string","description":"Optional goal + table/setting ids for the target Specialist"}},"required":["targetSkillKey","reason"]}',
+    ToolType = N'BuiltIn',
+    ToolConfig = N'{"TypeName":"App.BL.AIAgent.GenericAgent.SpecialistHandoffPlugin","MethodName":"ProposeSpecialistHandoff"}',
+    IsActive = 1,
+    SortOrder = 97
+WHERE LibraryKey = @Lib AND ToolName = N'propose_specialist_handoff';
+
+-- Same tool on platform-multi-agent for other Interactive specialists.
+IF EXISTS (SELECT 1 FROM dbo.AppAgentToolLibrary WHERE LibraryKey = N'platform-multi-agent')
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM dbo.AppAgentLibraryTool WHERE LibraryKey = N'platform-multi-agent' AND ToolName = N'propose_specialist_handoff')
+    INSERT INTO dbo.AppAgentLibraryTool
+        (LibraryKey, ToolName, ToolDescription, ParameterSchemaJson, ToolType, ToolConfig, IsActive, SortOrder)
+    VALUES (
+        N'platform-multi-agent',
+        N'propose_specialist_handoff',
+        N'Propose opening another Specialist in a NEW app tab (HITL Hand-off card). Does not switch until user confirms. Prefer over call_agent for Interactive work.',
+        N'{"type":"object","properties":{"targetSkillKey":{"type":"string"},"reason":{"type":"string"},"seedGoal":{"type":"string"}},"required":["targetSkillKey","reason"]}',
+        N'BuiltIn',
+        N'{"TypeName":"App.BL.AIAgent.GenericAgent.SpecialistHandoffPlugin","MethodName":"ProposeSpecialistHandoff"}',
+        1,
+        5);
+END
+
 ------------------------------------------------------------
 -- 2) Skill: app-import-configurator
 ------------------------------------------------------------
@@ -155,6 +196,8 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 ✓ Offer Open Preview Tables ONLY after test_import returned imported=true (success).
 ✓ Overwrite Type=bigint only when sample values exceed Int32 — apply_mapping_patch sets this from JsonSampleData at mapping time. Do not blanket-overwrite ordinary ints.
 ✓ Overwrite Type in the editor is NOT the physical DB type. Sync without Drop only adds missing columns — int stays int. If inspect shows typeMismatches, ask_user Drop & recreate before Import.
+✓ Overwrite Type for SQL bigint must be long (UI Long Integer) — never write OverwirtType=bigint (generator ignores it → int columns).
+✗ Do NOT create Transaction / Form / Search View / App package — that is App Builder. When user asks (e.g. product form to manage imported data): propose_specialist_handoff(targetSkillKey=app-builder, reason=..., seedGoal=tables+settingParameterId) → STOP and wait for Hand off. Do not pretend import tools can build forms.
 
 
 ✓ From a user absolute path (C:\… or /…): call import_cfg_pick_json_sample(suggestedPath=that path). If result has localFilePath (server-disk), create_from_json_file(localFilePath). If picker opened / fileId returned, create_from_json_file(fileId). NEVER ask to paste JSON.
@@ -199,8 +242,12 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 6) Only after Sync succeeded — optional ask_user:
    6a) Execute Data Import? Yes → import_cfg_test_import(confirmed=true). If Fail/Error → tell user, STOP (no Preview). If ok → 6b
    6b) ONLY if Import succeeded — Open Preview Tables? Yes → request_import_preview_tables(settingParameterId); Skip/Stop → done
-7) Optional later: Workflow (JSON 66/76 jsonImportSettingId; API 71 restApiDbImportSettingId)
+7) Optional later: Workflow — prefer propose_specialist_handoff(targetSkillKey=app-workflow-configurator, …) rather than inventing Workflow here (or briefly guide Type 66/76/71 ids).
 8) request_import_setting_reload after durable writes: always after create on list; also after patches / ensure_tables when already in the editor
+9) Out of scope (TX / Form / Search View / manage-view imported data as an app):
+   Tell user briefly that Import Agent stops at staging tables.
+   Call propose_specialist_handoff(targetSkillKey=app-builder, reason=need Form/TX/Search on imported tables, seedGoal=settingParameterId + GeneratedTableNameList).
+   STOP after the Hand-off card — wait for user Hand off (new app tab) or Stay.
 
 
 HostContext: surface=import-setting, mode=list|editor, editorAlreadyOpen, kind=json|api|excel, settingParameterId, dataSourceId, tablePrefix.',
@@ -233,6 +280,8 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 ✓ Offer Open Preview Tables ONLY after test_import returned imported=true (success).
 ✓ Overwrite Type=bigint only when sample values exceed Int32 — apply_mapping_patch sets this from JsonSampleData at mapping time. Do not blanket-overwrite ordinary ints.
 ✓ Overwrite Type in the editor is NOT the physical DB type. Sync without Drop only adds missing columns — int stays int. If inspect shows typeMismatches, ask_user Drop & recreate before Import.
+✓ Overwrite Type for SQL bigint must be long (UI Long Integer) — never write OverwirtType=bigint (generator ignores it → int columns).
+✗ Do NOT create Transaction / Form / Search View / App package — that is App Builder. When user asks (e.g. product form to manage imported data): propose_specialist_handoff(targetSkillKey=app-builder, reason=..., seedGoal=tables+settingParameterId) → STOP and wait for Hand off. Do not pretend import tools can build forms.
 
 
 ✓ From a user absolute path (C:\… or /…): call import_cfg_pick_json_sample(suggestedPath=that path). If result has localFilePath (server-disk), create_from_json_file(localFilePath). If picker opened / fileId returned, create_from_json_file(fileId). NEVER ask to paste JSON.
@@ -277,8 +326,12 @@ You configure JsonFileTableImportSetting and ApiTableImportSetting (shared Schem
 6) Only after Sync succeeded — optional ask_user:
    6a) Execute Data Import? Yes → import_cfg_test_import(confirmed=true). If Fail/Error → tell user, STOP (no Preview). If ok → 6b
    6b) ONLY if Import succeeded — Open Preview Tables? Yes → request_import_preview_tables(settingParameterId); Skip/Stop → done
-7) Optional later: Workflow (JSON 66/76 jsonImportSettingId; API 71 restApiDbImportSettingId)
+7) Optional later: Workflow — prefer propose_specialist_handoff(targetSkillKey=app-workflow-configurator, …) rather than inventing Workflow here (or briefly guide Type 66/76/71 ids).
 8) request_import_setting_reload after durable writes: always after create on list; also after patches / ensure_tables when already in the editor
+9) Out of scope (TX / Form / Search View / manage-view imported data as an app):
+   Tell user briefly that Import Agent stops at staging tables.
+   Call propose_specialist_handoff(targetSkillKey=app-builder, reason=need Form/TX/Search on imported tables, seedGoal=settingParameterId + GeneratedTableNameList).
+   STOP after the Hand-off card — wait for user Hand off (new app tab) or Stay.
 
 
 HostContext: surface=import-setting, mode=list|editor, editorAlreadyOpen, kind=json|api|excel, settingParameterId, dataSourceId, tablePrefix.',
@@ -328,4 +381,65 @@ JSON FILE IMPORT PATH (Type 66 / 76) — with Import Setting Agent
 '
 WHERE AgentCode = N'app-workflow-configurator'
   AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%JSON FILE IMPORT PATH (Type 66 / 76)%');
+
+------------------------------------------------------------
+-- 5) App Builder — Import staging InternalKeyId / InternalForeginKeyId
+--    BL maps: unit PK = InternalKeyId; child Link = InternalForeginKeyId → parent InternalKeyId.
+------------------------------------------------------------
+UPDATE dbo.AppAgentLibraryTool
+SET ToolDescription = N'Create a Master-Detail AppTransaction from existing tables when user/plan wants Form / parent+children. Import staging keys if present: unit PK=InternalKeyId; child Link=InternalForeginKeyId→parent InternalKeyId (SQL FK optional). If user wants List Edit, use create_transaction_from_table instead — do not mismatch. Pass master + childTableNames + optional grandChildMapJson.'
+WHERE LibraryKey = N'platform-transaction'
+  AND ToolName = N'create_hierarchy_from_tables';
+
+UPDATE dbo.AppAgentLibraryTool
+SET ToolDescription = N'Create a single List AppTransaction when user/plan wants List Edit / flat grid (lookups or Import staging as List). Unit PK = SQL PK, else InternalKeyId when present. If user wants Master-Detail Form, use create_hierarchy_from_tables — do not mismatch. EntityInfo_* browse/nav; not Path A peer.'
+WHERE LibraryKey = N'platform-transaction'
+  AND ToolName = N'create_transaction_from_table';
+
+-- Replace older hard ""import must be Master-Detail"" append if present; otherwise append intent-based rules.
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt,
+N'
+━━━ JSON/API IMPORT STAGING → TRANSACTION ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Tables from JsonFile / ApiTable Import (e.g. JsonImport___products, ___variants) use:
+  • InternalKeyId = surrogate unit PRIMARY KEY (IDENTITY; may lack SQL PK constraint)
+  • InternalForeginKeyId on children = Link-to-parent → parent InternalKeyId
+  • Logical Key (e.g. id) = business upsert key only — NOT the Transaction unit PK
+Tools apply this automatically in create_hierarchy_from_tables / create_transaction_from_table.
+For nested import tables (composition): ONE Master-Detail via create_hierarchy_from_tables
+  (master + children). ✗ Do NOT create_transaction_from_table List Edit per nested table.
+  ✗ Do NOT create_entity_from_table on composition staging tables before hierarchy.
+Flat single import table only → List Edit path is OK.
+',
+N'
+━━━ IMPORT STAGING KEYS + CHOOSE TRANSACTION TYPE ━━━━━━━━━━━━━━━━━━━━━━━━━
+When building TX from Import staging tables (JsonImport___* / similar), tools map:
+  • InternalKeyId = unit PRIMARY KEY (surrogate IDENTITY; may lack SQL PK)
+  • InternalForeginKeyId = child Link-to-parent → parent InternalKeyId
+  • Logical Key (e.g. id) = Import upsert only — NOT the Transaction unit PK
+Choose Master-Detail vs List Edit from USER INTENT + relationship analysis — not from ""import"" alone:
+  • User wants Form / Master-Detail / parent+children management → create_hierarchy_from_tables (ONE TX)
+  • User wants List Edit / grid per table (or a single flat table) → create_transaction_from_table (+ create_list_edit_form)
+✗ Do not mismatch: if the plan is Master-Detail, do not emit List Edit scaffolds (and vice versa).
+Ask the user when intent is ambiguous.
+')
+WHERE AgentCode = N'app-builder'
+  AND SystemPrompt LIKE N'%JSON/API IMPORT STAGING → TRANSACTION%';
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+━━━ IMPORT STAGING KEYS + CHOOSE TRANSACTION TYPE ━━━━━━━━━━━━━━━━━━━━━━━━━
+When building TX from Import staging tables (JsonImport___* / similar), tools map:
+  • InternalKeyId = unit PRIMARY KEY (surrogate IDENTITY; may lack SQL PK)
+  • InternalForeginKeyId = child Link-to-parent → parent InternalKeyId
+  • Logical Key (e.g. id) = Import upsert only — NOT the Transaction unit PK
+Choose Master-Detail vs List Edit from USER INTENT + relationship analysis — not from ""import"" alone:
+  • User wants Form / Master-Detail / parent+children management → create_hierarchy_from_tables (ONE TX)
+  • User wants List Edit / grid per table (or a single flat table) → create_transaction_from_table (+ create_list_edit_form)
+✗ Do not mismatch: if the plan is Master-Detail, do not emit List Edit scaffolds (and vice versa).
+Ask the user when intent is ambiguous.
+'
+WHERE AgentCode = N'app-builder'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%IMPORT STAGING KEYS + CHOOSE TRANSACTION TYPE%');
 GO
