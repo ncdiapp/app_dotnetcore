@@ -16,6 +16,7 @@ import { appMessageService } from '../../webapi/appmessagesvc';
 import { dashboardService } from '../../webapi/dashboardsvc';
 import { APP_AI_REFRESH_UNREAD_MESSAGES } from '../message/messageUnreadRefresh';
 import { APP_BUILDER_TUTOR_SKILL_KEY } from '../aiskill/AppBuilderTutorPanel';
+import { TUTOR_STANDALONE_PATH, TUTOR_BROWSER_TAB_NAME } from '../aiskill/TutorStandalone';
 
 const Header: React.FC = () => {
     const dispatch = useDispatch();
@@ -267,12 +268,21 @@ const Header: React.FC = () => {
                     onClick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
-                        addTabAndNavigate(
-                            `/agent-chat?skillKey=${encodeURIComponent(APP_BUILDER_TUTOR_SKILL_KEY)}`,
-                            'AppBuilder Tutor',
-                            {},
-                            true,
-                        );
+                        // Own browser tab, so the learner keeps the Tutor open while working here.
+                        // The fixed name reuses that browser tab on later clicks.
+                        const url = `${window.location.origin}${TUTOR_STANDALONE_PATH}?skillKey=${encodeURIComponent(APP_BUILDER_TUTOR_SKILL_KEY)}`;
+                        const opened = window.open(url, TUTOR_BROWSER_TAB_NAME);
+                        if (opened) {
+                            opened.focus();
+                        } else {
+                            // Pop-up blocked: fall back to a platform tab so the Tutor still opens.
+                            addTabAndNavigate(
+                                `/agent-chat?skillKey=${encodeURIComponent(APP_BUILDER_TUTOR_SKILL_KEY)}`,
+                                'AppBuilder Tutor',
+                                {},
+                                true,
+                            );
+                        }
                     }}
                     className={`flex items-center gap-1.5 px-2 py-1.5 rounded ${theme.button_default}`}
                     title="Open AI Tutor"

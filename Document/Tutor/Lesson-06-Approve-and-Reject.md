@@ -5,6 +5,12 @@ Status: DRAFT v0.1. Part A was looked at and Part B was done in a running app on
 ## Goal
 Let a manager take a **Submitted** request, set it to **Approved** or **Rejected**, add a comment, and see the request leave the pending list. You will not write code.
 
+## Before you start: two browser tabs
+- A **browser tab** is the label at the very top of the browser window, above the address bar. A **platform tab** is a small label inside the platform page (Home, My Applications). They are different things.
+- Click the **Tutor** button at the top of the platform. It opens the Tutor in its own browser tab, titled **AppBuilder Tutor**, with no left menu. Keep that browser tab open for the whole course. Clicking Tutor again reuses it.
+- Do all clicking in your original browser tab (the platform with the left menu). Go back to the Tutor browser tab to tell the Tutor what you saw.
+- If you opened the Tutor from the left menu (AI Agent group), it opens as a platform tab in the same browser tab. Close it and click the Tutor button at the top instead.
+
 ## Read this first: what the platform does and does not offer
 The original plan was a step-by-step approval **workflow** (employee submits, manager approves). In the test app that is **not available as a point-and-click tool**:
 - The builder's left menu has a **Workflow** section, but it only shows "This section is under development." (seen on screen).

@@ -24,7 +24,8 @@ The manual ways to create a data model are not for beginners:
 ## Steps
 
 ### Part A: Create the empty application
-1. **Open the agent.** In the left menu, open the **AI Agent** group and click **App Builder Agent**. Do not pick similar names such as "App Builder Agent --test".
+0. **Use two browser tabs.** A *browser tab* is the label at the very top of the browser window, above the address bar. A *platform tab* is a small label inside the platform page (Home, My Applications). They are different. Click the **Tutor** button at the top of the platform: it opens the Tutor in its own browser tab titled **AppBuilder Tutor** (no left menu). Keep it open. Do all clicking in your original browser tab, the one with the left menu. If you opened the Tutor from the left menu instead, close that platform tab and use the Tutor button.
+1. **Open the agent (in your original browser tab, the one with the left menu).** In the left menu, open the **AI Agent** group and click **App Builder Agent**. Do not pick similar names such as "App Builder Agent --test". After each build step, return to the Tutor browser tab and say what the agent reported.
 2. **Start a new chat.** Click **+ New** in the chat list, then type: `Please create a new empty application named My Leave Tracker.` and press Enter.
 3. **Wait for the result.** The agent creates the application straight away. It does **not** ask for confirmation. It reports the application name and an id.
 
@@ -36,7 +37,7 @@ The manual ways to create a data model are not for beginners:
 7. **Read the summary.** It lists the table, the data model and the dropdown lists it created. It may also mention a navigation menu entry, a search view and **sample rows**. You did not ask for these. The sample rows are practice data, not real requests.
 
 ### Part C: Check the result
-8. **Open the setup screen.** Open **My Applications**, point at the **My Leave Tracker** card and click **Configuration**. (Do not click **Remove**.) The setup screen (My Application Editor) opens on **Data Model Design**. *(Not verified: how a first-time learner reaches the My Applications page. It was already open as a tab in the test.)*
+8. **Open the setup screen.** Open **My Applications**, point at the **My Leave Tracker** card and click **Configuration**. (Do not click **Remove**.) The setup screen (My Application Editor) opens on **Data Model Design**. *(Not verified: how a first-time learner reaches the My Applications page. It was already open as a platform tab in the test.)*
 9. **Find the data model.** Press **Refresh**. You should see **Leave Request Management** (the agent chose this name) in the grid under **1. Form Model**.
 10. **Find the dropdown lists.** Click **Entity List Of Value** in the left menu. You should see **Leave Status** and **Leave Type**, both of type Simple Value List.
 
@@ -53,7 +54,7 @@ Tutor check (read-only): not available yet. Phase 2 adds tools that let the tuto
 
 ## Common mistakes
 - **Expecting the exact name "Leave Request".** The agent picks the name. Look for one that matches.
-- **Trusting the tab title.** The setup screen can open in a reused tab that still shows another application's name. Rely on the card you clicked.
+- **Trusting the platform tab title.** The setup screen can open in a reused platform tab that still shows another application's name. Rely on the card you clicked.
 - **Waiting for a confirmation when creating the empty app.** There is none. The only approval step is the Schema Review card.
 - **Clicking Remove on the application card.** It removes the application.
 - **Typing "Days" values by hand.** It is a plain number now. The calculation comes in lesson 4.

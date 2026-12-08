@@ -11,9 +11,11 @@ interface Props {
     skillKey: string;
     routeBasePath?: string;
     includeSkillQuery?: boolean;
+    /** Mounted outside LandingPage (no platform tab strip): do not touch platform tab paths. */
+    standalone?: boolean;
 }
 
-const AgentChatManagement: React.FC<Props> = ({ skillKey, routeBasePath = '/agent-chat', includeSkillQuery = true }) => {
+const AgentChatManagement: React.FC<Props> = ({ skillKey, routeBasePath = '/agent-chat', includeSkillQuery = true, standalone = false }) => {
     const { theme, t } = useTheme();
     const dispatch = useDispatch();
     const [searchParams, setSearchParams] = useSearchParams();
@@ -38,12 +40,12 @@ const AgentChatManagement: React.FC<Props> = ({ skillKey, routeBasePath = '/agen
         }
         next.delete('agentUi');
         setSearchParams(next, { replace: true });
-        const tab = getCurrentActiveTab();
+        const tab = standalone ? null : getCurrentActiveTab();
         if (tab?.tabKey) {
             const qs = next.toString();
             dispatch(updateTabPath({ tabKey: tab.tabKey, path: qs ? `${routeBasePath}?${qs}` : routeBasePath }));
         }
-    }, [dispatch, includeSkillQuery, routeBasePath, searchParams, setSearchParams, skillKey]);
+    }, [dispatch, includeSkillQuery, routeBasePath, searchParams, setSearchParams, skillKey, standalone]);
 
     const refreshList = useCallback(async (preferKey?: string | null) => {
         const list = await genericAgentSvc.ListChats(skillKey);
@@ -66,12 +68,12 @@ const AgentChatManagement: React.FC<Props> = ({ skillKey, routeBasePath = '/agen
         if (next.get('handoffRun') !== '1') return;
         next.delete('handoffRun');
         setSearchParams(next, { replace: true });
-        const tab = getCurrentActiveTab();
+        const tab = standalone ? null : getCurrentActiveTab();
         if (tab?.tabKey) {
             const qs = next.toString();
             dispatch(updateTabPath({ tabKey: tab.tabKey, path: qs ? `${routeBasePath}?${qs}` : routeBasePath }));
         }
-    }, [dispatch, routeBasePath, searchParams, setSearchParams]);
+    }, [dispatch, routeBasePath, searchParams, setSearchParams, standalone]);
 
     useEffect(() => {
         void refreshList(chatFromUrl);

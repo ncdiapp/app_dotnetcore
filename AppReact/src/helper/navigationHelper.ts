@@ -188,6 +188,7 @@ export function isStandaloneShellPath(path: string): boolean {
     base === '/formmasterdetailprint' ||
     base === '/formmasterdetailstandalone' ||
     base === '/searcheditorstandalone' ||
+    base === '/tutorstandalone' ||
     base === '/mcp-authorize' ||
     base === '/login'
   );

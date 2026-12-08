@@ -12,6 +12,7 @@ import { AUTHENTICATED_ROUTES } from './routes.shared';
 import FormMasterDetailPrint from './components/formMgt/FormMasterDetailPrint';
 import FormMasterDetailStandalone from './components/formMgt/FormMasterDetailStandalone';
 import SearchEditorStandalone from './components/search/SearchEditorStandalone';
+import TutorStandalone, { TUTOR_STANDALONE_PATH } from './components/aiskill/TutorStandalone';
 import McpAuthorize from './components/mcp/McpAuthorize';
 import { rememberPostLoginPath } from './helper/postLoginRedirect';
 import { getDefaultAuthenticatedPath, isMasterSysAdminFromContext } from './helper/adminPermissionHelper';
@@ -147,6 +148,8 @@ const AppRoutes: React.FC = () => {
           {/* Standalone search editor route: MUST NOT mount LandingPage (tab cache). */}
           <Route path="/SearchEditorStandalone/:param" element={<SearchEditorStandalone />} />
           <Route path="/SearchEditorStandalone" element={<SearchEditorStandalone />} />
+          {/* Tutor in its own browser tab: MUST NOT mount LandingPage (shared tabsState). */}
+          <Route path={TUTOR_STANDALONE_PATH} element={<TutorStandalone />} />
           {/* AI-application consent page: standalone, no menu or tabs. */}
           <Route path="/mcp-authorize" element={<McpAuthorize />} />
 

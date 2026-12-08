@@ -9,6 +9,12 @@ By the end you know where the entry form for Leave Request lives, what the agent
 - Lesson 2 done: the data model "Leave Request Management" exists (it is listed under 1. Form Model).
 - Permission to edit the application.
 
+## Before you start: two browser tabs
+- A **browser tab** is the label at the very top of the browser window, above the address bar. A **platform tab** is a small label inside the platform page (Home, My Applications). They are different things.
+- Click the **Tutor** button at the top of the platform. It opens the Tutor in its own browser tab, titled **AppBuilder Tutor**, with no left menu. Keep that browser tab open for the whole course. Clicking Tutor again reuses it.
+- Do all clicking in your original browser tab (the platform with the left menu). Go back to the Tutor browser tab to tell the Tutor what you saw.
+- If you opened the Tutor from the left menu (AI Agent group), it opens as a platform tab in the same browser tab. Close it and click the Tutor button at the top instead.
+
 ## Ideas in 60 seconds
 - A **form** is the screen where one person fills in one leave request.
 - The App Builder Agent already made a first form from your fields. This lesson is about looking at it and improving it, not building it from nothing.
@@ -62,7 +68,7 @@ These are the changes the Leave Tracker plan asks for. The controls exist, but t
 - **Mistaking "Placeholder" for a field.** It is only an empty slot.
 - **Looking for the form under Report & View.** The form is under the data model, not under Report & View.
 - **Expecting a field called "Status" in the database.** The database column is StatusId; the form shows the friendly name.
-- **Trusting the tab title.** The setup screen can reuse another application's tab title.
+- **Trusting the platform tab title.** The setup screen can reuse another application's platform tab title.
 
 ## If you are stuck
 Say "I am stuck" and the tutor will give one smaller step.

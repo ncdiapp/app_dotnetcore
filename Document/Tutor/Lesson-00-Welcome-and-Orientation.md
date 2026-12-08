@@ -4,6 +4,12 @@
 **Audience:** Business users with little or no application-building experience  
 **Target duration:** 5 minutes
 
+## Before you start: two browser tabs
+- A **browser tab** is the label at the very top of the browser window, above the address bar. A **platform tab** is a small label inside the platform page (Home, My Applications). They are different things.
+- Click the **Tutor** button at the top of the platform. It opens the Tutor in its own browser tab, titled **AppBuilder Tutor**, with no left menu. Keep that browser tab open for the whole course. Clicking Tutor again reuses it.
+- Do all clicking in your original browser tab (the platform with the left menu). Go back to the Tutor browser tab to tell the Tutor what you saw.
+- If you opened the Tutor from the left menu (AI Agent group), it opens as a platform tab in the same browser tab. Close it and click the Tutor button at the top instead.
+
 ## Goal
 
 Understand what App Builder does, what “no-code means no-vibe-coding” means, and choose how the AI Tutor should help.
