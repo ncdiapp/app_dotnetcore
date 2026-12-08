@@ -2,7 +2,7 @@
 
 **Status:** Implemented (SkillSet + library tools + Import Setting Configurator dock + Workflow 66/76 plan bind).  
 **Date:** 2026-12-07  
-**Migration:** `AppAI.Web/Migrations/V107__ImportSettingAndSpecialistHandoff_xhu.sql` (extends V100 `platform-data-integration-config`; also Interactive Specialist↔Specialist hand-off)  
+**Migration:** `AppAI.Web/Migrations/V109__Workflow_ImportSetting_Consolidated_xhu.sql` (Import Setting / hand-off section; extends DualPath `platform-data-integration-config`; also Interactive Specialist↔Specialist hand-off)  
 **Related:** [Workflow-Agent-Design.md](./Workflow-Agent-Design.md), [ApiProvider-AiAgent-Design.md](./ApiProvider-AiAgent-Design.md), [SharedAgentEngine-Architecture.md](./SharedAgentEngine-Architecture.md), [ToolNameConvention-ProviderLimits.md](./ToolNameConvention-ProviderLimits.md)  
 **UI surfaces:** JSON File Import / REST API Import editors & list pages; Excel Table Import editor & list; Agent Management (listed).
 
@@ -313,7 +313,7 @@ List pages default dock **closed** (`defaultOpen={false}`); editors default **op
 | Tools | `APP.BL/AIAgent/GenericAgent/Plugins/ApiTableImportConfigPlugin.cs` |
 | Ensure session | `AppGenericAgentSessionBL.EnsureImportConfigSession` |
 | Ensure chat API | `SharedAgentController.EnsureImportConfigChat` |
-| Seed | `AppAI.Web/Migrations/V107__ImportSettingAndSpecialistHandoff_xhu.sql` |
+| Seed | `AppAI.Web/Migrations/V109__Workflow_ImportSetting_Consolidated_xhu.sql` (Import Setting section) |
 | Workflow 66/76 | `WorkflowChangeSet.cs`, `WorkflowContractCatalog.cs` (importPaths Path C) |
 
 ---

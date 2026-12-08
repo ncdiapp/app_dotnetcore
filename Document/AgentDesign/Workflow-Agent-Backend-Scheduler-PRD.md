@@ -660,7 +660,7 @@ The repository now contains the first backend slice for this design:
 - `AppWorkflow.Worker` remains an optional separate .NET Worker Service adapter configured with `AddWindowsService`, a scheduler loop, host queue settings, and an internal runner credential.
 - `APP.Components.Dto/WorkflowScheduler/WorkflowSchedulerContracts.cs` defines adapter-neutral schedule, lease, run-start, and capability contracts.
 - `APP.BL/WorkflowScheduler/WorkflowScheduleCalculator.cs` validates time zones and computes future occurrences with DST-invalid local times skipped; its initial unit tests are in `APP.BL.Tests/WorkflowScheduler`.
-- `AppAI.Web/Migrations/V105__WorkflowSchedulerRuntime_xhu.sql` adds durable schedule-job and run tables to each company-master tenant database.
+- `AppAI.Web/Migrations/V109__Workflow_ImportSetting_Consolidated_xhu.sql` (scheduler section) adds durable schedule-job and run tables to each company-master tenant database.
 - `POST /internal/workflow-scheduler/leases/claim` leases due jobs with SQL row locks and configured per-job, per-tenant, and per-host queue caps.
 - `POST /internal/workflow-runtime/runs/start` creates the run record, establishes the tenant's `CompanyWinScheduleUser` execution identity, invokes the existing Workflow Automation runtime, and advances the durable schedule.
 - `POST /webapi/WorkflowScheduler/SetupJob` stores a validated logical job and its first calculated occurrence; `Preview` exposes the same calculation without persistence.

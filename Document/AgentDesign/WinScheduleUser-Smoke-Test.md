@@ -4,7 +4,7 @@ This test creates a harmless root-only Workflow Automation definition and one on
 
 ## 1. Prerequisites
 
-- Apply the scheduler migration `AppAI.Web/Migrations/V105__WorkflowSchedulerRuntime_xhu.sql` to the tenant database.
+- Apply the scheduler migration `AppAI.Web/Migrations/V109__Workflow_ImportSetting_Consolidated_xhu.sql` (scheduler section) to the tenant database.
 - Run the API with an authenticated company session.
 - Enable either the web-hosted scheduler or the separate Windows worker. The web-hosted option is the simpler first deployment:
 

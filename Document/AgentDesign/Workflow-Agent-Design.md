@@ -10,7 +10,7 @@
 | `add_task` / `BuildNewCommand` 支持 Type **71** + `restApiDbImportSettingId` + query/path mappings（`-1`=Iteration KEY） | 已实现 | `WorkflowChangeSet.cs`, `WorkflowConfigPlanPlugin.cs` |
 | `workflow_config_one_task` / `ApplyCommandOptions` 接受 top-level `restApiDbImportSettingId` 与 param maps | 已实现 | `FormConfigCommandDataTransferService.cs` |
 | Import Setting 工具 `import_cfg_list/get/create_from_api/ensure_tables/test_import` + 库 `platform-data-integration-config` | 已实现 | `ApiTableImportConfigPlugin.cs`, 迁移 **V100** |
-| Agent 提示词决策门 + 种子 `api-import-paths.md` | 已实现（须跑 V100、重启、Reset Chat） | `V100__WorkflowAgent_DualPath_ApiTableImport_xhu.sql`, `AgentStarterSeeds/.../api-import-paths.md` |
+| Agent 提示词决策门 + 种子 `api-import-paths.md` | 已实现（须跑 V109、重启、Reset Chat） | `V109__Workflow_ImportSetting_Consolidated_xhu.sql` (DualPath section), `AgentStarterSeeds/.../api-import-paths.md` |
 | 单元测试 | 94 通过（`WorkflowConfig` filter） | `APP.BL.Tests/WorkflowConfig/*` |
 
 **实施进度（2026-11-30，Phase 1 基础切片 + Phase 2 整包计划与首批写工具）：**
