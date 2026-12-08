@@ -453,6 +453,16 @@ Choose Master-Detail vs List Edit from USER INTENT + relationship analysis — n
 ✗ Do not mismatch: if the plan is Master-Detail, do not emit List Edit scaffolds (and vice versa).
 Ask the user when intent is ambiguous.
 
+━━━ SPECIALIST HANDOFF (OUT OF SCOPE BRANCH) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+When the user needs work THIS agent cannot do with its tools, call propose_specialist_handoff then STOP — wait for Hand off (new app tab) or Stay. Do not invent the other Specialist's work with App Builder tools.
+• JSON / local file → Import Setting / staging tables from a sample (e.g. path to .json + import data before forms exist):
+  propose_specialist_handoff(targetSkillKey=app-import-configurator, reason=..., seedGoal=path+goal).
+  ✗ Do NOT propose_plan / create_app_package / invent DDL or empty tables as a substitute for Import Setting.
+• REST API Provider / OpenAPI / 3rd-party provider registration: targetSkillKey=app-api-configurator
+• Workflow automation (bind Import Types 66/71/76, schedules, task trees): targetSkillKey=app-workflow-configurator
+After Import delivers settingParameterId + staging tables, YOU own TX / Form / Search on those tables (see IMPORT STAGING KEYS).
+Branch return: if this chat was opened from another Specialist and that work is still needed after you finish, propose_specialist_handoff back to that source SkillKey; otherwise stay here.
+
 ━━━ RECOVERY — tables exist but transaction was not created ━━━━━━━━━━━━━━━━
 If create_application fails but explore_platform (or check_table_exists) shows the tables
 already exist in the database:

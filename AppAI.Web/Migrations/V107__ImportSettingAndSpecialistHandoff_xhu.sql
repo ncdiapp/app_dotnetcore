@@ -1,4 +1,6 @@
 -- V107: Import Setting Configurator Agent (app-import-configurator)
+-- + Specialist↔Specialist hand-off (propose_specialist_handoff on platform-multi-agent;
+--   subscribe Interactive specialists; App Builder / Workflow / API out-of-scope prompts)
 -- + App Builder Import staging keys (InternalKeyId / InternalForeginKeyId) + intent-based MD vs List Edit
 -- Extends platform-data-integration-config with JSON+API summary/write tools + Excel Phase 2 list/get/test.
 -- Subscribes app-import-configurator (+ keeps Workflow subscription). Idempotent.
@@ -147,7 +149,7 @@ SET ToolDescription = N'When THIS Import agent cannot do the next job (Transacti
     SortOrder = 97
 WHERE LibraryKey = @Lib AND ToolName = N'propose_specialist_handoff';
 
--- Same tool on platform-multi-agent for other Interactive specialists.
+-- Same tool on platform-multi-agent for ALL Interactive specialists (subscribe in §6).
 IF EXISTS (SELECT 1 FROM dbo.AppAgentToolLibrary WHERE LibraryKey = N'platform-multi-agent')
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM dbo.AppAgentLibraryTool WHERE LibraryKey = N'platform-multi-agent' AND ToolName = N'propose_specialist_handoff')
@@ -156,12 +158,21 @@ BEGIN
     VALUES (
         N'platform-multi-agent',
         N'propose_specialist_handoff',
-        N'Propose opening another Specialist in a NEW app tab (HITL Hand-off card). Does not switch until user confirms. Prefer over call_agent for Interactive work.',
-        N'{"type":"object","properties":{"targetSkillKey":{"type":"string"},"reason":{"type":"string"},"seedGoal":{"type":"string"}},"required":["targetSkillKey","reason"]}',
+        N'When THIS Specialist cannot do the next job, propose opening another Specialist in a NEW app tab (HITL Hand-off card). Does NOT switch until user clicks Hand off. Prefer over call_agent. Common targets: app-import-configurator (JSON/API Import Setting + staging), app-builder (TX/Form/Search/App), app-workflow-configurator (Workflow), app-api-configurator (API Provider). STOP after proposing. Pass seedGoal with ids/paths the target needs. To return after a branch, hand off back to the prior Specialist SkillKey.',
+        N'{"type":"object","properties":{"targetSkillKey":{"type":"string","description":"e.g. app-import-configurator, app-builder, app-workflow-configurator, app-api-configurator"},"reason":{"type":"string"},"seedGoal":{"type":"string","description":"Optional goal + ids/paths for the target Specialist"}},"required":["targetSkillKey","reason"]}',
         N'BuiltIn',
         N'{"TypeName":"App.BL.AIAgent.GenericAgent.SpecialistHandoffPlugin","MethodName":"ProposeSpecialistHandoff"}',
         1,
         5);
+
+    UPDATE dbo.AppAgentLibraryTool
+    SET ToolDescription = N'When THIS Specialist cannot do the next job, propose opening another Specialist in a NEW app tab (HITL Hand-off card). Does NOT switch until user clicks Hand off. Prefer over call_agent. Common targets: app-import-configurator (JSON/API Import Setting + staging), app-builder (TX/Form/Search/App), app-workflow-configurator (Workflow), app-api-configurator (API Provider). STOP after proposing. Pass seedGoal with ids/paths the target needs. To return after a branch, hand off back to the prior Specialist SkillKey.',
+        ParameterSchemaJson = N'{"type":"object","properties":{"targetSkillKey":{"type":"string","description":"e.g. app-import-configurator, app-builder, app-workflow-configurator, app-api-configurator"},"reason":{"type":"string"},"seedGoal":{"type":"string","description":"Optional goal + ids/paths for the target Specialist"}},"required":["targetSkillKey","reason"]}',
+        ToolType = N'BuiltIn',
+        ToolConfig = N'{"TypeName":"App.BL.AIAgent.GenericAgent.SpecialistHandoffPlugin","MethodName":"ProposeSpecialistHandoff"}',
+        IsActive = 1,
+        SortOrder = 5
+    WHERE LibraryKey = N'platform-multi-agent' AND ToolName = N'propose_specialist_handoff';
 END
 
 ------------------------------------------------------------
@@ -442,4 +453,63 @@ Ask the user when intent is ambiguous.
 '
 WHERE AgentCode = N'app-builder'
   AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%IMPORT STAGING KEYS + CHOOSE TRANSACTION TYPE%');
+
+------------------------------------------------------------
+-- 6) Specialist ↔ Specialist hand-off for Interactive agents
+--    Subscribe platform-multi-agent (propose_specialist_handoff) + out-of-scope prompts.
+------------------------------------------------------------
+INSERT INTO dbo.AppAgentLibrarySubscription (LibraryKey, AgentID)
+SELECT N'platform-multi-agent', s.AgentID
+FROM dbo.AppAgentSkillSet s
+WHERE s.IsActive = 1
+  AND ISNULL(s.ExecutionMode, N'Interactive') = N'Interactive'
+  AND EXISTS (SELECT 1 FROM dbo.AppAgentToolLibrary WHERE LibraryKey = N'platform-multi-agent')
+  AND NOT EXISTS (
+      SELECT 1 FROM dbo.AppAgentLibrarySubscription x
+      WHERE x.AgentID = s.AgentID AND x.LibraryKey = N'platform-multi-agent');
+
+-- App Builder: JSON/file Import + API Provider + Workflow are BRANCH specialists — hand off, do not fake Import.
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+━━━ SPECIALIST HANDOFF (OUT OF SCOPE BRANCH) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+When the user needs work THIS agent cannot do with its tools, call propose_specialist_handoff then STOP — wait for Hand off (new app tab) or Stay. Do not invent the other Specialist''s work with App Builder tools.
+• JSON / local file → Import Setting / staging tables from a sample (e.g. path to .json + import data before forms exist):
+  propose_specialist_handoff(targetSkillKey=app-import-configurator, reason=..., seedGoal=path+goal).
+  ✗ Do NOT propose_plan / create_app_package / invent DDL or empty tables as a substitute for Import Setting.
+• REST API Provider / OpenAPI / 3rd-party provider registration: targetSkillKey=app-api-configurator
+• Workflow automation (bind Import Types 66/71/76, schedules, task trees): targetSkillKey=app-workflow-configurator
+After Import delivers settingParameterId + staging tables, YOU own TX / Form / Search on those tables (see IMPORT STAGING KEYS).
+Branch return: if this chat was opened from another Specialist and that work is still needed after you finish, propose_specialist_handoff back to that source SkillKey; otherwise stay here. Original chat tabs remain open — user may also switch tabs manually.
+'
+WHERE AgentCode = N'app-builder'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%SPECIALIST HANDOFF (OUT OF SCOPE BRANCH)%');
+
+-- Workflow: Form/TX/Search → App Builder; raw JSON Import Setting create → Import agent when not binding a finished id.
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+━━━ SPECIALIST HANDOFF (OUT OF SCOPE BRANCH) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+When THIS Workflow agent cannot do the next job, call propose_specialist_handoff then STOP (Hand off / Stay).
+• Create / map / ensure / test JsonFile or ApiTable Import Setting from a sample file (before you only have a settingParameterId to bind): targetSkillKey=app-import-configurator
+• Transaction / Form / Search View / App package on imported or existing tables: targetSkillKey=app-builder
+• API Provider / OpenAPI registration (not Workflow Call-API task alone): targetSkillKey=app-api-configurator
+Prefer propose_specialist_handoff over call_agent for Interactive branch work. Pass seedGoal with settingParameterId / table names / file path.
+'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%SPECIALIST HANDOFF (OUT OF SCOPE BRANCH)%');
+
+-- API Provider Configurator: Import Setting / App Builder / Workflow branches.
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+━━━ SPECIALIST HANDOFF (OUT OF SCOPE BRANCH) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+When THIS API Provider agent cannot do the next job, call propose_specialist_handoff then STOP (Hand off / Stay).
+• JSON / file Import Setting + staging tables (not OpenAPI/provider CRUD): targetSkillKey=app-import-configurator
+• Transaction / Form / Search / App package: targetSkillKey=app-builder
+• Workflow bind / automation after providers or Import Settings exist: targetSkillKey=app-workflow-configurator
+Prefer propose_specialist_handoff over call_agent. Pass seedGoal with provider/operation ids or paths.
+'
+WHERE AgentCode = N'app-api-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%SPECIALIST HANDOFF (OUT OF SCOPE BRANCH)%');
 GO
