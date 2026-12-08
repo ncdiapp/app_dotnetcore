@@ -19,7 +19,10 @@ namespace App.BL.AIAgent.GenericAgent
         /// <summary>HostContext surface sent by the Workflow editor (design §6.2).</summary>
         public const string HostSurface = "workflow-automation";
 
-        /// <summary>Chat key prefix of the Workflow editor's Configurator chat: workflow-config:{userId}:{workflowTransactionId}:{scope}.</summary>
+        /// <summary>
+        /// Chat key prefix: workflow-config:{userId}:{workflowTransactionId}:{scope}.
+        /// workflowTransactionId = 0 is the Workflow Management list dock (unbound).
+        /// </summary>
         public const string ChatKeyPrefix = "workflow-config:";
 
         public static string MakeChatKey(int userId, int workflowTransactionId, string scope)

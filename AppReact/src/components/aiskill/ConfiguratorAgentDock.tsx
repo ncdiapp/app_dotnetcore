@@ -13,9 +13,16 @@ import { useAlertConfirm } from '../common/AlertConfirmProvider';
 import { genericAgentSvc } from '../../webapi/genericAgentSvc';
 import { FORM_CONFIG_SKILL_KEY, buildFormConfigContext } from '../formMgt/FormAgent/formConfigHost';
 import AgentUiChatHost from './AgentUiChatHost';
+import { consumeWorkflowConfigChatHandoff } from './workflowConfigChatHandoff';
 
 export const SEARCH_VIEW_CONFIG_SKILL_KEY = 'app-search-view-config';
 export const WORKFLOW_CONFIG_SKILL_KEY = 'app-workflow-configurator';
+
+/** After Agent Management → editor handoff via workflow_open. */
+const WORKFLOW_EDITOR_AUTO_CONTINUE =
+  'The Workflow editor is open on the left — keep configuring beside the task tree. ' +
+  'Briefly confirm what exists (name / id / tasks). Do not re-ask for the same trunk-plan approval. ' +
+  'Continue the next trunk step (e.g. Import Setting handoff for sample→mapping→staging with returnToCaller, or bind/validate) unless the user asked something else.';
 
 type DirtyGateProps = {
   isDirty?: boolean;
@@ -61,6 +68,8 @@ export type ConfiguratorAgentDockProps =
       onHidePanel?: () => void;
       /** Open the execution monitor (view monitor or logs). The editor stays open in its own tab. */
       onOpenView?: (view: 'monitor' | 'logs', args: { workflowTransactionId?: number; recordId?: string }) => void;
+      /** Continue Agent Management chat after workflow_open (same session key). */
+      continueChatKey?: string | null;
     } & DirtyGateProps);
 
 const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
@@ -69,6 +78,7 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
   const [chatKey, setChatKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dirtyBusy, setDirtyBusy] = useState(false);
+  const [autoContinueMessage, setAutoContinueMessage] = useState<string | null>(null);
   const pendingReloadRef = useRef(false);
   const onReloadRef = useRef(props.onReload);
   onReloadRef.current = props.onReload;
@@ -77,6 +87,8 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
   const isDirty = !!props.isDirty;
   const onSaveDirtyRef = useRef(props.onSaveDirty);
   onSaveDirtyRef.current = props.onSaveDirty;
+  const continueChatKeyProp =
+    props.kind === 'workflow' ? (props.continueChatKey || '').trim() : '';
 
   const skillKey =
     props.kind === 'search'
@@ -101,8 +113,22 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
     let cancelled = false;
     setChatKey(null);
     setError(null);
+    setAutoContinueMessage(null);
     (async () => {
       try {
+        if (props.kind === 'workflow') {
+          const handoff = consumeWorkflowConfigChatHandoff();
+          const continued = continueChatKeyProp || (handoff.chatKey || '').trim();
+          if (continued) {
+            if (!cancelled) {
+              setChatKey(continued);
+              if (continueChatKeyProp || handoff.autoContinue) {
+                setAutoContinueMessage(WORKFLOW_EDITOR_AUTO_CONTINUE);
+              }
+            }
+            return;
+          }
+        }
         const key =
           props.kind === 'search'
             ? await genericAgentSvc.EnsureSearchViewConfigChat(props.searchId, props.scope)
@@ -117,7 +143,7 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
     return () => {
       cancelled = true;
     };
-  }, [props.kind, props.scope, targetId]);
+  }, [props.kind, props.scope, targetId, continueChatKeyProp]);
 
   const hostContextJson = useMemo(() => {
     if (props.kind === 'search') {
@@ -328,6 +354,8 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
             getHostContext={() => hostContextJson}
             onHostTool={handleHostTool}
             onRunComplete={handleRunComplete}
+            autoContinueMessage={autoContinueMessage}
+            autoContinueOnlyIfEmpty={false}
           />
         )}
       </div>

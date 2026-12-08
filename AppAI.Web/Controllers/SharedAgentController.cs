@@ -605,18 +605,20 @@ public class SharedAgentController : SecureBaseController
     }
 
     /// <summary>
-    /// Opens (or reuses) the Workflow editor's Configurator chat for ONE saved Workflow. Same managed agent
-    /// (app-workflow-configurator) as Agent Management; the chat key is bound to user + Workflow + scope.
+    /// Opens (or reuses) a Workflow Configurator chat for the managed agent app-workflow-configurator.
+    /// TransactionId &gt; 0 binds the chat to one saved Workflow (editor). TransactionId = 0 is the
+    /// Workflow Management list dock (scope e.g. workflow:list); tools must pass an explicit id or create_workflow.
+    /// Chat key: workflow-config:{userId}:{workflowTransactionId}:{scope}.
     /// </summary>
     [HttpPost]
     public OperationCallResult<string> EnsureWorkflowConfigChat([FromBody] FormHostChatRequestDto request)
     {
         var result = new OperationCallResult<string>();
-        if (request == null || request.TransactionId <= 0 || string.IsNullOrWhiteSpace(request.Scope))
+        if (request == null || request.TransactionId < 0 || string.IsNullOrWhiteSpace(request.Scope))
         {
             result.ValidationResult.Items.Add(new ValidationItem(
                 typeof(SharedAgentController), "EnsureWorkflowConfigChat",
-                ValidationItemType.Error, "TransactionId (the saved Workflow) and Scope are required."));
+                ValidationItemType.Error, "Scope is required. TransactionId must be >= 0 (0 = Workflow Management list)."));
             return result;
         }
         if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity ai || ai.UserId == null)

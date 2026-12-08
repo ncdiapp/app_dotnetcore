@@ -697,11 +697,20 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
         transactionType?: number | null;
         dataSourceRegisterId?: number | null;
         modelName?: string | null;
+        continueChatKey?: string | null;
+        openConfigurator?: boolean;
       };
     } catch {
       return null;
     }
   }, [param]);
+
+  const continueChatKeyFromRoute = useMemo(() => {
+    const key = (parsedFromRoute?.continueChatKey || '').trim();
+    return key || null;
+  }, [parsedFromRoute]);
+
+  const openConfiguratorFromRoute = !!parsedFromRoute?.openConfigurator;
 
   const parsed = useMemo(() => {
     if (embedded) return buildParsedFromEmbedded(embedded);
@@ -796,6 +805,12 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
   /** Same gate as the Search editor: configuration mode on and an admin user. */
   const canUseConfigurator = isEnableConfigurationModeForUser(userContext) && isAdminUserFromContext(userContext);
   const [showAgentPanel, setShowAgentPanel] = useState(canUseConfigurator && !isEmbedded);
+
+  useEffect(() => {
+    if (canUseConfigurator && !isEmbedded && (openConfiguratorFromRoute || continueChatKeyFromRoute)) {
+      setShowAgentPanel(true);
+    }
+  }, [canUseConfigurator, isEmbedded, openConfiguratorFromRoute, continueChatKeyFromRoute]);
   const OPS_PANEL_DEFAULT_PERCENT = 45;
   const OPS_PANEL_MIN = 360;
   const OPS_EDITOR_MIN = 380;
@@ -3389,6 +3404,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                     : (currentTransaction?.TransactionName ?? null)
                 }
                 scope={`editor:workflow:${Number(currentTransaction.Id)}`}
+                continueChatKey={continueChatKeyFromRoute}
                 onHidePanel={() => setShowAgentPanel(false)}
                 isDirty={!!currentTransaction?.isModified}
                 onSaveDirty={async () => !!(await save())}

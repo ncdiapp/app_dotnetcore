@@ -31,6 +31,7 @@ import { FormAgentResultSlotContext, FormGroupDockSlotContext, formGroupDockShow
 import { MicButton } from '../common/MicButton';
 import AppFilePickOrUploadDialog from '../common/AppFilePickOrUploadDialog';
 import { stashImportConfigChatHandoff } from './importConfigChatHandoff';
+import { stashWorkflowConfigChatHandoff } from './workflowConfigChatHandoff';
 
 const SESSION_START = '[session_start]';
 const RUN_IN_PROGRESS = '[run_in_progress]';
@@ -1391,6 +1392,105 @@ const SharedAgentChat: React.FC<Props> = ({
                         ok: false,
                         error:
                             'Preview Tables needs the Import Setting editor open. Call import_cfg_open first, then Preview from the editor Configurator.',
+                    };
+                }
+                if (tool === 'workflow_open') {
+                    const view = String(args?.view || 'editor').toLowerCase();
+                    const id = Number(args?.workflowTransactionId ?? args?.transactionId ?? 0);
+                    if (!id || Number.isNaN(id)) {
+                        return { ok: false, error: 'workflowTransactionId is required when opening from Agent chat.' };
+                    }
+                    const recordId =
+                        args?.recordId != null && String(args.recordId).trim()
+                            ? String(args.recordId).trim()
+                            : undefined;
+                    if (view === 'monitor' || view === 'logs') {
+                        try {
+                            addTabAndNavigate(
+                                'workflow-execution-monitor',
+                                view === 'logs' ? 'Workflow Logs' : 'Workflow Monitor',
+                                { id, ...(recordId ? { param1: recordId } : {}) },
+                                true,
+                            );
+                            return { ok: true, opened: true, view, workflowTransactionId: id };
+                        } catch (e: any) {
+                            return { ok: false, error: e?.message || 'Could not open Workflow monitor.' };
+                        }
+                    }
+                    if (view !== 'editor') {
+                        return { ok: false, error: 'view must be editor, monitor, or logs.' };
+                    }
+                    const continueChatKey =
+                        (chatSessionKey || '').trim()
+                        || (genericAgentSvc.currentChatSessionKey || '').trim()
+                        || undefined;
+                    if (continueChatKey) {
+                        stashWorkflowConfigChatHandoff(continueChatKey, true);
+                    }
+                    try {
+                        addTabAndNavigate(
+                            'workflow-automation-editor',
+                            `Workflow ${id}`,
+                            {
+                                id: null,
+                                isCreateNewItem: false,
+                                transactionId: id,
+                                transactionType: null,
+                                dataSourceRegisterId: null,
+                                isCreateDtoDataModel: false,
+                                isCreateApiDataModel: false,
+                                isCreateDataModelView: false,
+                                modelName: null,
+                                continueChatKey: continueChatKey || undefined,
+                                openConfigurator: true,
+                            },
+                            true,
+                        );
+                        const openResult = {
+                            ok: true,
+                            opened: true,
+                            handedOff: true,
+                            endListRun: true,
+                            view: 'editor',
+                            workflowTransactionId: id,
+                            continuedChat: !!continueChatKey,
+                            note: continueChatKey
+                                ? 'Workflow editor opened; this chat must stop. Editor Configurator will continue beside the tree.'
+                                : 'Workflow editor opened.',
+                        };
+                        const sid = sessionIdRef.current || genericAgentSvc.currentSessionId;
+                        setPendingAskUser(null);
+                        setPendingPlan(null);
+                        setPendingSchema(null);
+                        setIsRunning(false);
+                        isRunningRef.current = false;
+                        setMessages(prev => {
+                            const last = prev[prev.length - 1];
+                            if (last?.role === 'assistant' && last.isStreaming) {
+                                return [...prev.slice(0, -1), {
+                                    ...last,
+                                    isStreaming: false,
+                                    content: (last.content || '').trim()
+                                        || 'Opened Workflow Editor — continue in that tab beside the task tree.',
+                                }];
+                            }
+                            return prev;
+                        });
+                        window.setTimeout(() => {
+                            void genericAgentSvc.CancelRun(sid).catch(() => {});
+                        }, 300);
+                        return openResult;
+                    } catch (e: any) {
+                        return { ok: false, error: e?.message || 'Could not open Workflow editor.' };
+                    }
+                }
+                if (tool === 'request_workflow_reload') {
+                    return {
+                        ok: true,
+                        skipped: true,
+                        reloaded: false,
+                        message:
+                            'Reload skipped — open the Workflow editor (workflow_open) so the Configurator dock can reload the tree.',
                     };
                 }
                 return { ok: false, error: `Host tool "${tool || 'unknown'}" is not available in this chat (no page host).` };

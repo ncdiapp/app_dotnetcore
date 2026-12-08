@@ -163,14 +163,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("request_workflow_reload",
-            "After workflow_apply_configuration_plan succeeded (status applied or partial), ask the open Workflow editor to reload from the database " +
-            "(the user may be asked to save or discard unsaved editor changes first). Only works when this chat runs inside the Workflow editor; " +
-            "otherwise it returns an error you can ignore. Call it once per applied plan.")]
+            "After workflow_apply_configuration_plan succeeded (status applied or partial), ask the host page to reload from the database. " +
+            "Inside the Workflow editor the user may be asked to save or discard unsaved changes first. " +
+            "On Workflow Management (list) the left grid refreshes immediately so new/updated Workflows appear. " +
+            "Call it once per applied plan. If no Workflow host is open it returns an error you can ignore.")]
         public async Task<string> RequestWorkflowReload(AgentToolContext context = null)
         {
             var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
             if (callbacks?.OnHostTool == null)
-                return ApiIntegrationConfigBL.Fail("This tool only runs inside an open Workflow editor.");
+                return ApiIntegrationConfigBL.Fail("This tool only runs inside Workflow Management or an open Workflow editor.");
             var evt = new FormHostToolEvent
             {
                 RequestId = Guid.NewGuid().ToString("N"),
@@ -186,12 +187,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("workflow_open",
-            "Open a Workflow window in the editor host. view: editor (the chat is already beside it) | monitor | logs (both open the execution monitor, the existing run screen). " +
-            "A separate run form is not available. This only opens a window; it does not start or change a run. Outside the Workflow editor it returns an error you can ignore.")]
+            "Open the Workflow Automation editor (or monitor/logs) in the app so the user can see the task tree while you keep configuring. " +
+            "view: editor (preferred after create_workflow / apply) | monitor | logs. " +
+            "From Agent Management chat, view=editor opens the editor tab and continues this chat in the Configurator dock beside the tree. " +
+            "Inside the editor, view=editor is a no-op (already open). This only opens a window; it does not start or change a run.")]
         public async Task<string> OpenWorkflowView(
             AgentToolContext context = null,
             [AgentParam("editor | monitor | logs.")] string view = null,
-            [AgentParam("Workflow TransactionId; omitted = the Workflow open in the editor.")] int? workflowTransactionId = null,
+            [AgentParam("Workflow TransactionId. Required from Agent Management chat; omit inside the editor to use the open Workflow.")] int? workflowTransactionId = null,
             [AgentParam("Optional record id for the execution monitor.")] string recordId = null)
         {
             var v = (view ?? "editor").Trim().ToLowerInvariant();
@@ -199,7 +202,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return ApiIntegrationConfigBL.Fail("view must be editor, monitor, or logs. A separate run form is not available.");
             var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
             if (callbacks?.OnHostTool == null)
-                return ApiIntegrationConfigBL.Fail("This tool only runs inside an open Workflow editor.");
+                return ApiIntegrationConfigBL.Fail("No interactive host is available to open a Workflow window in this run.");
+            if (string.Equals(v, "editor", StringComparison.OrdinalIgnoreCase)
+                && (!workflowTransactionId.HasValue || workflowTransactionId.Value <= 0)
+                && !WorkflowConfigPlugin.ReadHostWorkflowId(context).HasValue)
+            {
+                return ApiIntegrationConfigBL.Fail("workflowTransactionId is required when opening the editor from Agent chat.");
+            }
             var evt = new FormHostToolEvent
             {
                 RequestId = Guid.NewGuid().ToString("N"),
@@ -1057,7 +1066,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         .Select(i => new { i.Severity, i.Code, i.CommandId, message = Trunc(i.Message, 160) }).ToList(),
                     treeNodeCount = tree.NodeCount,
                     orphanCommandIds = tree.OrphanCommandIds,
-                    NextStep = "Report the result honestly (counts, ids, validation). If this chat runs inside the Workflow editor, call request_workflow_reload once so the editor shows the change. Call workflow_get_tasks_hierarchy if the user wants to see the resulting tree."
+                    NextStep = creating
+                        ? ("Report the result honestly (counts, ids, validation). IMMEDIATELY call workflow_open(view=editor, workflowTransactionId="
+                           + tid
+                           + ") so the Workflow editor opens beside this chat and the user can see the task tree while you continue. "
+                           + "Do not propose Import Setting handoff before workflow_open. Inside an already-open editor, call request_workflow_reload instead.")
+                        : ("Report the result honestly (counts, ids, validation). If this chat runs inside the Workflow editor, call request_workflow_reload once so the editor shows the change. "
+                           + "If the user is still in Agent Management chat (no editor open), call workflow_open(view=editor, workflowTransactionId="
+                           + tid
+                           + ") so they can see the tree while you continue. Call workflow_get_tasks_hierarchy if the user wants to see the resulting tree.")
                 };
                 var resultJson = JsonConvert.SerializeObject(result);
                 AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Applied, JsonConvert.SerializeObject(created), resultJson, markApplied: true);

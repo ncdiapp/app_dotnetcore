@@ -32,6 +32,8 @@ namespace App.BL.AIAgent.GenericAgent
         public string Title { get; set; } = "Plan";
         public string Summary { get; set; } = "";
         public int CurrentStepIndex { get; set; }
+        /// <summary>e.g. workflow_owned_live_import — drives routing / plan-gate rules.</summary>
+        public string TemplateKey { get; set; } = "";
         public List<TrunkPlanStep> Steps { get; set; } = new List<TrunkPlanStep>();
 
         public TrunkPlanStep Step1Specialist =>
@@ -51,10 +53,15 @@ namespace App.BL.AIAgent.GenericAgent
         public const string PlanContextKey = "confirm_trunk_plan";
         public const string StepEventType = "trunk_plan";
 
+        public const string WorkflowSkillKey = "app-workflow-configurator";
+        public const string ImportSkillKey = "app-import-configurator";
+        public const string TemplateWorkflowOwnedLiveImport = "workflow_owned_live_import";
+
         public static bool LooksMultiStep(string userMessage, List<JObject> chatHistory = null)
         {
             var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
             if (string.IsNullOrWhiteSpace(hay)) return false;
+            if (IsWorkflowOwnedLiveImport(hay)) return true;
             if (IsImportThenForms(hay)) return true;
             if (IsImportThenWorkflow(hay)) return true;
             // Generic: two distinct capability verbs
@@ -66,6 +73,59 @@ namespace App.BL.AIAgent.GenericAgent
             return n >= 2;
         }
 
+        /// <summary>
+        /// Sample/structure → configure Import Setting → live load via Workflow Import tasks (+ optional Forms).
+        /// Workflow Agent owns the trunk; Import Setting is a branch for mapping/staging only.
+        /// </summary>
+        public static bool LooksWorkflowOwnedLiveImport(string userMessage, List<JObject> chatHistory = null)
+        {
+            var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
+            return IsWorkflowOwnedLiveImport(hay);
+        }
+
+        /// <summary>
+        /// True when Import Setting / App Builder was opened as a specialist BRANCH under a Workflow-owned
+        /// live-import trunk (handoff seed), so the platform must NOT force-redirect back to Workflow.
+        /// </summary>
+        public static bool IsLiveImportSpecialistBranch(
+            string skillKey,
+            string userMessage,
+            List<JObject> chatHistory = null)
+        {
+            if (string.IsNullOrWhiteSpace(skillKey)) return false;
+            var isImport = string.Equals(skillKey, ImportSkillKey, StringComparison.OrdinalIgnoreCase);
+            var isBuilder = string.Equals(skillKey, "app-builder", StringComparison.OrdinalIgnoreCase);
+            if (!isImport && !isBuilder) return false;
+
+            var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 6));
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+
+            // Explicit branch seed from UniversalAgentWorkflowBL.BuildBranchGoalBlock / handoff summary.
+            // hay is Normalize()'d (lowercased, punctuation → spaces).
+            if (hay.IndexOf("this specialist is one branch", StringComparison.Ordinal) >= 0)
+                return true;
+            if (hay.IndexOf("returntocaller", StringComparison.Ordinal) >= 0)
+                return true;
+            if (hay.IndexOf("transferred from", StringComparison.Ordinal) >= 0
+                && (hay.IndexOf("workflow", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("app workflow configurator", StringComparison.Ordinal) >= 0))
+                return true;
+
+            // Seed that names this leaf's job under a live trunk (mapping/staging / forms).
+            if (isImport
+                && (hay.IndexOf("import setting", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("mapping", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("staging", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("settingparameterid", StringComparison.Ordinal) >= 0)
+                && (hay.IndexOf("branch", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("hand off", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("handoff", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("transferred from", StringComparison.Ordinal) >= 0))
+                return true;
+
+            return false;
+        }
+
         public static async Task<TrunkPlan> TryBuildAsync(
             string userMessage,
             List<JObject> chatHistory,
@@ -74,6 +134,11 @@ namespace App.BL.AIAgent.GenericAgent
             CancellationToken ct)
         {
             var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
+            // Live import via Workflow Import tasks — Workflow owns the trunk (not Import-first).
+            // Show the detailed Workflow-owned steps on Generic so Approve → Hand off Step 1 (Workflow).
+            if (IsWorkflowOwnedLiveImport(hay))
+                return BuildWorkflowInternalLiveImportPlan(includeForms: HasFormsSignal(hay));
+            // Mapping/staging only (+ forms), no live/workflow intent → Import Setting first.
             if (IsImportThenForms(hay))
                 return BuildImportThenFormsPlan();
             if (IsImportThenWorkflow(hay))
@@ -135,22 +200,91 @@ namespace App.BL.AIAgent.GenericAgent
 
         public static bool ShouldShowPlanGate(TrunkPlan plan, List<SpecialistHandoffCandidate> shortlist)
         {
-            if (plan?.Steps == null || plan.Steps.Count < 2) return false;
+            if (plan?.Steps == null || plan.Steps.Count < 1) return false;
+            if (string.Equals(plan.TemplateKey, TemplateWorkflowOwnedLiveImport, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (plan.Steps.Count < 2) return false;
             // Single specialist and no later specialist/return beyond one leaf → skip
             var specialistSteps = plan.Steps.Count(s =>
                 string.Equals(s.Kind, "specialist", StringComparison.OrdinalIgnoreCase));
-            if (specialistSteps <= 1 && plan.Steps.All(s =>
-                    string.Equals(s.Kind, "specialist", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(s.Kind, "finish", StringComparison.OrdinalIgnoreCase)))
-            {
-                // Import-only finish: 1 specialist + finish still worth showing if multi-step wording
-                // Plan with return + later specialist → always show
-            }
             if (specialistSteps >= 2) return true;
             if (plan.Steps.Any(s => string.Equals(s.Kind, "return", StringComparison.OrdinalIgnoreCase))
                 && specialistSteps >= 1)
                 return true;
             return false;
+        }
+
+        /// <summary>Detailed plan Workflow Agent shows when it owns the live-import trunk.</summary>
+        public static TrunkPlan BuildWorkflowInternalLiveImportPlan(bool includeForms)
+        {
+            var plan = new TrunkPlan
+            {
+                Title = "Live import via Workflow",
+                Summary =
+                    "Import Setting configures mapping + staging tables only. " +
+                    "Live JSON / Excel / API loads run through Workflow Import-type tasks. " +
+                    "This Workflow Agent owns the trunk.",
+                TemplateKey = TemplateWorkflowOwnedLiveImport,
+                CurrentStepIndex = 0,
+                Steps = new List<TrunkPlanStep>
+                {
+                    new TrunkPlanStep
+                    {
+                        Index = 0,
+                        Title = "Create / open Workflow + Import task",
+                        Detail = "Add an Import-type task (JSON 66 / Excel 76 / API 71) for live loads.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = "Workflow Configurator Agent",
+                        DoneWhen = "Workflow shell + Import task exist.",
+                        Kind = "specialist"
+                    },
+                    new TrunkPlanStep
+                    {
+                        Index = 1,
+                        Title = "Import Setting (mapping / staging)",
+                        Detail = "Hand off to Import Setting Configurator for sample → mapping → ensure tables; then return here.",
+                        OwnerSkillKey = ImportSkillKey,
+                        OwnerName = "Import Setting Configurator Agent",
+                        DoneWhen = "settingParameterId + staging tables ready.",
+                        Kind = "specialist"
+                    },
+                    new TrunkPlanStep
+                    {
+                        Index = 2,
+                        Title = "Return to Workflow Agent",
+                        Detail = "Bind Import Setting on the Import task; validate / test run live path.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = "Workflow Configurator Agent",
+                        DoneWhen = "Import task bound and ready to run live data.",
+                        Kind = "return"
+                    }
+                }
+            };
+            if (includeForms)
+            {
+                plan.Steps.Add(new TrunkPlanStep
+                {
+                    Index = 3,
+                    Title = "Forms to view & manage data",
+                    Detail = "Hand off App Builder for Transaction / Form / Search; return when done.",
+                    OwnerSkillKey = "app-builder",
+                    OwnerName = "App Builder Agent",
+                    DoneWhen = "Forms ready on imported tables.",
+                    Kind = "specialist"
+                });
+            }
+            plan.Steps.Add(new TrunkPlanStep
+            {
+                Index = plan.Steps.Count,
+                Title = "Done",
+                Detail = "Workflow owns live import; optional schedule / more tasks as needed.",
+                OwnerSkillKey = "",
+                OwnerName = "",
+                DoneWhen = "User is satisfied.",
+                Kind = "finish"
+            });
+            Renumber(plan);
+            return plan;
         }
 
         public static List<SpecialistHandoffCandidate> FilterShortlistToStep1(
@@ -319,12 +453,55 @@ namespace App.BL.AIAgent.GenericAgent
             }
         }
 
+        /// <summary>
+        /// Generic Agent entry plan: hand off to Workflow; Workflow lists/executes the detailed steps.
+        /// </summary>
+        private static TrunkPlan BuildWorkflowOwnedLiveImportPlan(bool includeForms)
+        {
+            return new TrunkPlan
+            {
+                Title = "Live import — Workflow owns the trunk",
+                Summary =
+                    "Import Setting = mapping + staging only. Live JSON/Excel/API data is imported by Workflow Import-type tasks. " +
+                    "Hand off to Workflow Agent; it will plan and run Import Setting as a branch, then Forms if needed.",
+                TemplateKey = TemplateWorkflowOwnedLiveImport,
+                CurrentStepIndex = 0,
+                Steps = new List<TrunkPlanStep>
+                {
+                    new TrunkPlanStep
+                    {
+                        Index = 0,
+                        Title = "Workflow Agent (trunk owner)",
+                        Detail = includeForms
+                            ? "Plans: Workflow + Import task → Import Setting branch → bind live import → Forms → done."
+                            : "Plans: Workflow + Import task → Import Setting branch → bind live import → done.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = "Workflow Configurator Agent",
+                        DoneWhen = "Workflow Agent finishes the live-import trunk (or returns remaining work).",
+                        Kind = "specialist"
+                    },
+                    new TrunkPlanStep
+                    {
+                        Index = 1,
+                        Title = "Done (on Workflow)",
+                        Detail = "Detailed steps are listed and executed inside the Workflow Agent chat.",
+                        OwnerSkillKey = "",
+                        OwnerName = "",
+                        DoneWhen = "User is satisfied.",
+                        Kind = "finish"
+                    }
+                }
+            };
+        }
+
         private static TrunkPlan BuildImportThenFormsPlan()
         {
             var plan = new TrunkPlan
             {
-                Title = "Import data, then manage on forms",
-                Summary = "Configure Import Setting first, return here, then build Forms to view and manage the data.",
+                Title = "Import Setting, then manage on forms",
+                Summary =
+                    "Configure Import Setting (mapping + staging) first, return here, then build Forms. " +
+                    "Note: bulk/live loads still belong on Workflow Import tasks — say so if you need a scheduled/live pipeline.",
                 CurrentStepIndex = 0,
                 Steps = new List<TrunkPlanStep>
                 {
@@ -332,8 +509,8 @@ namespace App.BL.AIAgent.GenericAgent
                     {
                         Index = 0,
                         Title = "Import Setting",
-                        Detail = "Sample JSON → mapping → synchronize staging tables → optional test import / preview.",
-                        OwnerSkillKey = "app-import-configurator",
+                        Detail = "Sample JSON → mapping → synchronize staging tables → optional small test import / preview.",
+                        OwnerSkillKey = ImportSkillKey,
                         OwnerName = "Import Setting Configurator Agent",
                         DoneWhen = "Staging tables ready (and sample import if you choose).",
                         Kind = "specialist"
@@ -362,7 +539,7 @@ namespace App.BL.AIAgent.GenericAgent
                     {
                         Index = 3,
                         Title = "Done",
-                        Detail = "Optional later: Workflow schedule, more imports, or analysis — say what you need.",
+                        Detail = "Optional later: Workflow live/scheduled import — ask to continue.",
                         OwnerSkillKey = "",
                         OwnerName = "",
                         DoneWhen = "User is satisfied or asks for another branch.",
@@ -375,45 +552,44 @@ namespace App.BL.AIAgent.GenericAgent
 
         private static TrunkPlan BuildImportThenWorkflowPlan()
         {
-            return new TrunkPlan
-            {
-                Title = "Import Setting, then Workflow",
-                Summary = "Configure Import Setting, return here, then bind Workflow (66/76/71).",
-                CurrentStepIndex = 0,
-                Steps = new List<TrunkPlanStep>
-                {
-                    new TrunkPlanStep
-                    {
-                        Index = 0,
-                        Title = "Import Setting",
-                        Detail = "Sample → mapping → staging tables.",
-                        OwnerSkillKey = "app-import-configurator",
-                        OwnerName = "Import Setting Configurator Agent",
-                        DoneWhen = "Import Setting + staging ready.",
-                        Kind = "specialist"
-                    },
-                    new TrunkPlanStep
-                    {
-                        Index = 1,
-                        Title = "Return to General Agent",
-                        Detail = "Resume trunk with setting ids.",
-                        OwnerSkillKey = GeneralAgentConstants.SkillKey,
-                        OwnerName = "General Agent",
-                        DoneWhen = "Caller resumes.",
-                        Kind = "return"
-                    },
-                    new TrunkPlanStep
-                    {
-                        Index = 2,
-                        Title = "Workflow",
-                        Detail = "Schedule / bind Import tasks (Type 66 / 76 / 71).",
-                        OwnerSkillKey = "app-workflow-configurator",
-                        OwnerName = "Workflow Configurator Agent",
-                        DoneWhen = "Workflow bound to the Import Setting.",
-                        Kind = "specialist"
-                    }
-                }
-            };
+            // Prefer Workflow-owned trunk (Import is a branch under Workflow).
+            return BuildWorkflowOwnedLiveImportPlan(includeForms: false);
+        }
+
+        private static bool IsWorkflowOwnedLiveImport(string hay)
+        {
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+
+            var hasSampleOrStructure =
+                hay.IndexOf("sample", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("json", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("excel", StringComparison.Ordinal) >= 0
+                || hay.IndexOf(".xlsx", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("same json structure", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("json structure", StringComparison.Ordinal) >= 0;
+
+            var hasLiveOrWorkflowImport =
+                HasWorkflowSignal(hay)
+                || hay.IndexOf("live data", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("live import", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("production data", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("bulk import", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("import live", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("configured workflow", StringComparison.Ordinal) >= 0;
+
+            var hasImportIntent =
+                HasImportSignal(hay)
+                || hay.IndexOf(" import ", StringComparison.Ordinal) >= 0
+                || hay.StartsWith("import ", StringComparison.Ordinal)
+                || hay.IndexOf("imported", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("configurations based on this sample", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("necessary configurations", StringComparison.Ordinal) >= 0;
+
+            // Explicit: workflow + import (forms optional)
+            if (HasWorkflowSignal(hay) && hasImportIntent) return true;
+            // Sample/structure + live/bulk load intent → Workflow owns live path
+            if (hasSampleOrStructure && hasLiveOrWorkflowImport && hasImportIntent) return true;
+            return false;
         }
 
         private static async Task<TrunkPlan> TryBuildWithLlmAsync(
@@ -434,6 +610,9 @@ namespace App.BL.AIAgent.GenericAgent
                     "\"ownerSkillKey\":\"app-import-configurator|app-builder|app-workflow-configurator|app-api-configurator|__general_agent__|empty\"," +
                     "\"ownerName\":\"\",\"doneWhen\":\"\",\"kind\":\"specialist|return|finish\"}]}. " +
                     "2-4 steps. First actionable specialist step first. Include a return-to-General step between specialist branches. " +
+                    "RULE: sample/structure + live/production/bulk import (or explicit workflow to import live data) → " +
+                    "FIRST specialist must be app-workflow-configurator (trunk). Import Setting is a later branch for mapping/staging only; " +
+                    "live loads use Workflow Import-type tasks. Forms (app-builder) come after if asked. " +
                     "Do not invent specialists not listed. Prefer known keys: app-import-configurator, app-builder, " +
                     "app-workflow-configurator, app-api-configurator, __general_agent__.");
                 var allowed = string.Join(", ",

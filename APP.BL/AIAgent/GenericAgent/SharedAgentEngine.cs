@@ -73,7 +73,36 @@ Do not call call_agent. Nothing switches until the user confirms the hand-off ca
 
 ## Specialist hand-off (platform hard rule — General Agent only)
 For multi-step goals the platform shows a trunk plan first (flowchart steps). After the user approves, it offers Hand-off for Step 1 only.
+Live import (sample/structure → configure → import live JSON/Excel/API, often with Forms): Workflow Agent owns the trunk.
+Import Setting Configurator only does mapping + staging tables; live loads use Workflow Import-type tasks. Hand off Workflow first — do not start with Import Setting or App Builder.
 If the user stayed in this chat, complete the request with tools. Do not call propose_specialist_handoff or call_agent.";
+
+        private static readonly string WorkflowOwnedLiveImportHardRule = @"
+
+## Live import trunk (platform hard rule)
+Import Setting = mapping + staging tables from a sample. It does NOT run production/live bulk loads.
+Live JSON / Excel / API import runs through Workflow Import-type tasks (e.g. 66 / 76 / 71).
+When the user wants sample → configs → live import (and optional Forms): YOU (Workflow Agent) own the trunk.
+After create_workflow apply succeeds: call workflow_open(view=editor, workflowTransactionId=…) so the user sees the task tree while you continue — before Import Setting handoff.
+List/confirm the step plan only if the platform UI did not already Approve it; then create Workflow + Import task, open editor, hand off Import Setting Configurator for mapping/staging (returnToCaller), bind the setting, then Forms via App Builder if needed.";
+
+        private static readonly string RedirectLiveImportToWorkflowHardRule = @"
+
+## Live import routing (platform hard rule)
+This request needs live/production import via Workflow Import tasks. Import Setting alone is only mapping/staging.
+Hand off to app-workflow-configurator (Workflow Agent) as the trunk owner. Do not invent the full live pipeline here.
+After Workflow returns, continue only if asked.";
+
+        /// <summary>
+        /// Workflow already handed this specialist the Import/Forms branch. Do the leaf work; do not bounce to Workflow.
+        /// </summary>
+        private static readonly string LiveImportBranchLeafHardRule = @"
+
+## Live import BRANCH (platform hard rule — you are the leaf, not the trunk)
+The Workflow Agent already owns the live-import trunk and handed this branch to YOU.
+Do your specialist work now (Import Setting: sample → mapping → ensure tables; or App Builder: forms).
+✗ Do NOT propose_specialist_handoff back to Workflow / ask the user to Approve a live-import plan again until YOUR branch outcomes exist (e.g. settingParameterId + staging tables).
+✓ When the branch is done: propose_specialist_handoff(returnToCaller=true, seedGoal=outcomes + remaining trunk).";
         /// <summary>
         /// Platform hard rule — always appended to Instructions. Not stored in AppAgentSkillSet;
         /// admins cannot turn it off. Prefer tools over model-invented data/UI/files.
@@ -326,6 +355,10 @@ A render button click arrives as a user message. If the user picked a row or a f
                     }
                 }
 
+                var workflowOwnedLive = UniversalTrunkPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory);
+                var isWorkflowSkill = string.Equals(
+                    skillKey, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase);
+
                 if (isUniversal)
                 {
                     var skillPrompt = await BuildUniversalSkillPromptAsync(
@@ -342,6 +375,36 @@ A render button click arrives as a user message. If the user picked a row or a f
                         AgentLoopLog.Write("RUN_DONE", "ms=" + runSw.ElapsedMilliseconds + " reason=handoff-skip");
                         await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
                         return;
+                    }
+                }
+                else if (workflowOwnedLive && isWorkflowSkill)
+                {
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowOwnedLiveImportHardRule;
+                    await OfferWorkflowOwnedTrunkPlanAsync(
+                        userMessage, chatHistory, callbacks, resolvedChatKey, userId, dsId, ct)
+                        .ConfigureAwait(false);
+                }
+                else if (workflowOwnedLive && !isWorkflowSkill)
+                {
+                    // Workflow already handed Import/App Builder this branch — do leaf work; do not bounce back.
+                    if (UniversalTrunkPlanBL.IsLiveImportSpecialistBranch(skillKey, userMessage, chatHistory))
+                    {
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + LiveImportBranchLeafHardRule;
+                    }
+                    else
+                    {
+                        // Cold start on a non-Workflow specialist with live-import intent → Workflow owns trunk.
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + RedirectLiveImportToWorkflowHardRule;
+                        var stayHere = await OfferForcedWorkflowTrunkHandoffAsync(
+                            userMessage, chatHistory, callbacks, resolvedChatKey, userId, dsId, ct)
+                            .ConfigureAwait(false);
+                        if (!stayHere)
+                        {
+                            runSw.Stop();
+                            AgentLoopLog.Write("RUN_DONE", "ms=" + runSw.ElapsedMilliseconds + " reason=workflow-trunk-handoff");
+                            await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
+                            return;
+                        }
                     }
                 }
 
@@ -681,6 +744,220 @@ A render button click arrives as a user message. If the user picked a row or a f
             return sb.ToString();
         }
 
+        /// <summary>
+        /// Non-Workflow Specialist: show Workflow-owned plan + Hand-off to Workflow only.
+        /// Returns false when the user hands off (skip this agent's tool loop).
+        /// </summary>
+        private static async Task<bool> OfferForcedWorkflowTrunkHandoffAsync(
+            string userMessage,
+            List<JObject> chatHistory,
+            GenericAgentCallbacks callbacks,
+            string chatSessionKey,
+            int userId,
+            int dataSourceId,
+            CancellationToken ct)
+        {
+            var includeForms = false;
+            try
+            {
+                var hay = (userMessage ?? "") + " " + string.Join(" ",
+                    (chatHistory ?? new List<JObject>()).TakeLast(2).Select(m => m?["content"]?.ToString() ?? ""));
+                includeForms = hay.IndexOf("form", StringComparison.OrdinalIgnoreCase) >= 0
+                    || hay.IndexOf("manage", StringComparison.OrdinalIgnoreCase) >= 0
+                    || hay.IndexOf("manipulate", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            catch { /* ignore */ }
+
+            // Detailed Workflow-owned steps (Import Setting is a branch under Workflow).
+            var plan = UniversalTrunkPlanBL.BuildWorkflowInternalLiveImportPlan(includeForms);
+            await EmitTrunkPlanAsync(plan, callbacks).ConfigureAwait(false);
+
+            var onAsk = callbacks?.OnAskUser;
+            if (onAsk == null)
+            {
+                await EmitHandoffShortlistAsync(new List<SpecialistHandoffCandidate>
+                {
+                    new SpecialistHandoffCandidate
+                    {
+                        SkillKey = UniversalTrunkPlanBL.WorkflowSkillKey,
+                        Name = "Workflow Configurator Agent",
+                        Description = "Owns live import trunk.",
+                        Reason = "Live loads use Workflow Import tasks; Import Setting is mapping/staging only.",
+                        Score = 96,
+                        ModelScore = 96
+                    }
+                }, callbacks).ConfigureAwait(false);
+                return true;
+            }
+
+            AgentAskUserResponse planResponse;
+            try
+            {
+                planResponse = await onAsk(new AgentAskUserEvent
+                {
+                    Prompt = "Approve this live-import plan and hand off to Workflow Agent (trunk owner), or stay here.",
+                    Mode = "single_choice",
+                    Ui = "button_group",
+                    ContextKey = UniversalTrunkPlanBL.PlanContextKey,
+                    Options = new List<LookupItemDto>
+                    {
+                        new LookupItemDto
+                        {
+                            Id = UniversalTrunkPlanBL.ApproveMarker,
+                            Display = "Approve plan — start Workflow Agent"
+                        },
+                        new LookupItemDto
+                        {
+                            Id = GeneralAgentConstants.StayInGeneralMarker,
+                            Display = "Stay in this chat (discuss or revise)"
+                        }
+                    }
+                }).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception swallowed)
+            {
+                SwallowLog.Write(swallowed, "Forced workflow trunk plan HITL must not fail the run");
+                return true;
+            }
+
+            if (IsStayInGeneralChoice(planResponse) || !UniversalTrunkPlanBL.IsApproveChoice(planResponse))
+                return true;
+
+            PersistTrunkPlan(chatSessionKey, userId, dataSourceId, plan, skillKey: null);
+
+            var shortlist = new List<SpecialistHandoffCandidate>
+            {
+                new SpecialistHandoffCandidate
+                {
+                    SkillKey = UniversalTrunkPlanBL.WorkflowSkillKey,
+                    Name = "Workflow Configurator Agent",
+                    Description = "Owns live import trunk.",
+                    Reason = "Live loads use Workflow Import tasks; Import Setting is mapping/staging only.",
+                    Score = 96,
+                    ModelScore = 96
+                }
+            };
+            await EmitHandoffShortlistAsync(shortlist, callbacks).ConfigureAwait(false);
+
+            AgentAskUserResponse response;
+            try
+            {
+                response = await onAsk(new AgentAskUserEvent
+                {
+                    Prompt = "Start Workflow Agent as trunk owner — Hand off, or stay?",
+                    Mode = "single_choice",
+                    Ui = "button_group",
+                    ContextKey = GeneralAgentConstants.HandoffConfirmContextKey,
+                    Options = new List<LookupItemDto>
+                    {
+                        new LookupItemDto
+                        {
+                            Id = UniversalTrunkPlanBL.WorkflowSkillKey,
+                            Display = "Workflow Configurator Agent"
+                        },
+                        new LookupItemDto
+                        {
+                            Id = GeneralAgentConstants.StayInGeneralMarker,
+                            Display = "Stay in this chat"
+                        }
+                    }
+                }).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception swallowed)
+            {
+                SwallowLog.Write(swallowed, "Forced workflow handoff HITL must not fail the run");
+                return true;
+            }
+
+            return IsStayInGeneralChoice(response);
+        }
+
+        /// <summary>
+        /// Workflow Agent: show detailed live-import trunk plan once; persist on approve.
+        /// Always continues the Workflow turn afterward (plan is guidance, not a leave-chat gate).
+        /// </summary>
+        private static async Task OfferWorkflowOwnedTrunkPlanAsync(
+            string userMessage,
+            List<JObject> chatHistory,
+            GenericAgentCallbacks callbacks,
+            string chatSessionKey,
+            int userId,
+            int dataSourceId,
+            CancellationToken ct)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(chatSessionKey) && userId > 0)
+                {
+                    var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                        chatSessionKey, UniversalTrunkPlanBL.WorkflowSkillKey, userId, dataSourceId);
+                    var existing = UniversalTrunkPlanBL.TryFindLatest(detail?.Messages);
+                    if (existing != null
+                        && string.Equals(existing.TemplateKey, UniversalTrunkPlanBL.TemplateWorkflowOwnedLiveImport,
+                            StringComparison.OrdinalIgnoreCase))
+                        return;
+                }
+            }
+            catch (Exception swallowed)
+            {
+                SwallowLog.Write(swallowed, "Load prior workflow trunk plan must not fail the run");
+            }
+
+            var forms = false;
+            try
+            {
+                var n = (userMessage ?? "").ToLowerInvariant();
+                forms = n.IndexOf("form", StringComparison.Ordinal) >= 0
+                    || n.IndexOf("manage", StringComparison.Ordinal) >= 0
+                    || n.IndexOf("manipulate", StringComparison.Ordinal) >= 0;
+            }
+            catch { /* ignore */ }
+
+            var plan = UniversalTrunkPlanBL.BuildWorkflowInternalLiveImportPlan(forms);
+            await EmitTrunkPlanAsync(plan, callbacks).ConfigureAwait(false);
+
+            var onAsk = callbacks?.OnAskUser;
+            if (onAsk == null)
+            {
+                PersistTrunkPlan(chatSessionKey, userId, dataSourceId, plan, UniversalTrunkPlanBL.WorkflowSkillKey);
+                return;
+            }
+
+            try
+            {
+                var planResponse = await onAsk(new AgentAskUserEvent
+                {
+                    Prompt = "Approve this Workflow-owned live-import plan to continue, or revise in chat.",
+                    Mode = "single_choice",
+                    Ui = "button_group",
+                    ContextKey = UniversalTrunkPlanBL.PlanContextKey,
+                    Options = new List<LookupItemDto>
+                    {
+                        new LookupItemDto
+                        {
+                            Id = UniversalTrunkPlanBL.ApproveMarker,
+                            Display = "Approve plan — continue in Workflow Agent"
+                        },
+                        new LookupItemDto
+                        {
+                            Id = GeneralAgentConstants.StayInGeneralMarker,
+                            Display = "Stay / revise before continuing"
+                        }
+                    }
+                }).ConfigureAwait(false);
+
+                if (UniversalTrunkPlanBL.IsApproveChoice(planResponse))
+                    PersistTrunkPlan(chatSessionKey, userId, dataSourceId, plan, UniversalTrunkPlanBL.WorkflowSkillKey);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception swallowed)
+            {
+                SwallowLog.Write(swallowed, "Workflow trunk plan HITL must not fail the run");
+            }
+        }
+
         /// <returns>True to run this General turn; false if the user handed off or the wait was cancelled.</returns>
         private static async Task<bool> OfferSpecialistHandoffAsync(
             int dataSourceId,
@@ -832,7 +1109,12 @@ A render button click arrives as a user message. If the user picked a row or a f
             }).ConfigureAwait(false);
         }
 
-        private static void PersistTrunkPlan(string chatSessionKey, int userId, int dataSourceId, TrunkPlan plan)
+        private static void PersistTrunkPlan(
+            string chatSessionKey,
+            int userId,
+            int dataSourceId,
+            TrunkPlan plan,
+            string skillKey = null)
         {
             if (plan == null || userId <= 0 || string.IsNullOrWhiteSpace(chatSessionKey)) return;
             try
@@ -853,9 +1135,13 @@ A render button click arrives as a user message. If the user picked a row or a f
                 sb.AppendLine();
                 sb.AppendLine("_Plan approved. Starting Step 1._");
 
+                var persistSkill = string.IsNullOrWhiteSpace(skillKey)
+                    ? GeneralAgentConstants.SkillKey
+                    : skillKey.Trim();
+
                 AppGenericAgentSessionBL.AppendMessage(
                     chatSessionKey.Trim(),
-                    GeneralAgentConstants.SkillKey,
+                    persistSkill,
                     userId,
                     dataSourceId,
                     new JObject

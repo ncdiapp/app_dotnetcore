@@ -11,6 +11,7 @@ import { appTransactionService } from '../../webapi/apptransactionsvc';
 import { useAlertConfirm } from '../common/AlertConfirmProvider';
 import { useTabNavigation } from '../../redux/hooks/useTabNavigation';
 import { clampContextMenuPosition, useRefineContextMenuField } from '../../hooks/useClampedContextMenuPosition';
+import WorkflowConfiguratorLayout from '../aiskill/WorkflowConfiguratorLayout';
 
 const CONTEXT_MENU_ESTIMATED_WIDTH = 170;
 const CONTEXT_MENU_ESTIMATED_HEIGHT = 140;
@@ -151,102 +152,110 @@ const WorkflowAutomationManagement: React.FC = () => {
   };
 
   return (
-    <div className={`w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden`}>
-      <div className={`flex items-center justify-between px-3 py-2 mb-1 ${theme.mainContentSection}`}>
-        <div className={`text-md font-semibold ${theme.title}`}>Workflow Automation</div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={loadData}
-            className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}
-          >
-            <i className="fa-solid fa-rotate-right mr-1" aria-hidden /> Refresh
-          </button>
-          <button
-            type="button"
-            onClick={handleCreate}
-            className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}
-          >
-            <i className="fa-solid fa-plus mr-1" aria-hidden /> Create Workflow
-          </button>
+    <WorkflowConfiguratorLayout
+      scope="workflow:list"
+      banner="Workflow Automation"
+      hostContext={{ surface: 'workflow-automation', mode: 'list' }}
+      onReload={loadData}
+    >
+      <div className={`w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden`}>
+        <div className={`flex items-center justify-between px-3 py-2 mb-1 ${theme.mainContentSection}`}>
+          <div className={`text-md font-semibold ${theme.title}`}>Workflow Automation</div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={loadData}
+              className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}
+            >
+              <i className="fa-solid fa-rotate-right mr-1" aria-hidden /> Refresh
+            </button>
+            <button
+              type="button"
+              onClick={handleCreate}
+              className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}
+            >
+              <i className="fa-solid fa-plus mr-1" aria-hidden /> Create Workflow
+            </button>
+          </div>
         </div>
-      </div>
-      <div className={`w-full h-1 flex-auto overflow-hidden ${theme.mainContentSection}`} ref={gridRef}>
-        {isLoading ? (
-          <div className="flex items-center justify-center h-full">Loading…</div>
-        ) : (
-          <FlexGrid
-            itemsSource={workflowCV}
-            selectionMode="Row"
-            isReadOnly
-            headersVisibility="Column"
-            style={{ height: '100%', width: '100%' }}
+        <div className={`w-full h-1 flex-auto overflow-hidden ${theme.mainContentSection}`} ref={gridRef}>
+          {isLoading ? (
+            <div className="flex items-center justify-center h-full">Loading…</div>
+          ) : (
+            <FlexGrid
+              itemsSource={workflowCV}
+              selectionMode="Row"
+              isReadOnly
+              headersVisibility="Column"
+              className="w-full h-full"
+              style={{ height: '100%', width: '100%' }}
+            >
+              <FlexGridFilter />
+              <FlexGridColumn width={60} header="Actions" isReadOnly>
+                <FlexGridCellTemplate
+                  cellType="Cell"
+                  template={(cell: any) => (
+                    <div className="flex items-center justify-center w-full">
+                      <button
+                        type="button"
+                        className={`${theme.menu_default} w-8 h-6 flex items-center justify-center`}
+                        title="More Options"
+                        onClick={(e) => openContextMenu(e, cell.item)}
+                      >
+                        <i className="fa-solid fa-pencil text-xs" aria-hidden />
+                        <i className="fa-solid fa-bars text-[9px] relative -left-1 top-0.5" aria-hidden />
+                      </button>
+                    </div>
+                  )}
+                />
+              </FlexGridColumn>
+              <FlexGridColumn binding="Id" header="ID" width={100} format="d" />
+              <FlexGridColumn binding="TransactionName" header="Name" width={300} />
+              <FlexGridColumn binding="AppModifiedDate" header="Modified Date" width={150}>
+                <FlexGridCellTemplate
+                  cellType="Cell"
+                  template={(cell: any) => <span>{formatDate(cell.item?.AppModifiedDate)}</span>}
+                />
+              </FlexGridColumn>
+              <FlexGridColumn binding="AppCreatedDate" header="Created Date" width={150}>
+                <FlexGridCellTemplate
+                  cellType="Cell"
+                  template={(cell: any) => <span>{formatDate(cell.item?.AppCreatedDate)}</span>}
+                />
+              </FlexGridColumn>
+              <FlexGridColumn binding="Description" header="Description" width="*" />
+            </FlexGrid>
+          )}
+        </div>
+
+        {contextMenu.visible && contextMenu.item && (
+          <div
+            ref={contextMenuRef}
+            className={`fixed z-50 ${theme.mainContentSection} border rounded-[4px] shadow-lg py-1 min-w-max`}
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onClick={(e) => e.stopPropagation()}
           >
-            <FlexGridFilter />
-            <FlexGridColumn width={60} header="Actions" isReadOnly>
-              <FlexGridCellTemplate
-                cellType="Cell"
-                template={(cell: any) => (
-                  <div className="flex items-center justify-center w-full">
-                    <button
-                      type="button"
-                      className={`${theme.menu_default} w-8 h-6 flex items-center justify-center`}
-                      title="More Options"
-                      onClick={(e) => openContextMenu(e, cell.item)}
-                    >
-                      <i className="fa-solid fa-pencil text-xs" aria-hidden />
-                      <i className="fa-solid fa-bars text-[9px] relative -left-1 top-0.5" aria-hidden />
-                    </button>
-                  </div>
-                )}
-              />
-            </FlexGridColumn>
-            <FlexGridColumn binding="Id" header="ID" width={100} format="d" />
-            <FlexGridColumn binding="TransactionName" header="Name" width={300} />
-            <FlexGridColumn binding="AppModifiedDate" header="Modified Date" width={150}>
-              <FlexGridCellTemplate
-                cellType="Cell"
-                template={(cell: any) => <span>{formatDate(cell.item?.AppModifiedDate)}</span>}
-              />
-            </FlexGridColumn>
-            <FlexGridColumn binding="AppCreatedDate" header="Created Date" width={150}>
-              <FlexGridCellTemplate
-                cellType="Cell"
-                template={(cell: any) => <span>{formatDate(cell.item?.AppCreatedDate)}</span>}
-              />
-            </FlexGridColumn>
-            <FlexGridColumn binding="Description" header="Description" width="*" />
-          </FlexGrid>
+            <button
+              type="button"
+              className={`w-full text-left px-4 py-2 text-xs ${theme.contextMenu} flex items-center whitespace-nowrap`}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleEdit();
+              }}
+            >
+              <i className="fa-solid fa-pen-to-square mr-2 flex-shrink-0" aria-hidden /> Edit
+            </button>
+            <button
+              type="button"
+              className={`w-full text-left px-4 py-2 text-xs ${theme.contextMenu} flex items-center whitespace-nowrap`}
+              onClick={handleDelete}
+            >
+              <i className="fa-solid fa-trash mr-2 flex-shrink-0" aria-hidden /> Delete
+            </button>
+          </div>
         )}
       </div>
-
-      {contextMenu.visible && contextMenu.item && (
-        <div
-          ref={contextMenuRef}
-          className={`fixed z-50 ${theme.mainContentSection} border rounded-[4px] shadow-lg py-1 min-w-max`}
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            className={`w-full text-left px-4 py-2 text-xs ${theme.contextMenu} flex items-center whitespace-nowrap`}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleEdit();
-            }}
-          >
-            <i className="fa-solid fa-pen-to-square mr-2 flex-shrink-0" aria-hidden /> Edit
-          </button>
-          <button
-            type="button"
-            className={`w-full text-left px-4 py-2 text-xs ${theme.contextMenu} flex items-center whitespace-nowrap`}
-            onClick={handleDelete}
-          >
-            <i className="fa-solid fa-trash mr-2 flex-shrink-0" aria-hidden /> Delete
-          </button>
-        </div>
-      )}
-    </div>
+    </WorkflowConfiguratorLayout>
   );
 };
 

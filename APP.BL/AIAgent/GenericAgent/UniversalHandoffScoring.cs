@@ -158,12 +158,14 @@ namespace App.BL.AIAgent.GenericAgent
                 "40-69: only loosely related.\n" +
                 "0-39: not a fit for the next step.\n" +
                 "Rules:\n" +
-                "- Score ONLY who should run NEXT. Multi-step goals (import then forms, then workflow) must NOT give high scores to later specialists on this turn.\n" +
-                "- JSON / sample file → Import Setting / staging tables / JsonFileTableImport / Excel table import: " +
-                "score app-import-configurator 90-100. Score app-builder and app-api-configurator 0-25 for this turn " +
-                "(they cannot create Import Settings; forms/OpenAPI come after Import returns to General).\n" +
+                "- Score ONLY who should run NEXT. Multi-step goals must NOT give high scores to later specialists on this turn.\n" +
+                "- LIVE import via Workflow: sample/structure JSON/Excel + configure for live/production/bulk load " +
+                "(or user says workflow to import live data) → score app-workflow-configurator 90-100 as trunk owner. " +
+                "Import Setting is mapping/staging only (a branch under Workflow). Score app-import-configurator and app-builder 0-25 this turn.\n" +
+                "- Mapping/staging ONLY (Import Setting / ensure tables / small sample preview) with NO live/workflow intent: " +
+                "score app-import-configurator 90-100. Score app-builder and app-api-configurator 0-25 for this turn.\n" +
                 "- OpenAPI / API Provider / 3rd-party provider documents: app-api-configurator. Not Import Setting from a local JSON sample.\n" +
-                "- Transaction / Form / Search View / App package (without needing Import Setting first): app-builder.\n" +
+                "- Transaction / Form / Search View / App package (without needing Import Setting or live Workflow first): app-builder.\n" +
                 "- Judge only the specialist's Code, Display, Description, Tools, MCP APIs, and Prompt against the user request.\n" +
                 "- Do not assume product or domain synonyms. Distinct specialists stay distinct unless the user's words match that specialist's own settings.\n" +
                 "- If an MCP API name (split on _ or camel case) matches the user's words, score that specialist 90-100. " +
@@ -491,11 +493,48 @@ namespace App.BL.AIAgent.GenericAgent
             if (list.Count == 0) return list;
 
             var hay = NormalizeWords(userMessage + " " + BuildRecentPlain(chatHistory, 4));
-            var importNext = IsImportSettingNextStep(hay);
+            var workflowOwned = UniversalTrunkPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory);
+            var importNext = !workflowOwned && IsImportSettingNextStep(hay);
             var apiProviderNext = IsApiProviderNextStep(hay);
-            var appBuilderNext = IsAppBuilderNextStep(hay) && !importNext;
+            var appBuilderNext = IsAppBuilderNextStep(hay) && !importNext && !workflowOwned;
 
-            if (importNext)
+            if (workflowOwned)
+            {
+                var hasWorkflow = false;
+                foreach (var row in list)
+                {
+                    var key = (row.SkillKey ?? "").Trim();
+                    if (string.Equals(key, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasWorkflow = true;
+                        if (row.Score < 90) row.Score = Math.Max(row.Score, 95);
+                        row.Reason = "Owns live import trunk: Workflow Import tasks; Import Setting is a branch for mapping/staging.";
+                        continue;
+                    }
+                    if (string.Equals(key, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, "app-builder", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, "app-configurator", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, "app-search-view-config", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, "app-api-configurator", StringComparison.OrdinalIgnoreCase))
+                    {
+                        row.Score = Math.Min(row.Score, 18);
+                        row.Reason = "Not the trunk owner — hand off Workflow first; it will call Import Setting / Forms as branches.";
+                    }
+                }
+                if (!hasWorkflow)
+                {
+                    list.Add(new SpecialistHandoffCandidate
+                    {
+                        SkillKey = UniversalTrunkPlanBL.WorkflowSkillKey,
+                        Name = "Workflow Configurator Agent",
+                        Description = "Builds Workflows and Import-type tasks for live JSON/Excel/API loads.",
+                        Reason = "Owns live import trunk: Workflow Import tasks; Import Setting is a branch for mapping/staging.",
+                        Score = 96,
+                        ModelScore = 96
+                    });
+                }
+            }
+            else if (importNext)
             {
                 var hasImport = false;
                 foreach (var row in list)
@@ -512,7 +551,8 @@ namespace App.BL.AIAgent.GenericAgent
                     if (string.Equals(key, "app-builder", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(key, "app-configurator", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(key, "app-search-view-config", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(key, "app-api-configurator", StringComparison.OrdinalIgnoreCase))
+                        || string.Equals(key, "app-api-configurator", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
                     {
                         row.Score = Math.Min(row.Score, 20);
                         row.Reason = "Not the next step — Import Setting must be configured first; resume trunk after Import returns.";
@@ -553,7 +593,10 @@ namespace App.BL.AIAgent.GenericAgent
         private static bool IsImportSettingNextStep(string hay)
         {
             if (string.IsNullOrWhiteSpace(hay)) return false;
-            // Strong Import Setting signals
+            // Live/workflow-owned goals are NOT Import Setting as the trunk next step.
+            // (Caller should use LooksWorkflowOwnedLiveImport before this.)
+
+            // Strong Import Setting signals (mapping / staging work)
             if (hay.IndexOf("import setting", StringComparison.Ordinal) >= 0) return true;
             if (hay.IndexOf("jsonfiletable", StringComparison.Ordinal) >= 0) return true;
             if (hay.IndexOf("staging table", StringComparison.Ordinal) >= 0) return true;
@@ -576,14 +619,8 @@ namespace App.BL.AIAgent.GenericAgent
                 || hay.IndexOf("imported", StringComparison.Ordinal) >= 0
                 || hay.IndexOf("importing", StringComparison.Ordinal) >= 0;
 
-            // "import … from json/sample" is Import Setting next — even if forms are mentioned later.
+            // Mapping/staging from sample — Import Setting next (when not workflow-owned).
             if (hasImportVerb && hasJsonOrExcelSample) return true;
-            if (hasImportVerb
-                && (hay.IndexOf("live data", StringComparison.Ordinal) >= 0
-                    || hay.IndexOf("large volume", StringComparison.Ordinal) >= 0
-                    || hay.IndexOf("same json structure", StringComparison.Ordinal) >= 0
-                    || hay.IndexOf("json structure", StringComparison.Ordinal) >= 0))
-                return true;
 
             return false;
         }

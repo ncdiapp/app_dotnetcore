@@ -289,13 +289,18 @@ Contract / applier: `WorkflowContractCatalog` + `WorkflowChangeSet` (`CreatableA
 
 Treat the original user request as the **trunk plan**. Each Specialist is one **branch**.
 
+**Roles (critical):**
+- **Import Setting Configurator** = sample → mapping → staging tables (structure prep). Not production/live bulk load.
+- **Workflow Agent** = live JSON/Excel/API import via Import-type tasks (≈66/76/71). Owns trunks like “sample → configs → import live data (+ Forms)”.
+- Preferred shape: Workflow creates Import task → hand off Import Setting for mapping/staging → `returnToCaller` → bind setting → optional App Builder Forms.
+
 1. Multi-step asks: General shows a **trunk plan card** (`trunk_plan` OnStep + `confirm_trunk_plan` ask_user) before Specialist Hand-off; Approve then offers Step 1 only.
-2. Handoff `seedGoal` must keep the **full** trunk wording (never replace with the specialist skill blurb).
-3. Specialist finishes its branch, then `propose_specialist_handoff(returnToCaller=true)` so the **caller** (General or prior Specialist) resumes; caller session advances persisted `trunkPlan` and shows remaining steps.
-4. Caller re-reads the trunk and opens the next branch only when clearly needed (Form/TX, Workflow, API, Query, …) — or finishes.
+2. Live-import intents: Step 1 is **Workflow** (`workflow_owned_live_import`); any other Specialist is redirected to Workflow with the same plan HITL (not only Generic).
+3. Handoff `seedGoal` must keep the **full** trunk wording (never replace with the specialist skill blurb).
+4. Specialist finishes its branch, then `propose_specialist_handoff(returnToCaller=true)` so the **caller** resumes; caller advances persisted `trunkPlan`.
 5. Never invent the next branch on a leaf. Never hand off to App Builder for Import pick/create/mapping failures.
 
-Prompt: `V110 BRANCH RETURN TO CALLER` / `V110 PLAN TREE CONTINUE`. Tool: `returnToCaller` on `propose_specialist_handoff`. Helpers: `UniversalTrunkPlanBL`.
+Prompt: `V110 BRANCH RETURN TO CALLER` / `V112_Workflow_Agent_Update`. Tool: `returnToCaller`. Helpers: `UniversalTrunkPlanBL`.
 
 ---
 
@@ -373,3 +378,4 @@ List pages default dock **closed** (`defaultOpen={false}`); editors default **op
 | 2026-12-08 | Handoff keeps Original user request / trunk plan verbatim (`CreateHandoffAsync`). |
 | 2026-12-08 | Flow tree: after any Specialist branch, `propose_specialist_handoff(returnToCaller=true)` resumes the caller (incl. General) to continue the trunk. `V110 BRANCH RETURN TO CALLER`. |
 | 2026-12-08 | Multi-step: trunk plan HITL before Step-1 Hand-off (`UniversalTrunkPlanBL` + `trunk_plan` UI card); return advances persisted `trunkPlan`. |
+| 2026-12-08 | Live import trunk: Workflow owns sample→live load; Import Setting is mapping/staging branch only (`V112_Workflow_Agent_Update_xhu.sql`, scoring + plan templates). |
