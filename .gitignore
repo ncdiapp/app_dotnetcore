@@ -63,6 +63,7 @@ artifacts/
 *.tmp_proj
 # Local agent/sqlcmd analysis dumps (repo root); never commit
 .tmp_*
+.tmp-chat-inspect/
 /tmp_*.json
 /tmp_*.txt
 /tmp_*.sql
