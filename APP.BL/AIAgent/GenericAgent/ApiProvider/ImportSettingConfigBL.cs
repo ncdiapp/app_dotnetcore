@@ -94,6 +94,50 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             return null;
         }
 
+        /// <summary>True when HostContext is the Import Setting visual editor (left pane), not list/chat-only.</summary>
+        public static bool IsImportSettingEditorHost(string hostContextJson)
+        {
+            if (string.IsNullOrWhiteSpace(hostContextJson)) return false;
+            try
+            {
+                var jo = JObject.Parse(hostContextJson);
+                var mode = (jo.Value<string>("mode") ?? "").Trim();
+                return string.Equals(mode, "editor", StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// After apply_mapping_patch: next steps depend on whether the left Import Setting editor is open.
+        /// Chat-only / Auto-suggest: finish the recommended path (Sync → Test Import) without left-editor Review asks.
+        /// </summary>
+        public static string PostMappingSyncAskNext(bool editorOpen)
+        {
+            if (editorOpen)
+            {
+                return "Left editor is open — Process Mode / Logical Keys should show in the left grid NOW. " +
+                       "Briefly note Logical Keys. ONLY THEN ONE ask_user: " +
+                       "(A) I will review/adjust tables, columns, Logical Keys in the left editor — wait for me; " +
+                       "(B) Looks good — Synchronize Table Structure now; " +
+                       "(C) Stop here. " +
+                       "Do NOT ask Review/Sync before the left pane reflects mapping. " +
+                       "If B: import_cfg_inspect_staging_tables then import_cfg_ensure_tables → request_import_setting_reload. If C: STOP.";
+            }
+
+            return "HostContext is NOT Import Setting editor (Auto-suggest / chat-only / Workflow branch — no left mapping UI). " +
+                   "User already chose the recommended mapping path — finish it end-to-end NOW without pausing for UI review. " +
+                   "✗ FORBIDDEN ask_user: 'review/adjust in the left editor', 'Open Import Setting Editor', Sync-only menus, or Stop forks. " +
+                   "✓ Immediately continue in this same turn / next tools: " +
+                   "1) import_cfg_inspect_staging_tables; " +
+                   "2) import_cfg_ensure_tables (use tool HITL confirmed=true after preview; if existing tables ask Drop|Modify|Leave only when inspect requires it); " +
+                   "3) import_cfg_test_import (tool HITL confirmed=true after preview); " +
+                   "4) On success: if Workflow branch → propose_specialist_handoff(returnToCaller=true, seedGoal=settingParameterId + tables + remaining trunk). " +
+                   "Only STOP or ask_user if ensure_tables / test_import fails.";
+        }
+
         public static object MappingSummary(AppIntergrationSettingParameterExDto dto, string nodeFilter = null, int? takeNodes = null)
         {
             var mapping = dto?.SchemaDataSetMappingDto;
@@ -767,12 +811,26 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                        "Do NOT mention Overwrite Type / bigint in option text — only table + Logical Key. " +
                        "Do NOT pack tables into one comma-separated sentence. " +
                        "Never CreateTable nodes with zero scalar fields. " +
-                       "When user picks a plan: import_cfg_apply_mapping_patch with processMode + logicalKeys + columns (confirmed=true) immediately " +
-                       "(apply also sample-drives Overwrite Type for ALL columns that need it, not only keys). " +
-                       "Wait until left shows Create Table + Logical Keys + Overwrite Types, then ONE ask_user: " +
-                       "(A) Review/adjust in left editor — wait for me; (B) Synchronize Table Structure now; (C) Stop. " +
-                       "Never ask Review/Sync while left still shows Ignore."
+                       "When user picks a plan: import_cfg_apply_mapping_patch(confirmed=true, patchesJson=<this patches> OR planPreference=plan_full|plan_core). " +
+                       "If patchesJson is omitted, apply regenerates the recommended proposal (plan_full by default). " +
+                       "Then follow apply_mapping_patch.next (editor vs chat-only Sync path)."
             };
+        }
+
+        /// <summary>Pull patches JArray from <see cref="ProposeMapping"/> anonymous result.</summary>
+        public static JArray ExtractPatchesArray(object proposeMappingResult)
+        {
+            if (proposeMappingResult == null) return null;
+            try
+            {
+                var jo = proposeMappingResult as JObject ?? JObject.FromObject(proposeMappingResult);
+                var arr = jo["patches"] as JArray ?? jo["Patches"] as JArray;
+                return arr != null && arr.Count > 0 ? arr : null;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         /// <summary>Apply node patches. Returns null on success, else error message. Never returns full mapping.</summary>
@@ -1153,6 +1211,41 @@ ORDER BY ORDINAL_POSITION", conn);
                 return new { error = ex.Message, table = tableName };
             }
             return new { table = tableName, columnCount = cols.Count, columns = cols };
+        }
+
+        /// <summary>
+        /// Live-import Import Setting branch is ready to returnToCaller when a real sample
+        /// produced schema + expected staging tables. Test import / preview are optional.
+        /// </summary>
+        public static (bool Ok, string Reason) EvaluateBranchReady(int settingParameterId)
+        {
+            if (settingParameterId <= 0)
+                return (false, "settingParameterId missing");
+
+            var dto = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(settingParameterId);
+            if (dto?.Id == null)
+                return (false, "SettingParameterId " + settingParameterId + " not found");
+            if (!IsJsonOrApiImport(dto))
+                return (false, "SettingParameterId " + settingParameterId + " is not a Json/API Import Setting");
+
+            if (string.IsNullOrWhiteSpace(dto.JsonSampleData))
+                return (false, "JsonSampleData is empty — finish pick sample → create_from_json_file / create_from_api first");
+
+            var mapping = dto.SchemaDataSetMappingDto;
+            var nodes = mapping?.NodeSettingDtoList;
+            if (mapping == null || nodes == null || nodes.Count == 0)
+                return (false, "SchemaDataSetMapping missing — create/reset from sample, then propose/apply mapping");
+
+            var tables = ExpectedStagingTableNames(dto);
+            if (tables == null || tables.Count == 0)
+                return (false, "no staging tables in mapping — run propose/apply mapping then import_cfg_ensure_tables");
+
+            // Prefer GeneratedTableNameList populated (ensure_tables / create with createTables).
+            var generated = mapping.GeneratedTableNameList;
+            if (generated == null || generated.Count == 0)
+                return (false, "GeneratedTableNameList empty — call import_cfg_ensure_tables before returnToCaller");
+
+            return (true, null);
         }
     }
 }

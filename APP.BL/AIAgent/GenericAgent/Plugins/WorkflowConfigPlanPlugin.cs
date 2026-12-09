@@ -40,7 +40,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | " +
             "set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name} | " +
             "remove_param {param} (deletes a temp parameter; refused while this Workflow's commands still use it) | set_binding {task,dataTransferSettingId} (bind an existing Execute Data Transfer 43 / Call API Operation 59 command to an existing Data Transfer setting) | add_param {key,name,defaultValue?,batchLogDescription?} (new temp parameter: text, no database column) | set_param {param,name?,defaultValue?,batchLogDescription?} (param = field id from workflow_get_tasks_hierarchy includeParameters=true, an add_param key, or the exact name; the formula token never changes; not available in a plan that creates the Workflow) | " +
-            "publish_to_menu {applicationId} (after confirmation, add this Workflow to the menu of the Application it already belongs to; it cannot move the Workflow) | upsert_start_trigger {name,scheduleType,startTime,repeatEvery?} (after confirmation, create a Windows scheduled task that starts THIS Workflow later; it does not start a run now; name is letters, digits, spaces, hyphens, underscores; scheduleType is MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY or ONCE; startTime is HH:mm). " +
+            "publish_to_menu {applicationId?} (after confirmation, same as editor Add To Main Menu — publish Form/Search under left Workflow Automation submenu; applicationId for Search ownership when Workflow has none) | upsert_start_trigger {name,scheduleType,startTime,repeatEvery?} (after confirmation, create a Windows scheduled task that starts THIS Workflow later; it does not start a run now; name is letters, digits, spaces, hyphens, underscores; scheduleType is MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY or ONCE; startTime is HH:mm). " +
             "parent omitted = root. Returns planRef, planHash, base revision, per-step preview and the validation result AFTER the change. " +
             "Plans that would introduce validation errors are rejected. Show the preview to the user, then call workflow_apply_configuration_plan.")]
         public string PlanConfiguration(
@@ -155,8 +155,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         preview.remainingIssues,
                         preview.notices
                     },
-                    NextStep = "Show the user the steps and the validation result. To execute, call workflow_apply_configuration_plan with planRef and planHash: " +
-                               "the platform asks the user for confirmation itself. Do not ask a separate confirmation question and never claim the plan was applied before that tool returns."
+                    NextStep = "Call workflow_apply_configuration_plan with planRef and planHash next. " +
+                               "If this is live-import scaffold after trunk Approve (create_workflow / add Import task only), the platform auto-applies without a second Apply card. " +
+                               "Otherwise the platform asks Apply/Revise once. Do not ask a separate confirmation; never claim applied before that tool returns."
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
@@ -182,6 +183,38 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             {
                 var result = await callbacks.OnHostTool(evt).ConfigureAwait(false);
                 return string.IsNullOrWhiteSpace(result) ? ApiIntegrationConfigBL.Fail("Empty host result.") : result;
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        [AgentTool("workflow_publish_to_main_menu",
+            "Same as Workflow Editor 'Add To Main Menu': publish run Form+Search and place a shortcut under the left Workflow Automation submenu " +
+            "(before Workflow Management). Idempotent if already published. " +
+            "applicationId optional when the Workflow already has SaasApplicationId. Auto-applies (no Apply card). " +
+            "After live-import bind+FilePath the platform often publishes automatically — call this if menu is still missing.")]
+        public async Task<string> PublishToMainMenu(
+            AgentToolContext context = null,
+            [AgentParam("Workflow TransactionId; omit = Workflow open in the editor.")] int? workflowTransactionId = null,
+            [AgentParam("Application id for Search/DataSet ownership when Workflow has none.")] int? applicationId = null)
+        {
+            try
+            {
+                if (context == null || context.UserId <= 0)
+                    return ApiIntegrationConfigBL.Fail("No authenticated user in this chat.");
+                if (!WorkflowConfigPlugin.TryResolveWorkflow(context, workflowTransactionId, out var tid, out var dto, out var err))
+                    return ApiIntegrationConfigBL.Fail(err);
+
+                var ok = PublishWorkflowToMainMenuCore(tid, applicationId ?? dto?.SaasApplicationId, out var pubErr, dto?.TransactionName);
+                if (!ok) return ApiIntegrationConfigBL.Fail(pubErr ?? "Publish to Workflow Automation menu failed.");
+
+                await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    published = true,
+                    workflowTransactionId = tid,
+                    menuPath = "Workflow Automation / " + (string.IsNullOrWhiteSpace(dto?.TransactionName) ? ("Workflow " + tid) : dto.TransactionName.Trim()),
+                    NextStep = "Call request_workflow_reload. Sidebar should show the Workflow under Workflow Automation. Continue trunk (App Builder Forms if needed)."
+                });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
@@ -271,7 +304,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "Other options: dataTransferSettingId (43/59), restApiDbImportSettingId (71), " +
             "jsonImportSettingId / excelImportSettingId / filePath / ftpUserName / ftpPassword (66/67/76/77 Import file tasks), " +
             "messaging, Navigate Search, formulas, UI flags. " +
-            "For Import FilePath: run the interactive source-type ask_user gate first (never invent paths); use workflow_pick_live_import_source for App File MGT. " +
+            "Import task bind (jsonImportSettingId / excelImportSettingId / restApiDbImportSettingId / filePath / ftp*) " +
+            "auto-applies after the user already picked source/path — no Apply card. " +
+            "For Import FilePath: run the interactive source-type ask_user gate first (never invent paths); use workflow_pick_live_import_source for App File MGT; " +
+            "then workflow_config_one_task filePath writes immediately. " +
             "Never creates/deletes/retypes commands — use workflow_plan_configuration for structure.")]
         public async Task<string> ConfigOneTask(
             AgentToolContext context = null,
@@ -385,78 +421,85 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (diff.Count == 0 && peerDiff.Count == 0)
                     return ApiIntegrationConfigBL.Ok(new { configured = false, message = "The command already has these values; nothing to change.", warnings });
 
-                var onAsk = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnAskUser;
-                if (onAsk == null) return ApiIntegrationConfigBL.Fail("No interactive confirmation channel is available in this chat. Nothing was changed.");
-                var sb = new StringBuilder();
-                if (peerCmdId.HasValue)
-                    sb.Append("## Apply Loop + peer KEY settings\n");
-                else
+                // Import setting id + FilePath: user already confirmed via Import branch / FilePath gate
+                // (source type + picker or typed path) — auto-apply, no second Apply/Revise card.
+                var autoBindImportSetting = ShouldAutoApplyImportTaskBindOrFilePath(
+                    own.ActionType, opts, peerCmdId.HasValue, notificationMessage);
+                if (!autoBindImportSetting)
                 {
-                    sb.Append("Update task '").Append(own.Name).Append("'");
-                    if (isExternalPeer)
-                        sb.Append(" (on Material/peer Form ").Append(targetTxId).Append(", linked from this Workflow)");
+                    var onAsk = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnAskUser;
+                    if (onAsk == null) return ApiIntegrationConfigBL.Fail("No interactive confirmation channel is available in this chat. Nothing was changed.");
+                    var sb = new StringBuilder();
+                    if (peerCmdId.HasValue)
+                        sb.Append("## Apply Loop + peer KEY settings\n");
                     else
-                        sb.Append(" in this Workflow");
-                    sb.Append("?\n");
-                }
-                if (diff.Count > 0)
-                {
-                    sb.Append("### Loop / task '").Append(own.Name).Append("'\n");
-                    foreach (var d in diff.Take(8)) sb.Append("- ").Append(d).Append('\n');
-                    if (diff.Count > 8) sb.Append("- … and ").Append(diff.Count - 8).Append(" more detail(s).\n");
-                }
-                if (peerDiff.Count > 0 && peerCmd != null)
-                {
-                    sb.Append("### Peer task '").Append(peerCmd.Name).Append("' (Form ").Append(peerTxId).Append(")\n");
-                    foreach (var d in peerDiff.Take(8)) sb.Append("- ").Append(d).Append('\n');
-                }
-                if (warnings.Count > 0) sb.Append("Note: ").Append(Trunc(string.Join(" | ", warnings.Take(2)), 280)).Append('\n');
-                sb.Append("Choose Apply to save, or Revise if this is wrong.");
-                var evt = new AgentAskUserEvent
-                {
-                    Prompt = sb.ToString().TrimEnd(),
-                    Mode = "text",
-                    Fields = new List<AgentAskUserField>
                     {
-                        new AgentAskUserField
-                        {
-                            Name = "decision",
-                            Label = "Decision",
-                            Required = true,
-                            Type = "radio",
-                            Options = new List<LookupItemDto>
-                            {
-                                new LookupItemDto { Id = "apply", Display = "Apply" },
-                                new LookupItemDto { Id = "revise", Display = "Revise — describe below" },
-                                new LookupItemDto { Id = "cancel", Display = "Cancel" }
-                            }
-                        },
-                        new AgentAskUserField
-                        {
-                            Name = "note",
-                            Label = "Correction / note (for Revise)",
-                            Required = false,
-                            Type = "text"
-                        }
+                        sb.Append("Update task '").Append(own.Name).Append("'");
+                        if (isExternalPeer)
+                            sb.Append(" (on Material/peer Form ").Append(targetTxId).Append(", linked from this Workflow)");
+                        else
+                            sb.Append(" in this Workflow");
+                        sb.Append("?\n");
                     }
-                };
-                AgentAskUserResponse resp;
-                try { resp = await onAsk(evt).ConfigureAwait(false); }
-                catch (Exception ex) { return ApiIntegrationConfigBL.Fail("Confirmation failed (" + ex.Message + "). Nothing was changed."); }
-                var decision = InterpretConfirmDecision(resp);
-                if (!decision.Approved)
-                {
-                    return ApiIntegrationConfigBL.Ok(new
+                    if (diff.Count > 0)
                     {
-                        configured = false,
-                        reviseRequested = decision.ReviseRequested,
-                        userFeedback = decision.UserFeedback,
-                        message = decision.ReviseRequested
-                            ? ("The user asked to revise"
-                               + (string.IsNullOrWhiteSpace(decision.UserFeedback) ? "." : ": " + Trunc(decision.UserFeedback, 500))
-                               + " Nothing was changed.")
-                            : "The user did not confirm. Nothing was changed."
-                    });
+                        sb.Append("### Loop / task '").Append(own.Name).Append("'\n");
+                        foreach (var d in diff.Take(8)) sb.Append("- ").Append(d).Append('\n');
+                        if (diff.Count > 8) sb.Append("- … and ").Append(diff.Count - 8).Append(" more detail(s).\n");
+                    }
+                    if (peerDiff.Count > 0 && peerCmd != null)
+                    {
+                        sb.Append("### Peer task '").Append(peerCmd.Name).Append("' (Form ").Append(peerTxId).Append(")\n");
+                        foreach (var d in peerDiff.Take(8)) sb.Append("- ").Append(d).Append('\n');
+                    }
+                    if (warnings.Count > 0) sb.Append("Note: ").Append(Trunc(string.Join(" | ", warnings.Take(2)), 280)).Append('\n');
+                    sb.Append("Choose Apply to save, or Revise if this is wrong.");
+                    var evt = new AgentAskUserEvent
+                    {
+                        Prompt = sb.ToString().TrimEnd(),
+                        Mode = "text",
+                        Fields = new List<AgentAskUserField>
+                        {
+                            new AgentAskUserField
+                            {
+                                Name = "decision",
+                                Label = "Decision",
+                                Required = true,
+                                Type = "radio",
+                                Options = new List<LookupItemDto>
+                                {
+                                    new LookupItemDto { Id = "apply", Display = "Apply" },
+                                    new LookupItemDto { Id = "revise", Display = "Revise — describe below" },
+                                    new LookupItemDto { Id = "cancel", Display = "Cancel" }
+                                }
+                            },
+                            new AgentAskUserField
+                            {
+                                Name = "note",
+                                Label = "Correction / note (for Revise)",
+                                Required = false,
+                                Type = "text"
+                            }
+                        }
+                    };
+                    AgentAskUserResponse resp;
+                    try { resp = await onAsk(evt).ConfigureAwait(false); }
+                    catch (Exception ex) { return ApiIntegrationConfigBL.Fail("Confirmation failed (" + ex.Message + "). Nothing was changed."); }
+                    var decision = InterpretConfirmDecision(resp);
+                    if (!decision.Approved)
+                    {
+                        return ApiIntegrationConfigBL.Ok(new
+                        {
+                            configured = false,
+                            reviseRequested = decision.ReviseRequested,
+                            userFeedback = decision.UserFeedback,
+                            message = decision.ReviseRequested
+                                ? ("The user asked to revise"
+                                   + (string.IsNullOrWhiteSpace(decision.UserFeedback) ? "." : ": " + Trunc(decision.UserFeedback, 500))
+                                   + " Nothing was changed.")
+                                : "The user did not confirm. Nothing was changed."
+                        });
+                    }
                 }
 
                 var allChanges = new List<string>(diff);
@@ -471,9 +514,54 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     if (peerSaved.Value<bool?>("ok") != true) return peerSaved.ToString();
                     allChanges.AddRange(peerDiff);
                 }
+
+                // After Import bind + FilePath are ready: same as editor Add To Main Menu (Workflow Automation submenu).
+                object publishedMenu = null;
+                object trunkContinue = null;
+                if (IsWorkflowImportFullyBound(tid))
+                {
+                    var freshDto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
+                    var pubOk = PublishWorkflowToMainMenuCore(
+                        tid, freshDto?.SaasApplicationId, out var pubErr, freshDto?.TransactionName);
+                    publishedMenu = new
+                    {
+                        attempted = true,
+                        published = pubOk,
+                        error = pubOk ? null : pubErr,
+                        menuPath = pubOk
+                            ? ("Workflow Automation / " + (string.IsNullOrWhiteSpace(freshDto?.TransactionName)
+                                ? ("Workflow " + tid)
+                                : freshDto.TransactionName.Trim()))
+                            : null
+                    };
+                    if (pubOk)
+                        await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
+
+                    // Advance trunk off step 3 and auto-propose App Builder when Forms is next.
+                    trunkContinue = await TryAdvanceTrunkAfterImportBoundAsync(context, tid).ConfigureAwait(false);
+                }
+
+                string next;
+                if (autoBindImportSetting || trunkContinue != null)
+                {
+                    next = "Import bind/FilePath applied. Call request_workflow_reload. ";
+                    if (publishedMenu != null)
+                        next += "Platform published under Workflow Automation (Add To Main Menu). ";
+                    var tc = trunkContinue as JObject;
+                    if (tc != null && tc.Value<bool?>("appBuilderHandoffProposed") == true)
+                        next += "REQUIRED: Hand-off card to App Builder was shown — STOP and wait for the user to click Hand off (Forms step). Do NOT invent Forms here. Do NOT stop without that card.";
+                    else if (tc != null && tc.Value<bool?>("formsStepPending") == true)
+                        next += "REQUIRED NOW: propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false) for Transaction/Form/Search. STOP after the card.";
+                    else
+                        next += "Trunk bind step complete — finish unless the user asks for more.";
+                }
+                else
+                    next = "Call request_workflow_reload once, then tell the user what changed. Use workflow_validate if asked.";
+
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     configured = true,
+                    autoApplied = autoBindImportSetting ? true : (bool?)null,
                     workflowTransactionId = tid,
                     commandTransactionId = targetTxId,
                     commandId,
@@ -482,10 +570,337 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     peerTransactionId = peerCmdId.HasValue ? (int?)peerTxId : null,
                     changes = allChanges,
                     warnings,
-                    NextStep = "Call request_workflow_reload once, then tell the user what changed. Use workflow_validate if asked."
+                    mainMenu = publishedMenu,
+                    trunkContinue,
+                    NextStep = next
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        /// <summary>
+        /// Import-task options the user already supplied via Import Setting return and/or the FilePath gate
+        /// (source-type ask_user + picker / typed path). Auto-apply — no second Apply card.
+        /// Iteration / peer KEY / other options still require the normal confirm.
+        /// </summary>
+        static bool ShouldAutoApplyImportTaskBindOrFilePath(
+            int? actionType,
+            JObject opts,
+            bool hasPeerKeyMap,
+            string notificationMessage)
+        {
+            if (hasPeerKeyMap) return false;
+            if (!string.IsNullOrWhiteSpace(notificationMessage)) return false;
+            if (opts == null || !opts.Properties().Any()) return false;
+            if (!actionType.HasValue) return false;
+
+            var at = actionType.Value;
+            var isFileImport =
+                at == WorkflowContractCatalog.JsonImportActionType
+                || at == WorkflowContractCatalog.ExcelImportActionType
+                || at == WorkflowContractCatalog.MultiJsonImportActionType
+                || at == WorkflowContractCatalog.MultiExcelImportActionType;
+            var isApiImport = at == WorkflowContractCatalog.RestApiImportActionType;
+            if (!isFileImport && !isApiImport) return false;
+
+            var settingKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "jsonImportSettingId",
+                "excelImportSettingId",
+                "restApiDbImportSettingId"
+            };
+            var pathKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "filePath",
+                "ftpUserName",
+                "ftpPassword"
+            };
+
+            var sawUseful = false;
+            foreach (var p in opts.Properties())
+            {
+                if (p.Value == null || p.Value.Type == JTokenType.Null) return false;
+
+                if (settingKeys.Contains(p.Name))
+                {
+                    if (!int.TryParse(p.Value.ToString(), out var sid) || sid <= 0) return false;
+                    sawUseful = true;
+                    continue;
+                }
+
+                if (pathKeys.Contains(p.Name))
+                {
+                    if (isApiImport) return false; // API Import (71) has no FilePath
+                    var s = (p.Value.Type == JTokenType.String ? p.Value.Value<string>() : p.Value.ToString())?.Trim();
+                    if (string.IsNullOrWhiteSpace(s)) return false;
+                    if (string.Equals(p.Name, "filePath", StringComparison.OrdinalIgnoreCase)
+                        && IsPlaceholderImportFilePath(s))
+                        return false;
+                    sawUseful = true;
+                    continue;
+                }
+
+                return false;
+            }
+            return sawUseful;
+        }
+
+        static bool IsPlaceholderImportFilePath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return true;
+            var p = path.Trim();
+            return string.Equals(p, "pending", StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(p, "placeholder", StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(p, "tbd", StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(p, "todo", StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(p, "(empty)", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>True when every Import-type task on the Workflow has setting id + real FilePath (API: setting only).</summary>
+        static bool IsWorkflowImportFullyBound(int workflowTransactionId)
+        {
+            if (workflowTransactionId <= 0) return false;
+            try
+            {
+                var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(workflowTransactionId, null);
+                var commands = dto?.CommandActionList;
+                if (commands == null || commands.Count == 0) return false;
+
+                var anyImport = false;
+                foreach (var c in commands)
+                {
+                    if (c == null) continue;
+                    var attr = c.ActionAttribute;
+                    if (c.ActionType == WorkflowContractCatalog.JsonImportActionType
+                        || c.ActionType == WorkflowContractCatalog.MultiJsonImportActionType)
+                    {
+                        anyImport = true;
+                        var id = attr?.JsonImportSettingId;
+                        var path = (attr?.FilePath ?? "").Trim();
+                        if (!id.HasValue || id.Value <= 0 || IsPlaceholderImportFilePath(path))
+                            return false;
+                    }
+                    else if (c.ActionType == WorkflowContractCatalog.ExcelImportActionType
+                             || c.ActionType == WorkflowContractCatalog.MultiExcelImportActionType)
+                    {
+                        anyImport = true;
+                        var id = attr?.ExcelImportSettingId;
+                        var path = (attr?.FilePath ?? "").Trim();
+                        if (!id.HasValue || id.Value <= 0 || IsPlaceholderImportFilePath(path))
+                            return false;
+                    }
+                    else if (c.ActionType == WorkflowContractCatalog.RestApiImportActionType)
+                    {
+                        anyImport = true;
+                        var id = attr?.RestApiDbImportSettingId;
+                        if (!id.HasValue || id.Value <= 0) return false;
+                    }
+                }
+                return anyImport;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Editor "Add To Main Menu": Form+Search + shortcut under Workflow Automation (before Workflow Management).
+        /// Idempotent when already published. Optionally assigns SaasApplicationId when missing.
+        /// </summary>
+        internal static bool PublishWorkflowToMainMenuCore(
+            int workflowTransactionId,
+            int? applicationId,
+            out string error,
+            string menuName = null)
+        {
+            error = null;
+            if (workflowTransactionId <= 0)
+            {
+                error = "workflowTransactionId is required.";
+                return false;
+            }
+
+            try
+            {
+                if (AppTreeListMenuBL.FindWorkflowMainMenuByTransactionId(workflowTransactionId) != null)
+                    return true; // already on Workflow Automation menu
+
+                var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(workflowTransactionId, null);
+                if (dto == null)
+                {
+                    error = "Workflow " + workflowTransactionId + " was not found.";
+                    return false;
+                }
+
+                if ((!dto.SaasApplicationId.HasValue || dto.SaasApplicationId.Value <= 0)
+                    && applicationId.HasValue && applicationId.Value > 0)
+                {
+                    dto.SaasApplicationId = applicationId.Value;
+                    dto.IsModified = true;
+                    var save = AppTransactionCommandBL.SaveOneWorkflowAutomation(dto);
+                    if (save == null || save.ValidationResult.HasErrors)
+                    {
+                        error = "Could not assign Application before publish: " + FirstErrors(save?.ValidationResult);
+                        return false;
+                    }
+                }
+
+                var name = string.IsNullOrWhiteSpace(menuName)
+                    ? (string.IsNullOrWhiteSpace(dto.TransactionName) ? ("Workflow " + workflowTransactionId) : dto.TransactionName.Trim())
+                    : menuName.Trim();
+                var result = AppTreeListMenuBL.AddWorkflowToMainMenu(workflowTransactionId, name);
+                if (result?.ValidationResult != null && result.ValidationResult.HasErrors)
+                {
+                    error = FirstErrors(result.ValidationResult);
+                    return false;
+                }
+                AppCacheManagerBL.RefreshOneHierarchyTransaction(workflowTransactionId);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        static async Task TryRequestSidebarMenuReloadAsync(AgentToolContext context)
+        {
+            var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
+            if (callbacks?.OnHostTool == null) return;
+            try
+            {
+                await callbacks.OnHostTool(new FormHostToolEvent
+                {
+                    RequestId = Guid.NewGuid().ToString("N"),
+                    ToolName = "request_sidebar_menu_reload",
+                    ArgsJson = "{}"
+                }).ConfigureAwait(false);
+            }
+            catch
+            {
+                /* non-blocking — menu appears on next refresh */
+            }
+        }
+
+        /// <summary>
+        /// After bind + FilePath: advance trunk Current off step 3 and auto-propose App Builder
+        /// when the plan includes Forms — do not leave the chat stopped on bind.
+        /// </summary>
+        static async Task<object> TryAdvanceTrunkAfterImportBoundAsync(AgentToolContext context, int workflowTransactionId)
+        {
+            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
+                return null;
+
+            try
+            {
+                var skill = string.IsNullOrWhiteSpace(context.SkillKey)
+                    ? WorkflowConfigConstants.SkillKey
+                    : context.SkillKey.Trim();
+                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                    context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
+                var plan = UniversalTrunkPlanBL.TryFindLatest(detail?.Messages);
+                if (plan == null)
+                {
+                    // No persisted plan — still propose Forms if Import is fully ready (live-import default).
+                    var handoffNoPlan = await SpecialistHandoffPlugin.ProposeSpecialistHandoff(
+                        "app-builder",
+                        "Import Setting bound + FilePath set on Workflow " + workflowTransactionId
+                        + ". Next: Transaction / Form / Search on imported tables.",
+                        seedGoal: "Workflow Transaction ID " + workflowTransactionId
+                                  + "; build Forms for the Import staging tables; returnToCaller when done.",
+                        returnToCaller: false,
+                        context: context).ConfigureAwait(false);
+                    var proposedNoPlan = handoffNoPlan != null
+                        && handoffNoPlan.IndexOf("\"proposed\":true", StringComparison.OrdinalIgnoreCase) >= 0;
+                    return new JObject
+                    {
+                        ["formsStepPending"] = true,
+                        ["appBuilderHandoffProposed"] = proposedNoPlan,
+                        ["note"] = "No trunk plan in session — proposed App Builder handoff after bind."
+                    };
+                }
+
+                var advanced = UniversalTrunkPlanBL.AdvancePastBindFilePathStep(plan);
+                var callbacks = AgentHitlBridge.Resolve(context.ChatSessionKey);
+                if (callbacks?.OnStep != null && advanced != null)
+                {
+                    await callbacks.OnStep(new AgentStepEvent
+                    {
+                        Type = UniversalTrunkPlanBL.StepEventType,
+                        ToolName = "trunk_plan",
+                        Description = string.IsNullOrWhiteSpace(advanced.Title)
+                            ? "Trunk plan"
+                            : advanced.Title.Trim(),
+                        Details = UniversalTrunkPlanBL.ToStepEventJson(advanced),
+                        IsSuccess = true
+                    }).ConfigureAwait(false);
+                }
+
+                try
+                {
+                    AppGenericAgentSessionBL.AppendMessage(
+                        context.ChatSessionKey.Trim(),
+                        skill,
+                        context.UserId,
+                        context.DataSourceId,
+                        new JObject
+                        {
+                            ["role"] = "assistant",
+                            ["content"] = "Trunk plan advanced after Import bind + FilePath"
+                                          + (workflowTransactionId > 0 ? (" on Workflow " + workflowTransactionId) : "")
+                                          + ".",
+                            ["trunkPlan"] = JObject.FromObject(advanced)
+                        });
+                }
+                catch
+                {
+                    /* non-blocking */
+                }
+
+                if (!UniversalTrunkPlanBL.NextStepIsAppBuilderForms(advanced))
+                {
+                    return new JObject
+                    {
+                        ["trunkAdvanced"] = true,
+                        ["formsStepPending"] = false,
+                        ["appBuilderHandoffProposed"] = false,
+                        ["currentStepIndex"] = advanced?.CurrentStepIndex
+                    };
+                }
+
+                var handoffRaw = await SpecialistHandoffPlugin.ProposeSpecialistHandoff(
+                    "app-builder",
+                    "Bind + FilePath (+ menu) done on Workflow " + workflowTransactionId
+                    + ". Trunk next step is Forms — hand off App Builder for Transaction / Form / Search.",
+                    seedGoal: "Workflow Transaction ID " + workflowTransactionId
+                              + "; create Transaction/Form/Search for imported tables; returnToCaller when Forms ready.",
+                    returnToCaller: false,
+                    context: context).ConfigureAwait(false);
+
+                var proposed = !string.IsNullOrWhiteSpace(handoffRaw)
+                    && handoffRaw.IndexOf("\"proposed\":true", StringComparison.OrdinalIgnoreCase) >= 0
+                    && handoffRaw.IndexOf("\"ok\":false", StringComparison.OrdinalIgnoreCase) < 0;
+
+                return new JObject
+                {
+                    ["trunkAdvanced"] = true,
+                    ["formsStepPending"] = true,
+                    ["appBuilderHandoffProposed"] = proposed,
+                    ["currentStepIndex"] = advanced?.CurrentStepIndex,
+                    ["handoffResult"] = proposed ? "proposed" : Trunc(handoffRaw, 300)
+                };
+            }
+            catch (Exception ex)
+            {
+                return new JObject
+                {
+                    ["error"] = ex.Message,
+                    ["formsStepPending"] = true,
+                    ["appBuilderHandoffProposed"] = false
+                };
+            }
         }
 
         /// <summary>
@@ -926,8 +1341,19 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (removalErr != null) return ApiIntegrationConfigBL.Fail(removalErr);
 
                 // ── the single whole-package confirmation (server-mediated, not a tool argument) ──
+                // Live-import trunk already approved → auto-apply scaffold only (create_workflow + Import-type add_task).
+                // Avoids a second Apply card after "Approve plan — continue in Workflow Builder Agent".
                 if (!row.ConfirmedAt.HasValue)
                 {
+                    var autoScaffold = ShouldAutoApproveLiveImportScaffold(context, ops);
+                    if (autoScaffold)
+                    {
+                        AgentConfigPlanStore.SaveProgress(
+                            row.PlanRef, ds, row.Status, null, null,
+                            markConfirmed: true, confirmedByUserId: context.UserId);
+                    }
+                    else
+                    {
                     var decision = await AskUserToApprove(context, row, workflowName, simResult, needCreateWorkflow ? 0 : tid).ConfigureAwait(false);
                     if (decision.Error != null) return ApiIntegrationConfigBL.Fail(decision.Error);
                     if (!decision.Approved)
@@ -951,6 +1377,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         });
                     }
                     AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, row.Status, null, null, markConfirmed: true, confirmedByUserId: context.UserId);
+                    }
 
                     // The user may have taken a while: check again that the Workflow is still what the preview was built on.
                     if (!creating && row.Status == ConfigPlanStatus.Planned
@@ -1052,11 +1479,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 foreach (var op in ops.Where(o => string.Equals(o.Op, "publish_to_menu", StringComparison.OrdinalIgnoreCase)))
                 {
                     if (created.ContainsKey("__menu")) continue;
-                    var menu = AppDatabaseViewBL.QuickGenerateTransactionDefaultSeachNavigation(tid);
-                    if (menu == null || menu.ValidationResult.HasErrors)
-                        return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial, "Adding the Workflow to the menu failed: " + FirstErrors(menu?.ValidationResult));
+                    // Same as editor Add To Main Menu → Workflow Automation left submenu.
+                    var menu = PublishWorkflowToMainMenuCore(tid, op.ApplicationId, out var menuErr);
+                    if (!menu)
+                        return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial,
+                            "Adding the Workflow to Workflow Automation menu failed: " + (menuErr ?? "unknown error"));
                     wrote = true;
-                    created["__menu"] = op.ApplicationId ?? 0;
+                    created["__menu"] = op.ApplicationId ?? fresh.SaasApplicationId ?? 0;
                     AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Applying, JsonConvert.SerializeObject(created), null);
                 }
                 foreach (var op in ops.Where(o => string.Equals(o.Op, "upsert_start_trigger", StringComparison.OrdinalIgnoreCase)))
@@ -1231,6 +1660,80 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             s = s.Replace("actionAttribute", "settings", StringComparison.OrdinalIgnoreCase);
             s = System.Text.RegularExpressions.Regex.Replace(s, @"\s{2,}", " ").Trim();
             return s;
+        }
+
+        /// <summary>
+        /// After the user approved the Workflow-owned live-import trunk plan, skip a second Apply card
+        /// for scaffold-only ops: create_workflow and/or add_task Import-type (66/67/71/76/77) (+ Composition 200).
+        /// Any other op still requires the normal Apply / Revise / Cancel confirm.
+        /// </summary>
+        static bool ShouldAutoApproveLiveImportScaffold(AgentToolContext context, List<WorkflowChangeOp> ops)
+        {
+            if (ops == null || ops.Count == 0) return false;
+            if (!HasApprovedWorkflowLiveImportTrunk(context)) return false;
+
+            foreach (var op in ops)
+            {
+                if (op == null) return false;
+                var name = (op.Op ?? "").Trim();
+                if (string.Equals(name, WorkflowChangeApplier.CreateWorkflowOp, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (string.Equals(name, "add_task", StringComparison.OrdinalIgnoreCase))
+                {
+                    var at = op.ActionType;
+                    if (!at.HasValue) return false;
+                    if (at.Value == WorkflowContractCatalog.CompositionActionType
+                        || at.Value == WorkflowContractCatalog.JsonImportActionType
+                        || at.Value == WorkflowContractCatalog.ExcelImportActionType
+                        || at.Value == WorkflowContractCatalog.MultiJsonImportActionType
+                        || at.Value == WorkflowContractCatalog.MultiExcelImportActionType
+                        || at.Value == WorkflowContractCatalog.RestApiImportActionType)
+                        continue;
+                    return false;
+                }
+                return false;
+            }
+            return true;
+        }
+
+        static bool HasApprovedWorkflowLiveImportTrunk(AgentToolContext context)
+        {
+            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey)) return false;
+            var userId = context.UserId;
+            var dsId = context.DataSourceId;
+            if (userId <= 0 || dsId <= 0) return false;
+
+            try
+            {
+                // Editor-bound key first; also try unbound list key if present in handoff history.
+                var skill = UniversalTrunkPlanBL.WorkflowSkillKey;
+                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                    context.ChatSessionKey.Trim(), skill, userId, dsId);
+                var plan = UniversalTrunkPlanBL.TryFindLatest(detail?.Messages);
+                if (plan != null
+                    && string.Equals(plan.TemplateKey, UniversalTrunkPlanBL.TemplateWorkflowOwnedLiveImport,
+                        StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                // Return/copy path may leave trunk on a sibling session — scan recent user messages for approve marker + plan.
+                var msgs = detail?.Messages;
+                if (msgs != null)
+                {
+                    foreach (var m in msgs)
+                    {
+                        if (m == null) continue;
+                        var c = (m.Value<string>("content") ?? "").Trim();
+                        if (c.IndexOf("approve_trunk_plan", StringComparison.OrdinalIgnoreCase) >= 0
+                            || c.IndexOf("Approve plan — continue in Workflow", StringComparison.OrdinalIgnoreCase) >= 0)
+                            return true;
+                    }
+                }
+            }
+            catch
+            {
+                return false;
+            }
+            return false;
         }
 
         private static async Task<Decision> AskUserToApprove(AgentToolContext context, AgentConfigPlanRow row, string workflowName, WorkflowChangeResult sim, int existingWorkflowId)

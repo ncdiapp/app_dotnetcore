@@ -32,6 +32,9 @@ import { MicButton } from '../common/MicButton';
 import AppFilePickOrUploadDialog from '../common/AppFilePickOrUploadDialog';
 import { stashImportConfigChatHandoff } from './importConfigChatHandoff';
 import { stashWorkflowConfigChatHandoff } from './workflowConfigChatHandoff';
+import { refreshUserTreeMenu } from '../../helper/userMenuHelper';
+import { store } from '../../redux/store';
+import { incrementMenuRefreshTick } from '../../redux/features/ui/navigation/sidebarSlice';
 
 const SESSION_START = '[session_start]';
 const RUN_IN_PROGRESS = '[run_in_progress]';
@@ -273,6 +276,11 @@ interface HandoffProposal {
     /** Resume existing caller chat (branch return) instead of opening a new Specialist. */
     returnToCaller?: boolean;
     targetSessionKey?: string;
+    /**
+     * When true, the secondary card is Cancel (dismiss) — this chat cannot finish the work.
+     * Used for Workflow → Import Setting / App Builder required handoffs.
+     */
+    stayAsCancel?: boolean;
 }
 
 interface HandoffMarker {
@@ -573,6 +581,7 @@ const parseHandoffProposal = (raw: unknown): HandoffProposal | null => {
     const score = typeof scoreRaw === 'number' ? scoreRaw : Number(scoreRaw);
     const returnToCaller = !!(o.returnToCaller ?? o.ReturnToCaller);
     const targetSessionKey = String(o.targetSessionKey ?? o.TargetSessionKey ?? '').trim();
+    const stayAsCancel = !!(o.stayAsCancel ?? o.StayAsCancel);
     return {
         targetSkillKey,
         name: String(o.name ?? o.Name ?? targetSkillKey),
@@ -581,6 +590,7 @@ const parseHandoffProposal = (raw: unknown): HandoffProposal | null => {
         score: Number.isFinite(score) ? score : undefined,
         returnToCaller: returnToCaller || undefined,
         targetSessionKey: targetSessionKey || undefined,
+        stayAsCancel: stayAsCancel || undefined,
     };
 };
 
@@ -1532,7 +1542,26 @@ const SharedAgentChat: React.FC<Props> = ({
                             'Reload skipped — open the Workflow editor (workflow_open) so the Configurator dock can reload the tree.',
                     };
                 }
+                if (tool === 'request_sidebar_menu_reload') {
+                    try {
+                        await refreshUserTreeMenu();
+                        store.dispatch(incrementMenuRefreshTick());
+                        return { ok: true, reloaded: true };
+                    } catch (e: any) {
+                        return { ok: false, error: e?.message || 'Could not refresh sidebar menu.' };
+                    }
+                }
                 return { ok: false, error: `Host tool "${tool || 'unknown'}" is not available in this chat (no page host).` };
+            }
+            // Sidebar menu refresh works from any chat (after Add To Main Menu / publish).
+            if (String(evt.ToolName || '') === 'request_sidebar_menu_reload') {
+                try {
+                    await refreshUserTreeMenu();
+                    store.dispatch(incrementMenuRefreshTick());
+                    return { ok: true, reloaded: true };
+                } catch (e: any) {
+                    return { ok: false, error: e?.message || 'Could not refresh sidebar menu.' };
+                }
             }
             const result = await onHostToolRef.current(String(evt.ToolName || ''), args);
             // Import Setting list → editor: clear list "Reasoning…" immediately.
@@ -2816,6 +2845,8 @@ const SharedAgentChat: React.FC<Props> = ({
     const hasConversation = hasRealUserTurn || messages.some(m => {
         if (m.askUserSummary || m.isStreaming) return true;
         if ((m.dataRenders?.length ?? 0) > 0) return true;
+        // Handoff / Return cards alone mean this is not a blank welcome chat.
+        if ((m.handoffProposals?.length ?? 0) > 0 || !!m.handoff) return true;
         return false;
     });
     const showWelcome = historyReady
@@ -3229,7 +3260,15 @@ const SharedAgentChat: React.FC<Props> = ({
                             {m.role === 'assistant' && ((m.handoffProposals?.length ?? 0) > 0 || !!m.handoff) && (
                                 <div className="w-full max-w-xl flex flex-col gap-2">
                                     {(m.handoffProposals ?? []).slice().sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).map(s => {
-                                        const done = handedOffByKey.get(s.targetSkillKey);
+                                        // Pending proposal on this bubble: always offer Hand off — do not reuse an
+                                        // earlier handoff marker for the same skill (e.g. Import Setting) or Open
+                                        // reopens the wrong chat when the next step is App Builder.
+                                        const pendingOnThisMsg = !m.handoff && (m.handoffProposals?.length ?? 0) > 0;
+                                        const done = pendingOnThisMsg
+                                            ? undefined
+                                            : (m.handoff?.targetSkillKey === s.targetSkillKey
+                                                ? m.handoff
+                                                : handedOffByKey.get(s.targetSkillKey));
                                         const busy = handoffBusyKey === s.targetSkillKey;
                                         const stayChosen = !!m.handoffStayHere;
                                         return (
@@ -3282,21 +3321,49 @@ const SharedAgentChat: React.FC<Props> = ({
                                             </div>
                                         );
                                     })}
-                                    {(m.handoffProposals?.length ?? 0) > 0 && !m.handoff && (
+                                    {(m.handoffProposals?.length ?? 0) > 0 && !m.handoff && (() => {
+                                        // Branch return: only Return — Cancel dismisses nothing useful.
+                                        const onlyReturnToCaller = (m.handoffProposals ?? []).every(p => !!p.returnToCaller);
+                                        if (onlyReturnToCaller) return null;
+
+                                        const sk = (skillKey || '').trim().toLowerCase();
+                                        const stayAsCancel = (m.handoffProposals ?? []).some(p => {
+                                            if (p.stayAsCancel) return true;
+                                            // Fallback when payload predates stayAsCancel flag.
+                                            const t = (p.targetSkillKey || '').trim().toLowerCase();
+                                            if (sk === WORKFLOW_CONFIG_SKILL_KEY) {
+                                                return t === IMPORT_CONFIG_SKILL_KEY || t === 'app-builder';
+                                            }
+                                            if (sk === IMPORT_CONFIG_SKILL_KEY) {
+                                                return t === WORKFLOW_CONFIG_SKILL_KEY || t === 'app-builder';
+                                            }
+                                            return false;
+                                        });
+                                        // Required handoff (Workflow → Import Setting / App Builder, etc.):
+                                        // Cancel only dismisses the card — hide it; keep Hand off only.
+                                        if (stayAsCancel) return null;
+
+                                        return (
                                         <div className={`rounded-[8px] border px-3 py-2 ${theme.mainContentSection} ${regionBorder}`}>
                                             <div className="flex items-start gap-2">
                                                 <div className={`w-7 h-7 rounded-[4px] flex items-center justify-center shrink-0 ${theme.button_default}`}>
-                                                    <i className="fa-solid fa-comments" aria-hidden />
+                                                    <i className={`fa-solid ${stayAsCancel ? 'fa-xmark' : 'fa-comments'}`} aria-hidden />
                                                 </div>
                                                 <div className="min-w-0 w-1 flex-auto">
                                                     <div className={`text-xs font-medium ${t('text_default')}`}>
-                                                        {m.handoffStayHere ? 'Staying in this chat' : 'Stay in this chat'}
+                                                        {m.handoffStayHere
+                                                            ? (stayAsCancel ? 'Cancelled' : 'Staying in this chat')
+                                                            : (stayAsCancel ? 'Cancel hand-off' : 'Stay in this chat')}
                                                     </div>
                                                     <div className={`text-sm mt-0.5 ${t('text_default')}`}>
-                                                        {isGeneralSkillKey(skillKey) ? 'General Agent' : 'This chat'}
+                                                        {stayAsCancel
+                                                            ? 'Dismiss'
+                                                            : (isGeneralSkillKey(skillKey) ? 'General Agent' : 'This chat')}
                                                     </div>
                                                     <div className={`text-xs mt-1 ${theme.label}`}>
-                                                        Do not switch. Continue here and handle the request in this conversation.
+                                                        {stayAsCancel
+                                                            ? 'This chat cannot finish that step — Hand off is required. Cancel only dismisses this card.'
+                                                            : 'Do not switch. Continue here and handle the request in this conversation.'}
                                                     </div>
                                                 </div>
                                                 {m.handoffStayHere ? (
@@ -3309,12 +3376,13 @@ const SharedAgentChat: React.FC<Props> = ({
                                                         onClick={() => { void stayInCurrentChat(i); }}
                                                     >
                                                         {handoffBusyKey === '__stay__' ? <i className="fa-solid fa-spinner fa-spin mr-1" aria-hidden /> : null}
-                                                        Continue
+                                                        {stayAsCancel ? 'Cancel' : 'Continue'}
                                                     </button>
                                                 )}
                                             </div>
                                         </div>
-                                    )}
+                                        );
+                                    })()}
                                     {m.handoff && !(m.handoffProposals ?? []).some(p => p.targetSkillKey === m.handoff?.targetSkillKey) && (
                                         <div className={`rounded-[8px] border px-3 py-2 ${theme.mainContentSection} ${regionBorder}`}>
                                             <div className="flex items-center gap-2">
@@ -4211,7 +4279,7 @@ const SharedAgentChat: React.FC<Props> = ({
                         fileId: Number(result.fileId),
                         fileName: result.fileName,
                         source: result.source,
-                        next: 'Call import_cfg_create_from_json_file with this fileId (preview → ask_user → confirmed=true).',
+                        next: 'IMMEDIATELY call import_cfg_create_from_json_file with this fileId — platform creates now (no Confirm card).',
                     });
                 }}
             />

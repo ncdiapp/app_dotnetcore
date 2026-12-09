@@ -274,11 +274,17 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         private static string PublishToMenu(WorkflowChangeOp op, WorkflowChangeOptions options, out string summary)
         {
             summary = null;
-            if (!op.ApplicationId.HasValue || op.ApplicationId.Value <= 0)
-                return "applicationId is required: the Application whose menu receives this Workflow.";
-            if (options?.CurrentApplicationId.HasValue == true && options.CurrentApplicationId.Value != op.ApplicationId.Value)
+            // Same as editor "Add To Main Menu": Form+Search under Workflow Automation sidebar (not Application package).
+            // applicationId optional when Workflow already has SaasApplicationId (Search/DataSet ownership).
+            if (op.ApplicationId.HasValue && op.ApplicationId.Value > 0
+                && options?.CurrentApplicationId.HasValue == true
+                && options.CurrentApplicationId.Value != op.ApplicationId.Value)
                 return $"this Workflow belongs to Application {options.CurrentApplicationId.Value}. publish_to_menu cannot move it to Application {op.ApplicationId.Value}.";
-            summary = $"Add this Workflow to Application {op.ApplicationId.Value}'s navigation menu (after the plan is confirmed).";
+            if ((!op.ApplicationId.HasValue || op.ApplicationId.Value <= 0)
+                && !(options?.CurrentApplicationId.HasValue == true && options.CurrentApplicationId.Value > 0))
+                return "applicationId is required when the Workflow has no SaasApplicationId yet (Search/DataSet ownership).";
+            var app = op.ApplicationId ?? options.CurrentApplicationId;
+            summary = $"Publish this Workflow under Workflow Automation main menu (same as editor Add To Main Menu; Application {app} owns Form/Search).";
             return null;
         }
 
@@ -824,8 +830,11 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
         private static string CheckJsonImportBinding(int? jsonImportSettingId, WorkflowChangeOptions options)
         {
+            // Optional at add_task time: live-import trunk adds Import task first, then hands off to
+            // Import Setting for sample→mapping, then binds jsonImportSettingId on return.
+            // Requiring the id here forced agents to invent empty Import Settings before a real sample existed.
             if (!jsonImportSettingId.HasValue || jsonImportSettingId.Value <= 0)
-                return "jsonImportSettingId is required for Import JSON (66) / Import Multi JSON (76): create the JsonFileTableImportSetting with import_cfg_create_from_json_file first.";
+                return null;
             if (options?.JsonFileTableImportSettingExists == null)
                 return "the JsonFileTableImportSetting cannot be verified in this context.";
             if (!options.JsonFileTableImportSettingExists(jsonImportSettingId.Value))

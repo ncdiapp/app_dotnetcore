@@ -1,6 +1,8 @@
 using System;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using App.BL.AIAgent.GenericAgent.ApiProvider;
 using App.BL.AIAgent.GenericAgent.Plugins;
 using App.BL.AIAgent.GenericAgent.WorkflowConfig;
 using APP.Components.EntityDto;
@@ -16,6 +18,14 @@ namespace App.BL.AIAgent.GenericAgent
     /// </summary>
     public static class SpecialistHandoffPlugin
     {
+        static readonly Regex SettingIdInText = new Regex(
+            @"settingParameterId\s*[=:#\s]\s*(\d+)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        static readonly Regex ImportChatScopeId = new Regex(
+            @"import:(?:json|api):(\d+)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
         public static async Task<string> ProposeSpecialistHandoff(
             string targetSkillKey,
             string reason,
@@ -29,6 +39,21 @@ namespace App.BL.AIAgent.GenericAgent
 
             var callerSkill = (context?.SkillKey ?? "").Trim();
             TryResolveCaller(context, out var sourceSkillKey, out var sourceSessionKey, out var sourceLabel);
+
+            // LLM often sets returnToCaller=true while also naming the next Specialist (e.g. app-builder).
+            // Prefer forward hand-off to that Specialist — do NOT treat it as Return.
+            var wantsExplicitSpecialist =
+                !string.IsNullOrWhiteSpace(targetSkillKey)
+                && !string.Equals(targetSkillKey, "caller", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(targetSkillKey, "return", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(targetSkillKey, "source", StringComparison.OrdinalIgnoreCase)
+                && !GeneralAgentConstants.IsGeneralAgentKey(targetSkillKey)
+                && (string.IsNullOrWhiteSpace(sourceSkillKey)
+                    || !string.Equals(targetSkillKey, sourceSkillKey, StringComparison.OrdinalIgnoreCase))
+                && (string.IsNullOrWhiteSpace(callerSkill)
+                    || !string.Equals(targetSkillKey, callerSkill, StringComparison.OrdinalIgnoreCase));
+            if (returnToCaller && wantsExplicitSpecialist)
+                returnToCaller = false;
 
             // Flow-tree: finish this branch → return to whoever opened this chat.
             if (returnToCaller
@@ -46,6 +71,14 @@ namespace App.BL.AIAgent.GenericAgent
                         "No caller recorded on this chat (missing sourceSessionKey). " +
                         "This chat was not opened via Hand-off, so there is nowhere to return. " +
                         "Summarize outcomes and wait, or propose a Specialist for a clear next trunk step.");
+
+                // Import Setting leaf must finish sample→mapping→staging before Return to Workflow/caller.
+                if (string.Equals(callerSkill, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                    || ImportConfigConstants.IsImportConfigKey(callerSkill))
+                {
+                    var gate = TryRefuseImportReturnBeforeSettingReady(context, seedGoal, reason);
+                    if (gate != null) return gate;
+                }
 
                 return await EmitReturnProposalAsync(
                     sourceSkillKey,
@@ -76,6 +109,19 @@ namespace App.BL.AIAgent.GenericAgent
             {
                 var gate = TryRefuseWorkflowToImportWithoutImportTask(context);
                 if (gate != null) return gate;
+                gate = TryRefuseWorkflowToImportWhenAlreadyBound(context);
+                if (gate != null) return gate;
+            }
+
+            // After Import Setting return: bind setting + FilePath before App Builder Forms.
+            // After Forms already returned: do not re-open App Builder (empty ping-pong).
+            if (string.Equals(callerSkill, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(targetSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase))
+            {
+                var gate = TryRefuseWorkflowToAppBuilderBeforeImportBound(context);
+                if (gate != null) return gate;
+                gate = TryRefuseWorkflowToAppBuilderWhenFormsAlreadyDone(context);
+                if (gate != null) return gate;
             }
 
             var dsId = context?.DataSourceId ?? 0;
@@ -91,6 +137,9 @@ namespace App.BL.AIAgent.GenericAgent
             if (!string.IsNullOrWhiteSpace(seedGoal))
                 fullReason = reason + " | Goal: " + (seedGoal.Length > 400 ? seedGoal.Substring(0, 400) : seedGoal);
 
+            // Workflow cannot do Import Setting / App Builder work in-chat — Stay must be Cancel, not "continue here".
+            var stayAsCancel = IsRequiredSpecialistHandoff(callerSkill, agent.SkillKey);
+
             var payload = new JObject
             {
                 ["targetSkillKey"] = agent.SkillKey,
@@ -98,7 +147,8 @@ namespace App.BL.AIAgent.GenericAgent
                 ["reason"] = fullReason.Length > 500 ? fullReason.Substring(0, 500) : fullReason,
                 ["description"] = agent.Description ?? "",
                 ["sourceSkillKey"] = string.IsNullOrWhiteSpace(callerSkill) ? null : callerSkill,
-                ["returnToCaller"] = false
+                ["returnToCaller"] = false,
+                ["stayAsCancel"] = stayAsCancel
             };
 
             await EmitProposalAsync(payload, "Handoff proposed: " + name, context).ConfigureAwait(false);
@@ -108,13 +158,47 @@ namespace App.BL.AIAgent.GenericAgent
                 ["ok"] = true,
                 ["proposed"] = true,
                 ["returnToCaller"] = false,
+                ["stayAsCancel"] = stayAsCancel,
                 ["targetSkillKey"] = agent.SkillKey,
                 ["targetName"] = name,
-                ["next"] =
-                    "Shown a Hand-off card. STOP this turn — wait for the user. " +
-                    "If they click Hand off, a new app tab opens that Specialist. " +
-                    "If they stay here, explain this agent cannot complete that work with its tools."
+                ["next"] = stayAsCancel
+                    ? ("Shown a Hand-off card. STOP this turn — wait for the user. " +
+                       "They must click Hand off (this agent cannot finish that work here). Cancel dismisses the card only.")
+                    : ("Shown a Hand-off card. STOP this turn — wait for the user. " +
+                       "If they click Hand off, a new app tab opens that Specialist. " +
+                       "If they stay here, explain this agent cannot complete that work with its tools.")
             }.ToString(Newtonsoft.Json.Formatting.None);
+        }
+
+        /// <summary>
+        /// Handoffs where staying in the caller chat cannot complete the work — UI shows Cancel, not Continue.
+        /// </summary>
+        static bool IsRequiredSpecialistHandoff(string callerSkill, string targetSkillKey)
+        {
+            var caller = (callerSkill ?? "").Trim();
+            var target = (targetSkillKey ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(caller) || string.IsNullOrWhiteSpace(target)) return false;
+
+            // Workflow trunk → Import Setting / App Builder: must open that Specialist.
+            if (string.Equals(caller, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.Equals(target, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (string.Equals(target, "app-builder", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            // Import Setting → App Builder / Workflow when leaf cannot do Forms or live path alone.
+            if (string.Equals(caller, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                || ImportConfigConstants.IsImportConfigKey(caller))
+            {
+                if (string.Equals(target, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (string.Equals(target, "app-builder", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            return false;
         }
 
         private static async Task<string> EmitReturnProposalAsync(
@@ -147,7 +231,9 @@ namespace App.BL.AIAgent.GenericAgent
                 ["reason"] = fullReason.Length > 500 ? fullReason.Substring(0, 500) : fullReason,
                 ["description"] = "Return to the chat that opened this branch and continue the original trunk plan.",
                 ["sourceSkillKey"] = string.IsNullOrWhiteSpace(callerSkill) ? null : callerSkill,
-                ["returnToCaller"] = true
+                ["returnToCaller"] = true,
+                // UI: show only Return — no Cancel/Stay card (dismiss does nothing useful after branch done).
+                ["hideStay"] = true
             };
 
             await EmitProposalAsync(payload, "Return proposed: " + name, context).ConfigureAwait(false);
@@ -181,6 +267,8 @@ namespace App.BL.AIAgent.GenericAgent
 
         /// <summary>
         /// Caller identity is stamped on the first Hand-off seed message (sourceAgent / sourceSessionKey).
+        /// Skips branch-return stamps (Returned from Import Setting …) so a completed leaf is never
+        /// mistaken for the trunk caller — otherwise Workflow → App Builder can show Import Setting.
         /// </summary>
         internal static bool TryResolveCaller(
             AgentToolContext context,
@@ -206,11 +294,18 @@ namespace App.BL.AIAgent.GenericAgent
             if (messages == null || messages.Count == 0)
                 return false;
 
+            // Prefer the earliest real hand-off opener; NEVER use branchReturn stamps as caller.
+            // After Import Setting returns, those stamps point at Import — treating them as caller
+            // makes Workflow show "Return to Import Setting" instead of binding the Import task.
             foreach (var m in messages)
             {
                 if (m == null) continue;
                 var sess = (m.Value<string>("sourceSessionKey") ?? m.Value<string>("SourceSessionKey") ?? "").Trim();
                 if (string.IsNullOrWhiteSpace(sess)) continue;
+                var isBranchReturn = m.Value<bool?>("branchReturn") == true
+                    || m.Value<bool?>("BranchReturn") == true;
+                if (isBranchReturn) continue;
+
                 var agent = (m.Value<string>("sourceAgent") ?? m.Value<string>("SourceAgent") ?? "").Trim();
                 sourceSessionKey = sess;
                 sourceSkillKey = NormalizeCallerSkillKey(agent);
@@ -238,6 +333,191 @@ namespace App.BL.AIAgent.GenericAgent
             if (agent != null)
                 return string.IsNullOrWhiteSpace(agent.DisplayName) ? agent.SkillKey : agent.DisplayName.Trim();
             return string.IsNullOrWhiteSpace(rawAgent) ? skillKey : rawAgent.Trim();
+        }
+
+        /// <summary>
+        /// Import Setting → returnToCaller only after a real setting exists with sample + mapping + staging tables.
+        /// Prevents bouncing back to Workflow mid-create (pending confirm / no file / empty shell).
+        /// </summary>
+        static string TryRefuseImportReturnBeforeSettingReady(
+            AgentToolContext context,
+            string seedGoal,
+            string reason)
+        {
+            if (HasPendingAskUser(context))
+            {
+                return ApiJsonFail(
+                    "REFUSED: cannot returnToCaller yet — there is a pending ask_user (Confirm create / mapping / pick sample). " +
+                    "Finish that confirmation first: pick sample → create_from_json_file(fileId) (auto-creates, no Confirm card) → " +
+                    "propose/apply mapping → import_cfg_ensure_tables. Only then returnToCaller with settingParameterId in seedGoal.");
+            }
+
+            if (!TryResolveImportSettingId(context, seedGoal, reason, out var id, out var how))
+            {
+                return ApiJsonFail(
+                    "REFUSED: cannot returnToCaller yet — Import Setting branch is incomplete (no settingParameterId). " +
+                    "Do NOT bounce to Workflow mid-create. " +
+                    "Continue: import_cfg_pick_json_sample → create_from_json_file(fileId) → propose/apply mapping → " +
+                    "import_cfg_ensure_tables, then propose_specialist_handoff(returnToCaller=true, " +
+                    "seedGoal=settingParameterId=<id> + tables + remaining trunk).");
+            }
+
+            var check = ImportSettingConfigBL.EvaluateBranchReady(id);
+            if (check.Ok) return null;
+
+            return ApiJsonFail(
+                "REFUSED: Import Setting branch incomplete (settingParameterId=" + id + " via " + how + "): " +
+                check.Reason + ". " +
+                "Stay on Import Setting Agent — finish create/mapping/ensure_tables, then returnToCaller. " +
+                "Do NOT hand off back to Workflow until GeneratedTableNameList is populated.");
+        }
+
+        static bool HasPendingAskUser(AgentToolContext context)
+        {
+            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey))
+                return false;
+            var userId = context.UserId;
+            var dsId = context.DataSourceId;
+            var skill = (context.SkillKey ?? "").Trim();
+            if (userId <= 0 || string.IsNullOrWhiteSpace(skill))
+                return false;
+
+            var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                context.ChatSessionKey.Trim(), skill, userId, dsId);
+            var messages = detail?.Messages;
+            if (messages == null || messages.Count == 0)
+                return false;
+
+            for (var i = messages.Count - 1; i >= 0; i--)
+            {
+                var m = messages[i];
+                if (m == null) continue;
+                var role = (m.Value<string>("role") ?? "").Trim();
+                if (!string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var pending = m["pendingAskUser"] ?? m["PendingAskUser"];
+                return pending != null && pending.Type != JTokenType.Null;
+            }
+            return false;
+        }
+
+        static bool TryResolveImportSettingId(
+            AgentToolContext context,
+            string seedGoal,
+            string reason,
+            out int settingParameterId,
+            out string source)
+        {
+            settingParameterId = 0;
+            source = "";
+
+            if (TryParseSettingId(seedGoal, out settingParameterId))
+            {
+                source = "seedGoal";
+                return true;
+            }
+            if (TryParseSettingId(reason, out settingParameterId))
+            {
+                source = "reason";
+                return true;
+            }
+
+            var chatKey = (context?.ChatSessionKey ?? "").Trim();
+            if (!string.IsNullOrWhiteSpace(chatKey))
+            {
+                var m = ImportChatScopeId.Match(chatKey);
+                if (m.Success && int.TryParse(m.Groups[1].Value, out settingParameterId) && settingParameterId > 0)
+                {
+                    source = "chatSessionKey";
+                    return true;
+                }
+            }
+
+            if (TryFindSettingIdInSessionToolSteps(context, out settingParameterId))
+            {
+                source = "session toolSteps";
+                return true;
+            }
+
+            return false;
+        }
+
+        static bool TryParseSettingId(string text, out int id)
+        {
+            id = 0;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            var m = SettingIdInText.Match(text);
+            if (!m.Success) return false;
+            return int.TryParse(m.Groups[1].Value, out id) && id > 0;
+        }
+
+        static bool TryFindSettingIdInSessionToolSteps(AgentToolContext context, out int id)
+        {
+            id = 0;
+            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey))
+                return false;
+            var userId = context.UserId;
+            var dsId = context.DataSourceId;
+            var skill = (context.SkillKey ?? "").Trim();
+            if (userId <= 0 || string.IsNullOrWhiteSpace(skill))
+                return false;
+
+            var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                context.ChatSessionKey.Trim(), skill, userId, dsId);
+            var messages = detail?.Messages;
+            if (messages == null || messages.Count == 0)
+                return false;
+
+            // Prefer latest successful create / ensure over get.
+            for (var i = messages.Count - 1; i >= 0; i--)
+            {
+                var msg = messages[i];
+                if (msg == null) continue;
+                var steps = msg["toolSteps"] as JArray ?? msg["ToolSteps"] as JArray;
+                if (steps == null) continue;
+                for (var s = steps.Count - 1; s >= 0; s--)
+                {
+                    var step = steps[s] as JObject;
+                    if (step == null) continue;
+                    var tool = (step.Value<string>("toolName") ?? step.Value<string>("ToolName") ?? "").Trim();
+                    if (!IsImportOutcomeTool(tool)) continue;
+                    var successTok = step["isSuccess"] ?? step["IsSuccess"];
+                    if (successTok != null && successTok.Type == JTokenType.Boolean && !successTok.Value<bool>())
+                        continue;
+                    var raw = (step.Value<string>("result") ?? step.Value<string>("Result") ?? "").Trim();
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    try
+                    {
+                        var jo = JObject.Parse(raw);
+                        var okTok = jo["ok"] ?? jo["created"] ?? jo["updated"];
+                        if (okTok != null && okTok.Type == JTokenType.Boolean && !okTok.Value<bool>())
+                            continue;
+                        var sid = jo.Value<int?>("settingParameterId") ?? jo.Value<int?>("SettingParameterId");
+                        if (sid.HasValue && sid.Value > 0)
+                        {
+                            id = sid.Value;
+                            return true;
+                        }
+                    }
+                    catch
+                    {
+                        // ignore non-JSON tool results
+                    }
+                }
+            }
+            return false;
+        }
+
+        static bool IsImportOutcomeTool(string toolName)
+        {
+            if (string.IsNullOrWhiteSpace(toolName)) return false;
+            // Only write/outcome tools count — not get_* (avoids returning on an old unrelated setting id).
+            return string.Equals(toolName, "import_cfg_create_from_json_file", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(toolName, "import_cfg_create_from_api", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(toolName, "import_cfg_ensure_tables", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(toolName, "import_cfg_apply_mapping_patch", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(toolName, "import_cfg_test_import", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(toolName, "import_cfg_reset_from_sample", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -271,6 +551,199 @@ namespace App.BL.AIAgent.GenericAgent
                 "Call workflow_plan_configuration with add_task actionType 66|76|71, then workflow_apply_configuration_plan, " +
                 "then request_workflow_reload / workflow_open so the left Tasks tree shows it. " +
                 "Only then propose_specialist_handoff(app-import-configurator). Do not plan-without-apply.");
+        }
+
+        /// <summary>
+        /// After Import Setting already returned and Import tasks are bound (+ FilePath), do not open Import again.
+        /// Next trunk step is App Builder (Forms) or finish — never re-propose app-import-configurator.
+        /// </summary>
+        static string TryRefuseWorkflowToImportWhenAlreadyBound(AgentToolContext context)
+        {
+            if (!WorkflowConfigPlugin.TryResolveWorkflow(context, null, out var tid, out var dto, out _))
+                return null;
+
+            var commands = dto?.CommandActionList;
+            if (commands == null || commands.Count == 0) return null;
+
+            var anyBound = false;
+            foreach (var c in commands)
+            {
+                if (c == null) continue;
+                var attr = c.ActionAttribute;
+                if (c.ActionType == WorkflowContractCatalog.JsonImportActionType
+                    || c.ActionType == WorkflowContractCatalog.MultiJsonImportActionType)
+                {
+                    var id = attr?.JsonImportSettingId;
+                    var path = (attr?.FilePath ?? "").Trim();
+                    if (id.HasValue && id.Value > 0
+                        && !string.IsNullOrWhiteSpace(path)
+                        && !string.Equals(path, "pending", StringComparison.OrdinalIgnoreCase))
+                        anyBound = true;
+                }
+                else if (c.ActionType == WorkflowContractCatalog.ExcelImportActionType
+                         || c.ActionType == WorkflowContractCatalog.MultiExcelImportActionType)
+                {
+                    var id = attr?.ExcelImportSettingId;
+                    var path = (attr?.FilePath ?? "").Trim();
+                    if (id.HasValue && id.Value > 0
+                        && !string.IsNullOrWhiteSpace(path)
+                        && !string.Equals(path, "pending", StringComparison.OrdinalIgnoreCase))
+                        anyBound = true;
+                }
+                else if (c.ActionType == WorkflowContractCatalog.RestApiImportActionType)
+                {
+                    var id = attr?.RestApiDbImportSettingId;
+                    if (id.HasValue && id.Value > 0) anyBound = true;
+                }
+            }
+
+            if (!anyBound) return null;
+
+            var formsDone = false;
+            try
+            {
+                if (context != null && !string.IsNullOrWhiteSpace(context.ChatSessionKey) && context.UserId > 0)
+                {
+                    var skill = string.IsNullOrWhiteSpace(context.SkillKey)
+                        ? UniversalTrunkPlanBL.WorkflowSkillKey
+                        : context.SkillKey.Trim();
+                    var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                        context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
+                    var plan = UniversalTrunkPlanBL.TryFindLatest(detail?.Messages);
+                    formsDone = UniversalTrunkPlanBL.AppBuilderFormsAlreadyCompleted(plan);
+                }
+            }
+            catch { /* non-blocking */ }
+
+            return ApiJsonFail(
+                "REFUSED: Import Setting branch is already done on Workflow " + tid
+                + " (Import task has setting id + FilePath). Do NOT propose_specialist_handoff(app-import-configurator) again. "
+                + (formsDone
+                    ? "Forms/App Builder already completed — summarize and finish unless the user asks for more."
+                    : "If the trunk still needs Forms: propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false); otherwise finish."));
+        }
+
+        /// <summary>
+        /// After App Builder Forms returned / trunk past Forms: refuse empty re-handoff to App Builder.
+        /// </summary>
+        static string TryRefuseWorkflowToAppBuilderWhenFormsAlreadyDone(AgentToolContext context)
+        {
+            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
+                return null;
+
+            try
+            {
+                var skill = string.IsNullOrWhiteSpace(context.SkillKey)
+                    ? UniversalTrunkPlanBL.WorkflowSkillKey
+                    : context.SkillKey.Trim();
+                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                    context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
+                var plan = UniversalTrunkPlanBL.TryFindLatest(detail?.Messages);
+                if (UniversalTrunkPlanBL.AppBuilderFormsAlreadyCompleted(plan))
+                {
+                    return ApiJsonFail(
+                        "REFUSED: App Builder Forms step is already complete on this trunk. "
+                        + "Do NOT propose_specialist_handoff(app-builder) again (causes empty Hand off ping-pong). "
+                        + "Summarize outcomes and finish unless the user asks for more work.");
+                }
+
+                // Recent return stamp even if plan pointer lagged.
+                if (detail?.Messages != null)
+                {
+                    for (var i = detail.Messages.Count - 1; i >= 0 && i >= detail.Messages.Count - 12; i--)
+                    {
+                        var m = detail.Messages[i];
+                        if (m == null) continue;
+                        var c = (m.Value<string>("content") ?? "").Trim();
+                        if (c.Length == 0) continue;
+                        var lower = c.ToLowerInvariant();
+                        if (lower.IndexOf("returned from", StringComparison.Ordinal) < 0) continue;
+                        if (lower.IndexOf("app builder", StringComparison.Ordinal) >= 0
+                            || lower.IndexOf("app-builder", StringComparison.Ordinal) >= 0)
+                        {
+                            return ApiJsonFail(
+                                "REFUSED: chat already has Returned from App Builder (Forms branch complete). "
+                                + "Do NOT hand off to App Builder again. Finish the trunk / tell the user it is done.");
+                        }
+                        // A newer non-App-Builder return means Forms is not the latest — stop scanning.
+                        break;
+                    }
+                }
+            }
+            catch
+            {
+                return null;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Workflow → App Builder only after Import file tasks have a real setting id + FilePath
+        /// (live-import trunk bind step). API Import (71) needs RestApiDbImportSettingId only.
+        /// </summary>
+        static string TryRefuseWorkflowToAppBuilderBeforeImportBound(AgentToolContext context)
+        {
+            if (!WorkflowConfigPlugin.TryResolveWorkflow(context, null, out var tid, out var dto, out var err))
+            {
+                // No workflow bound — allow App Builder (may be Forms-only trunk).
+                return null;
+            }
+
+            var commands = dto?.CommandActionList;
+            if (commands == null || commands.Count == 0) return null;
+
+            var importFileTasks = commands.Where(c =>
+                c?.ActionType == WorkflowContractCatalog.JsonImportActionType
+                || c?.ActionType == WorkflowContractCatalog.MultiJsonImportActionType
+                || c?.ActionType == WorkflowContractCatalog.ExcelImportActionType
+                || c?.ActionType == WorkflowContractCatalog.MultiExcelImportActionType).ToList();
+
+            var apiImportTasks = commands.Where(c =>
+                c?.ActionType == WorkflowContractCatalog.RestApiImportActionType).ToList();
+
+            // No import tasks on this Workflow → Forms handoff is fine.
+            if (importFileTasks.Count == 0 && apiImportTasks.Count == 0)
+                return null;
+
+            foreach (var c in importFileTasks)
+            {
+                var attr = c.ActionAttribute;
+                var isJson = c.ActionType == WorkflowContractCatalog.JsonImportActionType
+                    || c.ActionType == WorkflowContractCatalog.MultiJsonImportActionType;
+                var settingId = isJson
+                    ? attr?.JsonImportSettingId
+                    : attr?.ExcelImportSettingId;
+                var filePath = (attr?.FilePath ?? "").Trim();
+                var pathOk = !string.IsNullOrWhiteSpace(filePath)
+                    && !string.Equals(filePath, "pending", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(filePath, "placeholder", StringComparison.OrdinalIgnoreCase);
+
+                if (!settingId.HasValue || settingId.Value <= 0 || !pathOk)
+                {
+                    return ApiJsonFail(
+                        "REFUSED: cannot hand off to App Builder yet on Workflow " + tid + ". " +
+                        "Finish Bind Import Setting + live FilePath first: " +
+                        "workflow_config_one_task with jsonImportSettingId/excelImportSettingId from Import Setting return, " +
+                        "then FilePath gate (ask_user source type → path/picker → apply). " +
+                        "Import task still missing setting id and/or a real FilePath" +
+                        (string.IsNullOrWhiteSpace(err) ? "." : " (" + err + ").") +
+                        " Do NOT jump to Forms while JsonImportSettingId is 0 or FilePath is empty/placeholder.");
+                }
+            }
+
+            foreach (var c in apiImportTasks)
+            {
+                var restId = c.ActionAttribute?.RestApiDbImportSettingId;
+                if (!restId.HasValue || restId.Value <= 0)
+                {
+                    return ApiJsonFail(
+                        "REFUSED: cannot hand off to App Builder yet on Workflow " + tid + ". " +
+                        "Bind restApiDbImportSettingId on the API Import task (71) first, then Forms.");
+                }
+            }
+
+            return null;
         }
 
         static string ApiJsonFail(string error) =>

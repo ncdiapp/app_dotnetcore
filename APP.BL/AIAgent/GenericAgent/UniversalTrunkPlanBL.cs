@@ -251,14 +251,17 @@ namespace App.BL.AIAgent.GenericAgent
                     new TrunkPlanStep
                     {
                         Index = 2,
-                        Title = "Return to Workflow Builder Agent",
+                        Title = "Bind Import Setting + live FilePath + publish menu",
                         Detail = "Bind settingParameterId on the Import task; then mandatory FilePath gate: " +
                             "ask_user source type (server folder/file, URL, FTP folder/file, App File MGT folder/file) → " +
-                            "pick App File/Folder or type path/URL → workflow_config_one_task filePath; apply; reload.",
+                            "pick App File/Folder or type path/URL → workflow_config_one_task filePath; " +
+                            "platform auto-publishes Add To Main Menu under Workflow Automation.",
                         OwnerSkillKey = WorkflowSkillKey,
                         OwnerName = WorkflowConfigConstants.DisplayName,
-                        DoneWhen = "Import task bound + FilePath set via user interaction; ready to run live data.",
-                        Kind = "return"
+                        DoneWhen = "Import task bound + FilePath set; Workflow published under Workflow Automation menu.",
+                        // Kind=trunk (NOT return): AdvanceAfterBranchReturn must LAND here after Import Setting returns.
+                        // Kind=return was auto-skipped and jumped straight to Forms / App Builder.
+                        Kind = "trunk"
                     }
                 }
             };
@@ -382,6 +385,77 @@ namespace App.BL.AIAgent.GenericAgent
         /// <summary>
         /// After a Specialist returns: advance past the completed specialist (+ following return node).
         /// </summary>
+        /// <summary>
+        /// After Workflow bind + FilePath (+ publish): advance past the trunk bind step
+        /// onto Forms (app-builder) or Done so the UI Current marker moves and handoff can fire.
+        /// </summary>
+        public static TrunkPlan AdvancePastBindFilePathStep(TrunkPlan plan)
+        {
+            if (plan?.Steps == null || plan.Steps.Count == 0) return plan;
+            var clone = Clone(plan);
+            var cur = Math.Max(0, clone.CurrentStepIndex);
+            var match = -1;
+            for (var i = cur; i < clone.Steps.Count; i++)
+            {
+                var s = clone.Steps[i];
+                if (s == null) continue;
+                if (!string.Equals(s.Kind, "trunk", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!string.Equals(s.OwnerSkillKey, WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var title = (s.Title ?? "") + " " + (s.Detail ?? "");
+                if (title.IndexOf("FilePath", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("Bind Import", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("publish menu", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    match = i;
+                    break;
+                }
+            }
+            if (match < 0
+                && cur < clone.Steps.Count
+                && string.Equals(clone.Steps[cur].Kind, "trunk", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(clone.Steps[cur].OwnerSkillKey, WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                match = cur;
+            if (match < 0) return clone;
+
+            var next = match + 1;
+            if (next > clone.Steps.Count) next = clone.Steps.Count;
+            clone.CurrentStepIndex = next;
+            return clone;
+        }
+
+        /// <summary>True when the current (or next) step is App Builder Forms.</summary>
+        public static bool NextStepIsAppBuilderForms(TrunkPlan plan)
+        {
+            if (plan?.Steps == null || plan.Steps.Count == 0) return false;
+            var cur = Math.Max(0, plan.CurrentStepIndex);
+            if (cur >= plan.Steps.Count) return false;
+            var s = plan.Steps[cur];
+            return s != null
+                && string.Equals(s.OwnerSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// True when the trunk already advanced past the App Builder Forms specialist
+        /// (Current on Done/finish or beyond the last app-builder step).
+        /// </summary>
+        public static bool AppBuilderFormsAlreadyCompleted(TrunkPlan plan)
+        {
+            if (plan?.Steps == null || plan.Steps.Count == 0) return false;
+            var lastBuilder = -1;
+            for (var i = 0; i < plan.Steps.Count; i++)
+            {
+                var s = plan.Steps[i];
+                if (s == null) continue;
+                if (!string.Equals(s.OwnerSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                lastBuilder = i;
+            }
+            if (lastBuilder < 0) return false;
+            return Math.Max(0, plan.CurrentStepIndex) > lastBuilder;
+        }
+
         public static TrunkPlan AdvanceAfterBranchReturn(TrunkPlan plan, string completedBranchSkillKey)
         {
             if (plan?.Steps == null || plan.Steps.Count == 0) return plan;
@@ -408,12 +482,33 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             var next = match + 1;
+            // Skip only passive "resume caller" markers (General Agent return).
+            // Do NOT skip Workflow-owned trunk work disguised as Kind=return (bind setting + FilePath).
             if (next < clone.Steps.Count
-                && string.Equals(clone.Steps[next].Kind, "return", StringComparison.OrdinalIgnoreCase))
+                && string.Equals(clone.Steps[next].Kind, "return", StringComparison.OrdinalIgnoreCase)
+                && IsPassiveReturnMarker(clone.Steps[next]))
                 next++;
             if (next > clone.Steps.Count) next = clone.Steps.Count;
             clone.CurrentStepIndex = next;
             return clone;
+        }
+
+        /// <summary>
+        /// True for "Return to General Agent" style markers that have no trunk work of their own.
+        /// False when Workflow (or another specialist) must still execute bind/FilePath/etc. on that step.
+        /// </summary>
+        static bool IsPassiveReturnMarker(TrunkPlanStep step)
+        {
+            if (step == null) return true;
+            var owner = (step.OwnerSkillKey ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(owner)) return true;
+            if (string.Equals(owner, WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (string.Equals(owner, ImportSkillKey, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (string.Equals(owner, "app-builder", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return GeneralAgentConstants.IsGeneralAgentKey(owner);
         }
 
         public static string FormatRemaining(TrunkPlan plan)

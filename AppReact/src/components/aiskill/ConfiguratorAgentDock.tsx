@@ -13,22 +13,79 @@ import { useAlertConfirm } from '../common/AlertConfirmProvider';
 import { genericAgentSvc } from '../../webapi/genericAgentSvc';
 import { FORM_CONFIG_SKILL_KEY, buildFormConfigContext } from '../formMgt/FormAgent/formConfigHost';
 import AgentUiChatHost from './AgentUiChatHost';
-import { consumeWorkflowConfigChatHandoff } from './workflowConfigChatHandoff';
+import {
+  consumeWorkflowConfigChatHandoff,
+  peekWorkflowConfigChatHandoff,
+} from './workflowConfigChatHandoff';
 
 export const SEARCH_VIEW_CONFIG_SKILL_KEY = 'app-search-view-config';
 export const WORKFLOW_CONFIG_SKILL_KEY = 'app-workflow-configurator';
 
-/** After Agent Management → editor handoff via workflow_open. */
-const WORKFLOW_EDITOR_AUTO_CONTINUE =
+/** After Agent Management → editor handoff via workflow_open / Import Setting Return. */
+const WORKFLOW_EDITOR_AUTO_CONTINUE_IMPORT_RETURN =
   'The Workflow editor is open on the left — keep configuring beside the task tree. ' +
   'Do not re-ask for the same trunk-plan approval. ' +
-  'If this chat just received Returned from Import Setting (branch complete) with settingParameterId: ' +
-  'bind that id on the Import-type task, then MANDATORY FilePath gate: ask_user source type ' +
+  'This chat just received Returned from Import Setting (branch complete): ' +
+  'platform often already bound jsonImportSettingId — call request_workflow_reload so File / Import Settings shows it. ' +
+  'If JsonImportSettingId is still 0, workflow_config_one_task optionsJson={jsonImportSettingId} immediately. ' +
+  'Then MANDATORY FilePath gate: ask_user source type ' +
   '(server folder/file, file URL, FTP folder/file, App File MGT folder/file) → ' +
   'workflow_pick_live_import_source for App File/Folder OR ask_user text for path/URL/FTP → ' +
-  'workflow_config_one_task filePath (+ ftp creds if needed), apply, request_workflow_reload. ' +
-  'Never invent FilePath. Do NOT hand off to Import Setting again. Then Forms if the trunk asks, else finish. ' +
+  'workflow_config_one_task filePath (+ ftp creds if needed), request_workflow_reload. ' +
+  'Never invent FilePath. ✗ FORBIDDEN: propose returnToCaller or hand off Import Setting again. ' +
+  'After bind+FilePath(+publish): platform advances trunk and AUTO-PROPOSES App Builder Hand off when Forms is next — STOP and wait for Hand off; do not stop with Done without that card. ' +
   'Otherwise if Tasks has only a root Composition (no Import-type child 66/76/71): add_task Import-type, apply, reload, then hand off Import Setting (returnToCaller).';
+
+/** After App Builder Forms Return — finish; do not empty-handoff back to App Builder. */
+const WORKFLOW_EDITOR_AUTO_CONTINUE_APP_BUILDER_RETURN =
+  'The Workflow editor is open on the left. ' +
+  'This chat just received Returned from App Builder (Forms branch complete). ' +
+  '✗ FORBIDDEN: propose_specialist_handoff(app-builder) again — Forms is done (empty Hand off ping-pong). ' +
+  '✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again. ' +
+  '✗ FORBIDDEN: re-run Import Setting bind / FilePath gate as if Import just returned. ' +
+  'If remaining trunk is Done / all steps complete: briefly summarize and finish. Wait for the user.';
+
+const WORKFLOW_EDITOR_AUTO_CONTINUE_GENERIC =
+  'The Workflow editor is open on the left — keep configuring beside the task tree. ' +
+  'Do not re-ask for the same trunk-plan approval. ' +
+  'Resume only the next remaining trunk step. Do not re-do completed Import Setting or App Builder branches.';
+
+function pickWorkflowEditorAutoContinue(
+  messages: Array<{ role?: string; content?: unknown }> | null | undefined,
+): string {
+  if (messages && messages.length > 0) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const c = typeof messages[i]?.content === 'string' ? String(messages[i].content) : '';
+      if (!c || c.toLowerCase().indexOf('returned from') < 0) continue;
+      const head = c.slice(0, 120).toLowerCase();
+      if (head.indexOf('app builder') >= 0 || head.indexOf('app-builder') >= 0) {
+        return WORKFLOW_EDITOR_AUTO_CONTINUE_APP_BUILDER_RETURN;
+      }
+      if (head.indexOf('import setting') >= 0 || head.indexOf('app-import-configurator') >= 0) {
+        return WORKFLOW_EDITOR_AUTO_CONTINUE_IMPORT_RETURN;
+      }
+      break;
+    }
+  }
+  return WORKFLOW_EDITOR_AUTO_CONTINUE_GENERIC;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** True when LoadChat has a real user turn or handoff card (not empty / welcome-only). */
+function chatHasTranscript(messages: Array<{ role?: string; content?: unknown; handoffProposals?: unknown; HandoffProposals?: unknown; handoff?: unknown; Handoff?: unknown }> | null | undefined): boolean {
+  if (!messages || messages.length === 0) return false;
+  for (const m of messages) {
+    if (!m) continue;
+    const role = String(m.role || '').toLowerCase();
+    const content = typeof m.content === 'string' ? m.content.trim() : String(m.content ?? '').trim();
+    if (role === 'user' && content && content.toLowerCase() !== '[session_start]') return true;
+    const proposals = m.handoffProposals ?? m.HandoffProposals;
+    if (Array.isArray(proposals) && proposals.length > 0) return true;
+    if (m.handoff || m.Handoff) return true;
+  }
+  return false;
+}
 
 type DirtyGateProps = {
   isDirty?: boolean;
@@ -117,43 +174,68 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
 
   useEffect(() => {
     let cancelled = false;
-    setChatKey(null);
     setError(null);
-    setAutoContinueMessage(null);
     (async () => {
       try {
         if (props.kind === 'workflow') {
-          const handoff = consumeWorkflowConfigChatHandoff();
-          const continued = continueChatKeyProp || (handoff.chatKey || '').trim();
+          // Peek first (do not consume yet) — Strict Mode / remount must still see the handoff key.
+          const peeked = peekWorkflowConfigChatHandoff();
+          const continued = continueChatKeyProp || (peeked.chatKey || '').trim();
+          const wantAuto = !!(continueChatKeyProp || peeked.autoContinue);
           const wfId = Number(props.workflowTransactionId) || 0;
-          // List/unbound continue key → editor-bound key so Import Return opens dock (2), not Agent chat (1).
-          if (continued && wfId > 0) {
-            const m = /^workflow-config:\d+:(\d+):/i.exec(continued);
-            const continuedWfId = m ? Number(m[1]) : -1;
-            if (continuedWfId !== wfId) {
-              const editorKey = await genericAgentSvc.EnsureWorkflowConfigChat(
-                wfId,
-                props.scope,
-                continued,
-              );
-              if (!cancelled) {
-                setChatKey(editorKey || continued);
-                if (continueChatKeyProp || handoff.autoContinue) {
-                  setAutoContinueMessage(WORKFLOW_EDITOR_AUTO_CONTINUE);
-                }
-              }
-              return;
-            }
-          }
+
           if (continued) {
+            // Bind the source transcript immediately (same as Import dock) so chat does not
+            // flash empty welcome while Ensure/copy races CancelRun persist (~300ms).
+            let autoMsg: string | null = null;
+            if (wantAuto) {
+              try {
+                const loadedFirst = await genericAgentSvc.LoadChat(WORKFLOW_CONFIG_SKILL_KEY, continued);
+                autoMsg = pickWorkflowEditorAutoContinue(loadedFirst?.Messages);
+              } catch {
+                autoMsg = WORKFLOW_EDITOR_AUTO_CONTINUE_GENERIC;
+              }
+            }
             if (!cancelled) {
               setChatKey(continued);
-              if (continueChatKeyProp || handoff.autoContinue) {
-                setAutoContinueMessage(WORKFLOW_EDITOR_AUTO_CONTINUE);
-              }
+              setAutoContinueMessage(autoMsg);
             }
+
+            const m = /^workflow-config:\d+:(\d+):/i.exec(continued);
+            const continuedWfId = m ? Number(m[1]) : -1;
+            // List/unbound continue key → editor-bound key (Import Return opens dock, not Agent chat).
+            if (continuedWfId !== wfId && wfId > 0) {
+              let editorKey: string | null = null;
+              for (let i = 0; i < 10 && !cancelled; i++) {
+                editorKey = await genericAgentSvc.EnsureWorkflowConfigChat(
+                  wfId,
+                  props.scope,
+                  continued,
+                );
+                if (!editorKey) break;
+                const loaded = await genericAgentSvc.LoadChat(WORKFLOW_CONFIG_SKILL_KEY, editorKey);
+                if (wantAuto && !cancelled) {
+                  setAutoContinueMessage(pickWorkflowEditorAutoContinue(loaded?.Messages));
+                }
+                if (chatHasTranscript(loaded?.Messages) || i === 9) break;
+                await sleep(350);
+              }
+              if (!cancelled && editorKey && editorKey !== continued) {
+                setChatKey(editorKey);
+              }
+              consumeWorkflowConfigChatHandoff();
+              return;
+            }
+
+            consumeWorkflowConfigChatHandoff();
             return;
           }
+        }
+
+        // Fresh dock (no continue handoff): clear then Ensure empty/new session.
+        if (!cancelled) {
+          setChatKey(null);
+          setAutoContinueMessage(null);
         }
         const key =
           props.kind === 'search'
@@ -235,6 +317,10 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
   }, [props]);
 
   const handleHostTool = useCallback(async (toolName: string, _args: any) => {
+    if (toolName === 'request_sidebar_menu_reload') {
+      // Handled in SharedAgentChat (refresh left Workflow Automation menu).
+      return { ok: true, deferred: true };
+    }
     const reloadTools =
       props.kind === 'search'
         ? ['request_search_reload']

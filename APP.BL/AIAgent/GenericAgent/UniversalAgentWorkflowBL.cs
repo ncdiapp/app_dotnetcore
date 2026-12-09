@@ -10,6 +10,7 @@ using APP.Components.EntityDto;
 using APP.Framework;
 using APP.Framework.Plugin;
 using App.BL.AIAgent.GenericAgent.DataAnalyze;
+using App.BL.AIAgent.GenericAgent.WorkflowConfig;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SkillLib = App.BL.AppMgr.AiSkill.AppAISkillBL;
@@ -448,18 +449,61 @@ namespace App.BL.AIAgent.GenericAgent
             if (string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(branchSkillKey, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
             {
-                content.AppendLine(
-                    "Next (Workflow trunk): bind settingParameterId on the Import-type task; " +
-                    "then MANDATORY FilePath gate — ask_user source type " +
-                    "(server folder/file, URL, FTP folder/file, App File MGT folder/file) → " +
-                    "workflow_pick_live_import_source OR ask_user for path/URL → " +
-                    "workflow_config_one_task filePath; request_workflow_reload. Do NOT invent FilePath. Do NOT hand off Import Setting again.");
+                var bindNote = TryAutoBindImportSettingOnWorkflowReturn(
+                    wfIdForContent, outcomes, evidence, out var boundSettingId, out var boundCommandId);
+                if (!string.IsNullOrWhiteSpace(bindNote))
+                {
+                    content.AppendLine(bindNote);
+                    content.AppendLine();
+                }
+
+                if (boundSettingId > 0)
+                {
+                    content.AppendLine(
+                        "Platform already bound jsonImportSettingId=" + boundSettingId
+                        + (boundCommandId > 0 ? (" on Import task commandId=" + boundCommandId) : "")
+                        + " (same as editor Import Setting dropdown). "
+                        + "Call request_workflow_reload NOW so the left editor shows the setting. "
+                        + "Then MANDATORY FilePath gate — ask_user source type "
+                        + "(server folder/file, URL, FTP folder/file, App File MGT folder/file) → "
+                        + "workflow_pick_live_import_source OR ask_user for path/URL → "
+                        + "workflow_config_one_task filePath (platform auto-applies); "
+                        + "platform auto-publishes Add To Main Menu; request_workflow_reload. "
+                        + "✗ Do NOT propose returnToCaller. ✗ Do NOT hand off Import Setting again. "
+                        + "✗ Do NOT leave JsonImportSettingId empty/0.");
+                }
+                else
+                {
+                    content.AppendLine(
+                        "Next (Workflow trunk): IMMEDIATELY workflow_config_one_task optionsJson={jsonImportSettingId or excelImportSettingId} " +
+                        "(platform auto-applies — no Apply card); request_workflow_reload; " +
+                        "then MANDATORY FilePath gate — ask_user source type " +
+                        "(server folder/file, URL, FTP folder/file, App File MGT folder/file) → " +
+                        "workflow_pick_live_import_source OR ask_user for path/URL → " +
+                        "workflow_config_one_task filePath (platform auto-applies — no Apply card); " +
+                        "platform auto-publishes Add To Main Menu under Workflow Automation; request_workflow_reload. " +
+                        "Do NOT invent FilePath. Do NOT hand off Import Setting again. Do NOT propose returnToCaller.");
+                }
                 content.AppendLine();
             }
-            content.AppendLine(
-                "Resume the trunk plan at the next remaining node. " +
-                "Decide the next clear branch (another Specialist) or finish if nothing remains. " +
-                "Do not re-do work this branch already completed. Never invent Form/Workflow/API unless the trunk asks.");
+            if (string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(branchSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase))
+            {
+                content.AppendLine(
+                    "Forms / App Builder branch is complete. "
+                    + "✗ FORBIDDEN: propose_specialist_handoff(app-builder) again (empty Hand off ping-pong). "
+                    + "✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again. "
+                    + "If remaining trunk is Done / all steps complete — summarize briefly and finish. "
+                    + "Only open another Specialist if the user clearly asks for new work.");
+                content.AppendLine();
+            }
+            else
+            {
+                content.AppendLine(
+                    "Resume the trunk plan at the next remaining node. " +
+                    "Decide the next clear branch (another Specialist) or finish if nothing remains. " +
+                    "Do not re-do work this branch already completed. Never invent Form/Workflow/API unless the trunk asks.");
+            }
 
             // Ensure editor session exists + adopt list transcript before appending return turns.
             if (!string.Equals(unboundCallerSession, callerSession, StringComparison.OrdinalIgnoreCase)
@@ -581,6 +625,89 @@ namespace App.BL.AIAgent.GenericAgent
             var scope = TryParseScopeFromWorkflowSessionKey(callerSession);
             if (string.IsNullOrWhiteSpace(scope)) scope = "default";
             callerSession = WorkflowConfigConstants.MakeChatKey(userId, wfId, scope);
+        }
+
+        static readonly Regex SettingParameterIdRegex = new Regex(
+            @"settingParameterId\s*[=:#\s]\s*(\d+)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        /// <summary>
+        /// After Import Setting returns: bind settingParameterId onto the Workflow Import task
+        /// (same as editor JSON Import Setting dropdown) so the user does not wait for the agent.
+        /// </summary>
+        static string TryAutoBindImportSettingOnWorkflowReturn(
+            int workflowTransactionId,
+            string outcomes,
+            ChatEvidence evidence,
+            out int boundSettingId,
+            out int boundCommandId)
+        {
+            boundSettingId = 0;
+            boundCommandId = 0;
+            if (workflowTransactionId <= 0) return null;
+
+            try
+            {
+                var hay = (outcomes ?? "") + " " + (evidence?.Text ?? "") + " " + (evidence?.Goal ?? "") + " " + (evidence?.FinalAnswer ?? "");
+                var m = SettingParameterIdRegex.Match(hay);
+                if (!m.Success || !int.TryParse(m.Groups[1].Value, out var settingId) || settingId <= 0)
+                    return "Platform could not parse settingParameterId from Import Setting outcomes — bind via workflow_config_one_task.";
+
+                var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(workflowTransactionId, null);
+                var commands = dto?.CommandActionList;
+                if (commands == null || commands.Count == 0)
+                    return "Workflow " + workflowTransactionId + " has no tasks to bind.";
+
+                AppProjectWorkFlowActionExDto target = null;
+                foreach (var c in commands)
+                {
+                    if (c == null) continue;
+                    var isJson = c.ActionType == WorkflowContractCatalog.JsonImportActionType
+                        || c.ActionType == WorkflowContractCatalog.MultiJsonImportActionType;
+                    var isExcel = c.ActionType == WorkflowContractCatalog.ExcelImportActionType
+                        || c.ActionType == WorkflowContractCatalog.MultiExcelImportActionType;
+                    if (!isJson && !isExcel) continue;
+
+                    var attr = c.ActionAttribute ?? new AppActionAttributeDto();
+                    c.ActionAttribute = attr;
+                    if (isJson)
+                    {
+                        if (attr.JsonImportSettingId.HasValue && attr.JsonImportSettingId.Value > 0
+                            && attr.JsonImportSettingId.Value != settingId)
+                            continue; // already bound to a different setting
+                        attr.JsonImportSettingId = settingId;
+                        target = c;
+                        break;
+                    }
+
+                    if (attr.ExcelImportSettingId.HasValue && attr.ExcelImportSettingId.Value > 0
+                        && attr.ExcelImportSettingId.Value != settingId)
+                        continue;
+                    attr.ExcelImportSettingId = settingId;
+                    target = c;
+                    break;
+                }
+
+                if (target == null)
+                    return "No unbound Import JSON/Excel task found on Workflow " + workflowTransactionId
+                        + " — add_task 66/76 first or bind manually.";
+
+                var save = AppTransactionCommandBL.SaveOneWorkflowAutomation(dto);
+                if (save == null || save.ValidationResult.HasErrors)
+                    return "Auto-bind settingParameterId=" + settingId + " failed on save.";
+
+                AppCacheManagerBL.RefreshOneHierarchyTransaction(workflowTransactionId);
+                boundSettingId = settingId;
+                boundCommandId = target.Id == null ? 0 : Convert.ToInt32(target.Id);
+                return "✓ Platform auto-bound Import Setting " + settingId
+                    + " onto task '" + (target.Name ?? "") + "' (commandId=" + boundCommandId
+                    + ") — same as selecting it in File / Import Settings.";
+            }
+            catch (Exception ex)
+            {
+                SwallowLog.Write(ex, "Auto-bind Import Setting on Workflow return");
+                return "Auto-bind Import Setting failed (" + ex.Message + ") — use workflow_config_one_task.";
+            }
         }
 
         static int TryParseWorkflowIdFromSessionKey(string sessionKey)

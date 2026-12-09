@@ -31,18 +31,31 @@ export function peekWorkflowConfigContinueChatKey(): string | null {
   }
 }
 
-/** Read and clear handoff. Returns { chatKey, autoContinue }. */
-export function consumeWorkflowConfigChatHandoff(): {
+/** Peek without clearing (safe for Strict Mode / remount). */
+export function peekWorkflowConfigChatHandoff(): {
   chatKey: string | null;
   autoContinue: boolean;
 } {
   try {
     const chatKey = peekWorkflowConfigContinueChatKey();
     const autoContinue = sessionStorage.getItem(AUTO) === '1';
+    return { chatKey, autoContinue: !!chatKey && autoContinue };
+  } catch {
+    return { chatKey: null, autoContinue: false };
+  }
+}
+
+/** Read and clear handoff. Returns { chatKey, autoContinue }. */
+export function consumeWorkflowConfigChatHandoff(): {
+  chatKey: string | null;
+  autoContinue: boolean;
+} {
+  try {
+    const peeked = peekWorkflowConfigChatHandoff();
     sessionStorage.removeItem(KEY);
     sessionStorage.removeItem(AT);
     sessionStorage.removeItem(AUTO);
-    return { chatKey, autoContinue: !!chatKey && autoContinue };
+    return peeked;
   } catch {
     return { chatKey: null, autoContinue: false };
   }

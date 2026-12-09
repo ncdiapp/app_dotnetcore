@@ -85,13 +85,41 @@ Live JSON / Excel / API import runs through Workflow Import-type tasks (e.g. 66 
 When the user wants sample → configs → live import (and optional Forms): YOU (Workflow Agent) own the trunk.
 Order (do not reorder):
 1) If the platform already showed the trunk flowchart and the user clicked Approve plan — do NOT ask_user again for the same plan (no second ""Approve Plan & Start"").
-2) create_workflow (if needed) + add_task Import-type (JSON 66 / Excel 76 / API 71) under the root in the SAME or next plan — the Tasks tree must show that Import task (root alone is NOT enough).
+2) create_workflow (if needed) + add_task Import-type (JSON 66 / Excel 76 / API 71) under the root — jsonImportSettingId may be omitted until Import Setting returns (do NOT invent an Import Setting yourself).
 3) workflow_open (or request_workflow_reload inside the editor) so the user sees the task on the left.
 4) Only THEN propose_specialist_handoff(app-import-configurator) for sample→mapping→ensure tables (returnToCaller).
 5) After Import Setting returns: bind settingParameterId; then MANDATORY interactive live FilePath gate (see Import FilePath gate below). Never invent a path.
 6) Forms via App Builder if the trunk asks; else finish.
 ✗ Forbidden: hand off to Import Setting while the Workflow still has only an empty root Composition / no Import-type child task.
+✗ Forbidden: invent JsonFileTableImportSetting / sample JSON / fields / mappings before a real user sample file exists.
 ✗ Forbidden after Import Setting return: hand off Import Setting again instead of bind + FilePath gate.";
+
+        /// <summary>
+        /// Import Setting Agent: sample schema must come from user file upload / server path — never invented JSON.
+        /// </summary>
+        private static readonly string ImportSampleMustComeFromFileHardRule = @"
+
+## JSON sample source (platform hard rule — cannot invent schema)
+For a NEW JsonFileTableImportSetting (or replacing JSON File sample) — only when the user asked to create/get started, or Workflow handed you this branch:
+1) Call import_cfg_pick_json_sample() with NO suggestedPath (opens File MGT Upload / Select). Only if the user already typed an absolute path → pick(suggestedPath).
+2) IMMEDIATELY import_cfg_create_from_json_file(fileId=…) or create_from_json_file(localFilePath=…) — platform creates now (no Confirm card). Do NOT ask_user Confirm & Start Creating.
+3) After create: REQUIRED ask_user GATE once — Open Import Setting Editor (UI) vs Auto-suggest mapping (chat).
+4) If Auto-suggest → IMMEDIATELY import_cfg_propose_mapping — platform AUTO-APPLIES recommended mapping (no second ask for plans / Open UI). Then ensure_tables → test_import.
+5) If Open Editor → import_cfg_open then propose_mapping (plan ask OK in editor).
+✗ FORBIDDEN: after Auto-suggest, ask_user again for plan_full/plan_core / Open Editor vs follow suggestions.
+✗ FORBIDDEN: create_from_json_file(sampleJson=…) / update_sample(sampleJson=…) with model-authored or pasted JSON.
+✗ FORBIDDEN: show Open Editor vs Auto-suggest BEFORE create_from_json_file succeeds (no setting yet).
+✗ FORBIDDEN: invent JSON fields, table columns, SchemaDataSetMapping, or logical keys without a real user sample file.
+✗ FORBIDDEN: create an empty Import Setting shell and guess the structure.
+✗ FORBIDDEN: on mere open of JSON Import Management (welcome / session_start / no create request) — do NOT auto-call pick_json_sample or open the upload popup.
+If pick/upload is cancelled: stop and wait — do not invent a sample to continue.
+
+## Post-mapping when editor is NOT open (platform)
+After Auto-suggest GATE (or apply_mapping_patch) with no left Import Setting UI:
+User already chose the recommended path — finish it: ensure_tables → test_import (use each tool's HITL confirm).
+✗ FORBIDDEN: ask_user for left-editor Review, Open Editor, plan_full vs configure-myself, or Sync/Stop forks that pause the recommended path.
+✓ Only ask_user if ensure/test fails or inspect requires Drop|Modify|Leave on existing tables.
+Then returnToCaller when this is a Workflow branch.";
 
         /// <summary>Injected after the platform trunk-plan Approve so the model does not re-ask.</summary>
         private static readonly string TrunkPlanAlreadyApprovedHardRule = @"
@@ -99,7 +127,10 @@ Order (do not reorder):
 ## Trunk plan already approved (platform)
 The user already approved the live-import trunk plan in the platform UI (Approve plan — continue in Workflow Agent).
 ✗ Do NOT call ask_user to re-confirm that plan, checklist, or ""Approve Plan & Start"".
-✓ Immediately build/apply: create_workflow (if needed) + add_task Import-type (66/76/71), then workflow_open/reload, then Import Setting handoff only after the Import task exists.";
+✓ Immediately: workflow_plan_configuration (create_workflow if needed + add_task Import-type 66/76/71) then workflow_apply_configuration_plan — the platform AUTO-APPLIES this scaffold (no second Apply/Revise card). omit jsonImportSettingId until Import Setting returns.
+✓ Then workflow_open/reload, then Import Setting handoff only after the Import task exists.
+✗ Do NOT invent an Import Setting / sample JSON yourself before handoff.
+✗ Do NOT ask the user to Apply again for this scaffold — call apply and continue.";
 
         /// <summary>Mandatory interactive FilePath for Import JSON/Excel file tasks (66/67/76/77).</summary>
         private static readonly string ImportFilePathInteractiveHardRule = @"
@@ -123,17 +154,32 @@ Step B — ONLY after Step A answer:
   • app_file_mgt_file → call workflow_pick_live_import_source(mode=file); set FilePath to appfile:{fileId} from the result. Do NOT ask the user to type a file id when the picker can open.
   • app_file_mgt_folder → call workflow_pick_live_import_source(mode=folder); set FilePath to appfilefolder:{folderId}. If picker unavailable, ask_user(mode=text) for numeric folderId only.
 
-Step C — workflow_config_one_task optionsJson: { jsonImportSettingId or excelImportSettingId (if binding), filePath, ftpUserName?, ftpPassword? } → confirm Apply → request_workflow_reload.
+Step C — workflow_config_one_task optionsJson: { filePath, ftpUserName?, ftpPassword? } — platform AUTO-APPLIES (no Apply card) → request_workflow_reload.
 Done only when Import task has setting id (66/67) AND non-empty FilePath. API Import (71) skips this FilePath gate.";
 
         private static readonly string AfterImportSettingReturnHardRule = @"
 
 ## After Import Setting return (platform — continue trunk)
 Import Setting just returned with settingParameterId (+ staging tables). YOU are the Workflow trunk owner again.
-1) Bind settingParameterId on the Import-type task (66/76) via workflow_config_one_task (optionsJson.jsonImportSettingId / excelImportSettingId) — then request_workflow_reload.
-2) Run the Import FilePath gate (Step A source type → Step B value/picker → Step C apply). Do not finish the trunk without FilePath.
-3) If trunk still needs Forms: propose_specialist_handoff(app-builder) with returnToCaller; else finish.
-✗ Do NOT propose_specialist_handoff(app-import-configurator) again for the same sample/mapping work.";
+CURRENT trunk step is Bind Import Setting + live FilePath — do that NOW before Forms / App Builder.
+1) Platform often already bound jsonImportSettingId on Return — call request_workflow_reload so the editor Import Setting dropdown shows it. If still 0: workflow_config_one_task optionsJson={ jsonImportSettingId } (AUTO-APPLIES). Never leave JsonImportSettingId empty/0.
+2) Run the Import FilePath gate (Step A source type → Step B value/picker → Step C workflow_config_one_task filePath — AUTO-APPLIES). Do not invent FilePath / leave placeholder.
+3) When Import task is fully bound, platform AUTO-PUBLISHES like editor Add To Main Menu. If menu missing: workflow_publish_to_main_menu.
+4) After bind + FilePath (+ publish): platform ADVANCES the trunk off step 3 and AUTO-PROPOSES Hand off to App Builder (Forms) when the plan includes that step. STOP and wait for Hand off — do NOT invent Forms yourself; do NOT stop with a Done summary while that card is missing.
+✗ FORBIDDEN: propose returnToCaller after Import Setting already returned — you ARE the trunk; bind + FilePath next.
+✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again.
+✗ Do NOT propose_specialist_handoff(app-builder) until setting id AND non-empty FilePath.
+✗ This rule applies ONLY when the latest return is from Import Setting — NOT after Returned from App Builder.";
+
+        private static readonly string AfterAppBuilderReturnHardRule = @"
+
+## After App Builder return (platform — finish trunk)
+App Builder just returned (Forms / Transaction / Search branch complete). YOU are the Workflow trunk owner again.
+✗ FORBIDDEN: propose_specialist_handoff(app-builder) again — Forms is done (platform REFUSES; empty Hand off ping-pong).
+✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again.
+✗ FORBIDDEN: re-run FilePath gate / bind Import Setting as if Import just returned.
+✓ If remaining trunk is Done / all steps complete: briefly summarize and finish. Wait for the user.
+✓ Only hand off another Specialist if the user clearly asks for new work.";
 
         private static readonly string RedirectLiveImportToWorkflowHardRule = @"
 
@@ -149,9 +195,13 @@ After Workflow returns, continue only if asked.";
 
 ## Live import BRANCH (platform hard rule — you are the leaf, not the trunk)
 The Workflow Agent already owns the live-import trunk and handed this branch to YOU.
-Do your specialist work now (Import Setting: sample → mapping → ensure tables; or App Builder: forms).
-✗ Do NOT propose_specialist_handoff back to Workflow / ask the user to Approve a live-import plan again until YOUR branch outcomes exist (e.g. settingParameterId + staging tables).
-✓ When the branch is done: propose_specialist_handoff(returnToCaller=true, seedGoal=outcomes + remaining trunk).";
+Do your specialist work now (Import Setting: pick sample file → create/propose mapping → ensure tables; or App Builder: forms).
+Import Setting first action: import_cfg_pick_json_sample() — wait for the user to Upload or Select a real JSON sample. Never invent sampleJson/fields/columns/mappings.
+After pick returns fileId/localFilePath: IMMEDIATELY create_from_json_file — no Confirm & Start Creating ask_user (platform auto-creates).
+After create: REQUIRED ask_user GATE once — Open Editor vs Auto-suggest. If Auto → propose_mapping (platform auto-applies) — no second plan/UI ask.
+✗ FORBIDDEN: propose_specialist_handoff(returnToCaller=true) while create is unfinished (no fileId, no settingParameterId, empty mapping, or no GeneratedTableNameList). The platform will REFUSE early Return.
+✗ Do NOT ask the user to Approve a live-import plan again until YOUR branch outcomes exist.
+✓ Only after settingParameterId + SchemaDataSetMapping + staging tables: propose_specialist_handoff(returnToCaller=true, seedGoal=settingParameterId=<id> + tables + remaining trunk).";
         /// <summary>
         /// Platform hard rule — always appended to Instructions. Not stored in AppAgentSkillSet;
         /// admins cannot turn it off. Prefer tools over model-invented data/UI/files.
@@ -407,6 +457,12 @@ A render button click arrives as a user message. If the user picked a row or a f
                 var workflowOwnedLive = UniversalTrunkPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory);
                 var isWorkflowSkill = string.Equals(
                     skillKey, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase);
+                var isImportSkill = string.Equals(
+                    skillKey, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase);
+
+                // Always for Import Setting Agent: schema from user file only — never invent sampleJson.
+                if (isImportSkill)
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportSampleMustComeFromFileHardRule;
 
                 if (isUniversal)
                 {
@@ -425,6 +481,10 @@ A render button click arrives as a user message. If the user picked a row or a f
                         await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
                         return;
                     }
+                }
+                else if (isWorkflowSkill && LooksLikeAppBuilderBranchReturn(userMessage, chatHistory))
+                {
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterAppBuilderReturnHardRule;
                 }
                 else if (isWorkflowSkill && LooksLikeImportSettingBranchReturn(userMessage, chatHistory))
                 {
@@ -1227,15 +1287,80 @@ A render button click arrives as a user message. If the user picked a row or a f
 
         /// <summary>
         /// True when the Workflow trunk is resuming after Import Setting clicked Return.
+        /// Must NOT match App Builder return turns (or auto-continue text that still mentions Import).
         /// </summary>
         private static bool LooksLikeImportSettingBranchReturn(string userMessage, List<JObject> chatHistory)
         {
+            if (LooksLikeAppBuilderBranchReturn(userMessage, chatHistory))
+                return false;
+
+            var latest = LatestReturnedFromStamp(userMessage, chatHistory);
+            if (!string.IsNullOrWhiteSpace(latest))
+            {
+                if (StampIsAppBuilderReturn(latest)) return false;
+                if (StampIsImportSettingReturn(latest)) return true;
+            }
+
             var hay = ((userMessage ?? "") + " " + RecentPlainForReturn(chatHistory, 3)).ToLowerInvariant();
             if (string.IsNullOrWhiteSpace(hay)) return false;
             if (hay.IndexOf("returned from", StringComparison.Ordinal) < 0) return false;
+            if (StampIsAppBuilderReturn(hay)) return false;
             return hay.IndexOf("import setting", StringComparison.Ordinal) >= 0
                 || hay.IndexOf("app-import-configurator", StringComparison.Ordinal) >= 0
                 || hay.IndexOf("settingparameterid", StringComparison.Ordinal) >= 0;
+        }
+
+        /// <summary>True when Workflow is resuming after App Builder Forms Return.</summary>
+        private static bool LooksLikeAppBuilderBranchReturn(string userMessage, List<JObject> chatHistory)
+        {
+            var latest = LatestReturnedFromStamp(userMessage, chatHistory);
+            if (!string.IsNullOrWhiteSpace(latest))
+                return StampIsAppBuilderReturn(latest);
+
+            var hay = ((userMessage ?? "") + " " + RecentPlainForReturn(chatHistory, 3)).ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+            if (hay.IndexOf("returned from", StringComparison.Ordinal) < 0) return false;
+            return StampIsAppBuilderReturn(hay);
+        }
+
+        private static string LatestReturnedFromStamp(string userMessage, List<JObject> chatHistory)
+        {
+            var um = (userMessage ?? "").Trim();
+            if (um.IndexOf("Returned from", StringComparison.OrdinalIgnoreCase) >= 0)
+                return um;
+
+            if (chatHistory == null || chatHistory.Count == 0) return null;
+            for (var i = chatHistory.Count - 1; i >= 0 && i >= chatHistory.Count - 12; i--)
+            {
+                var m = chatHistory[i];
+                if (m == null) continue;
+                var c = (m.Value<string>("content") ?? m.Value<string>("Content") ?? "").Trim();
+                if (c.IndexOf("Returned from", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return c;
+            }
+            return null;
+        }
+
+        private static bool StampIsAppBuilderReturn(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            var lower = text.ToLowerInvariant();
+            var idx = lower.IndexOf("returned from", StringComparison.Ordinal);
+            if (idx < 0) return false;
+            var window = lower.Substring(idx, Math.Min(80, lower.Length - idx));
+            return window.IndexOf("app builder", StringComparison.Ordinal) >= 0
+                || window.IndexOf("app-builder", StringComparison.Ordinal) >= 0;
+        }
+
+        private static bool StampIsImportSettingReturn(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            var lower = text.ToLowerInvariant();
+            var idx = lower.IndexOf("returned from", StringComparison.Ordinal);
+            if (idx < 0) return false;
+            var window = lower.Substring(idx, Math.Min(100, lower.Length - idx));
+            return window.IndexOf("import setting", StringComparison.Ordinal) >= 0
+                || window.IndexOf("app-import-configurator", StringComparison.Ordinal) >= 0;
         }
 
         private static string RecentPlainForReturn(List<JObject> chatHistory, int take)

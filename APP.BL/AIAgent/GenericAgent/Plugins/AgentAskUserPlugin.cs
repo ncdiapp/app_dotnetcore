@@ -1,10 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using App.BL.AIAgent.GenericAgent.ApiProvider;
+using App.BL.AIAgent.GenericAgent.Documents;
 using APP.Components.Dto;
 using APP.Components.EntityDto;
 using APP.Framework.Plugin;
-using App.BL.AIAgent.GenericAgent.Documents;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -47,7 +48,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return JsonConvert.SerializeObject(new { ok = false, error = "prompt is required." });
             }
 
-            var promptError = ValidateAskUserPrompt(prompt, context?.SkillKey, optionsJson);
+            var promptError = ValidateAskUserPrompt(prompt, context?.SkillKey, optionsJson, context?.ChatSessionKey);
             if (promptError != null)
             {
                 return JsonConvert.SerializeObject(new { ok = false, error = promptError });
@@ -214,7 +215,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         /// ROOT sometimes titles a successful Phase A as "Cancelled" and pastes child JSON.
         /// Reject that so the model retries the real checklist (A/B1/B2/C).
         /// </summary>
-        private static string ValidateAskUserPrompt(string prompt, string skillKey = null, string optionsJson = null)
+        private static string ValidateAskUserPrompt(string prompt, string skillKey = null, string optionsJson = null, string chatSessionKey = null)
         {
             var trimmed = SanitizeAskUserPrompt(prompt);
             if (string.IsNullOrWhiteSpace(trimmed))
@@ -232,9 +233,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     + "Do not paste child JSON into Prompt. If the user actually cancelled, use [Menu] Repeatable imports.";
             }
 
-            if (trimmed.IndexOf("How would you like to proceed", StringComparison.OrdinalIgnoreCase) >= 0
-                || trimmed.IndexOf("setup was cancelled", StringComparison.OrdinalIgnoreCase) >= 0
-                || trimmed.IndexOf("setup was canceled", StringComparison.OrdinalIgnoreCase) >= 0)
+            // MassUpdate / import-dw ROOT false "Cancelled" phrasing — not Import Setting mapping gates.
+            if (!IsImportConfiguratorSkill(skillKey)
+                && !LooksLikeImportMappingGateOptions(optionsJson)
+                && (trimmed.IndexOf("How would you like to proceed", StringComparison.OrdinalIgnoreCase) >= 0
+                    || trimmed.IndexOf("setup was cancelled", StringComparison.OrdinalIgnoreCase) >= 0
+                    || trimmed.IndexOf("setup was canceled", StringComparison.OrdinalIgnoreCase) >= 0))
             {
                 return "Invalid ask_user Prompt. Do not write 'setup was cancelled' or 'How would you like to proceed'. "
                     + "After Phase A ok=true use [massupdate] Phase A checklist with recommendedOption A|B1|B2|C. "
@@ -252,7 +256,57 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     + "Do not list existing Import Settings as ask_user options.";
             }
 
+            // Auto-suggest / chat-only: after GATE, mapping auto-applies — refuse plan / Open-UI second ask.
+            if (IsImportConfiguratorSkill(skillKey)
+                && !ImportSettingConfigBL.IsImportSettingEditorHost(FormHostContextStore.Get(chatSessionKey))
+                && LooksLikeRedundantAutoSuggestPlanAsk(optionsJson, trimmed))
+            {
+                return "Do not ask_user again after Auto-suggest. "
+                    + "Call import_cfg_propose_mapping(settingParameterId) — platform AUTO-APPLIES the recommended mapping. "
+                    + "Then ensure_tables → test_import. No plan_full / Open Editor / configure-myself ask.";
+            }
+
+            // Open Editor vs Auto-suggest GATE is REQUIRED after create_from_json_file — allowed here
+            // (excluded from Phase A "How would you like to proceed" ban via LooksLikeImportMappingGateOptions).
+
             return null;
+        }
+
+        /// <summary>
+        /// Second ask after Auto-suggest GATE: plan_full vs configure-in-editor / Open UI — refuse in chat-only.
+        /// First GATE (open_editor + auto_suggest only) remains allowed.
+        /// </summary>
+        private static bool LooksLikeRedundantAutoSuggestPlanAsk(string optionsJson, string prompt)
+        {
+            if (LooksLikeImportMappingGateOptions(optionsJson))
+                return false; // first GATE still OK
+
+            var hay = (optionsJson ?? "") + "\n" + (prompt ?? "");
+            var hasPlan = ContainsAny(hay, "plan_full", "plan_core", "Plan 1", "Plan 2", "Full Normalized", "Core Entities");
+            var hasUiFork = ContainsAny(hay,
+                "configure myself in the editor",
+                "Open Import Setting Editor",
+                "open_editor",
+                "visual mapping",
+                "review/adjust",
+                "开UI",
+                "打开编辑");
+            if (hasPlan && hasUiFork) return true;
+            if (hasPlan && ContainsAny(hay, "manual", "I will configure")) return true;
+            if (ContainsAny(hay, "follow suggestion", "按建议") && hasUiFork) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Open Import Setting Editor vs Auto-suggest mapping gate — must not hit the Phase A phrase ban.
+        /// </summary>
+        private static bool LooksLikeImportMappingGateOptions(string optionsJson)
+        {
+            if (string.IsNullOrWhiteSpace(optionsJson)) return false;
+            var hay = optionsJson;
+            var hasOpen = ContainsAny(hay, "open_editor", "Open Import Setting Editor", "visual mapping");
+            var hasAuto = ContainsAny(hay, "auto_suggest", "Auto-suggest mapping", "stay in chat");
+            return hasOpen && hasAuto;
         }
 
         private static bool IsImportConfiguratorSkill(string skillKey) =>

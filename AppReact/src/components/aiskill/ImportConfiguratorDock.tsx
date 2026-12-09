@@ -41,14 +41,6 @@ const EDITOR_AUTO_CONTINUE =
   'After Sync/Import/Preview: returnToCaller so the trunk continues. Never default to App Builder on this branch. ' +
   'Never auto-run Sync/Import/Preview without ask_user.';
 
-/** Fresh JSON list dock: open File MGT picker (upload or select existing) — never ask_user for path/paste. */
-const LIST_JSON_UPLOAD_NOW =
-  'HostContext.mode=list kind=json. IMMEDIATELY call import_cfg_pick_json_sample() with NO suggestedPath to open the File Management picker now ' +
-  '(user can Upload to File Management — default folder, Change folder allowed — OR Select from File Management). ' +
-  'Do NOT ask_user for JSON sample text, paste, absolute file path, or existing Import Setting ids. ' +
-  'After fileId is returned, call import_cfg_create_from_json_file(fileId) (preview → ask_user confirm → confirmed=true). ' +
-  'Sample must be ≤500 KB (structure sample). If cancelled, wait for the user.';
-
 export type ImportHostContext = {
   surface?: string;
   kind?: 'json' | 'api' | 'excel' | string | null;
@@ -144,20 +136,9 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
           return;
         }
         const key = await genericAgentSvc.EnsureImportConfigChat(props.scope);
-        if (!cancelled) {
-          setChatKey(key);
-          const kind = String(props.hostContext.kind || '').toLowerCase();
-          const mode = String(props.hostContext.mode || '').toLowerCase();
-          // Fresh JSON list: auto-open upload (skip if chat already has user turns).
-          if (
-            mode === 'list' &&
-            kind === 'json' &&
-            props.hostContext.settingParameterId == null
-          ) {
-            setAutoContinueMessage(LIST_JSON_UPLOAD_NOW);
-            setAutoContinueOnlyIfEmpty(true);
-          }
-        }
+        // Do NOT auto-open File MGT upload on mere page open — wait for user
+        // ("+ New from JSON sample" / chat request / Workflow handoff create).
+        if (!cancelled) setChatKey(key);
       } catch (e: any) {
         if (!cancelled) setError(e?.message || 'Could not open Import Setting Configurator chat.');
       }
@@ -356,7 +337,7 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
         fileId: Number(result.fileId),
         fileName: result.fileName,
         source: result.source,
-        next: 'Call import_cfg_create_from_json_file with this fileId (preview → ask_user → confirmed=true).',
+        next: 'IMMEDIATELY call import_cfg_create_from_json_file with this fileId — platform creates now (no Confirm card).',
       });
     },
     [finishUploadWait],
