@@ -57,7 +57,23 @@ public class AdministrationController : SecureBaseController
         }
     }
 
+    /// <summary>
+    /// Add a Workflow under the system Workflow Automation sidebar (before Workflow Management).
+    /// </summary>
+    [HttpGet]
+    public OperationCallResult<object> AddWorkflowToMainMenu(int? transactionId, string menuName)
+    {
+        if (transactionId.HasValue)
+            return AppTreeListMenuBL.AddWorkflowToMainMenu(transactionId.Value, menuName ?? "");
+        return null;
+    }
 
+    /// <summary>Workflow editor shortcuts for the Workflow Automation sidebar parent.</summary>
+    [HttpGet]
+    public List<AppListMenuExDto> ListWorkflowMainMenuItems()
+    {
+        return AppTreeListMenuBL.ListWorkflowMainMenuItems();
+    }
 
     [HttpGet]
     public OperationCallResult<object> DeleteOneAppListMenuTreeNode(int? menuId)

@@ -160,7 +160,7 @@ const WorkflowAutomationManagement: React.FC = () => {
     >
       <div className={`w-full h-full flex flex-col rounded-t-md rounded-b-md overflow-hidden`}>
         <div className={`flex items-center justify-between px-3 py-2 mb-1 ${theme.mainContentSection}`}>
-          <div className={`text-md font-semibold ${theme.title}`}>Workflow Automation</div>
+          <div className={`text-md font-semibold ${theme.title}`}>Workflow Management</div>
           <div className="flex items-center gap-2">
             <button
               type="button"

@@ -185,6 +185,24 @@ class AdminService {
     return response.json();
   }
 
+  async addWorkflowToMainMenu(transactionId: number | string, menuName: string): Promise<any> {
+    const response = await fetch(
+      `${endpoints.BASE_URL}/webapi/Administration/AddWorkflowToMainMenu?transactionId=${encodeURIComponent(String(transactionId))}&menuName=${encodeURIComponent(menuName || '')}`,
+      { headers: getHeaders() },
+    );
+    if (!response.ok) throw new Error('Failed to add Workflow to main menu');
+    return response.json();
+  }
+
+  async listWorkflowMainMenuItems(): Promise<any[]> {
+    const response = await fetch(`${endpoints.BASE_URL}/webapi/Administration/ListWorkflowMainMenuItems`, {
+      headers: getHeaders(),
+    });
+    if (!response.ok) throw new Error('Failed to list Workflow main menu items');
+    const data = await response.json();
+    return Array.isArray(data) ? data : (data?.Object ?? data?.object ?? []);
+  }
+
   async deleteOneAppListMenuTreeNode(menuId: string): Promise<any> {
     const response = await fetch(`${endpoints.BASE_URL}/webapi/Administration/DeleteOneAppListMenuTreeNode?menuId=${menuId}`, {
       headers: getHeaders()

@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Data.SqlClient;
 using System.Linq;
 using APP.LBL;
@@ -25,6 +26,12 @@ namespace App.BL
         private static readonly string _fileManagementMenuGroupName = "File Management";
         private static readonly string _imageManagementGroupName = "Image Management";
 
+        /// <summary>Marker Description for the system sidebar folder under Workflow Automation (not an app package).</summary>
+        private const string WorkflowAutomationMainMenuFolderDescription = "_WorkflowAutomationMainMenu";
+        /// <summary>Runtime publish target under Workflow Automation (same RouteCode as app-menu publish).</summary>
+        public const string WorkflowMainMenuRuntimeRouteCode = "MasterDataManagement";
+        /// <summary>Description prefix so DefaultNavigation can find the shortcut: WorkflowMainMenuTx:{transactionId}</summary>
+        public const string WorkflowMainMenuTxDescriptionPrefix = "WorkflowMainMenuTx:";
 
         public static readonly string AppMasterDBConnectionString = AppConfig.GetConnectionString("AppMasterDBConnectionString") ?? string.Empty;
 
@@ -827,6 +834,308 @@ namespace App.BL
             }
 
             return aOperationCallResult;
+        }
+
+        /// <summary>
+        /// Runtime publish shortcuts under Workflow Automation (MasterDataManagement → Search).
+        /// Workflow Management stays last in the UI; these items sort before it.
+        /// Does not create an empty storage folder — empty folders are deleted as junk.
+        /// </summary>
+        public static List<AppListMenuExDto> ListWorkflowMainMenuItems()
+        {
+            // Sidebar parent is hardcoded; this only returns published shortcuts under the internal storage folder.
+            PurgeEmptyWorkflowAutomationMainMenuFolders();
+
+            var folder = TryGetWorkflowAutomationMainMenuFolder();
+            if (folder != null)
+                NormalizeWorkflowAutomationStorageFolder(folder);
+
+            if (folder?.AppListMenu_List == null) return new List<AppListMenuExDto>();
+            return folder.AppListMenu_List
+                .Where(o => o != null
+                    && string.Equals(o.RouteCode, WorkflowMainMenuRuntimeRouteCode, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(o => o.Sort ?? int.MaxValue)
+                .ThenBy(o => o.Id ?? 0)
+                .ToList();
+        }
+
+        public static AppListMenuExDto FindWorkflowMainMenuBySearchId(int searchId)
+        {
+            if (searchId <= 0) return null;
+            var folder = TryGetWorkflowAutomationMainMenuFolder();
+            var link = searchId.ToString();
+            return folder?.AppListMenu_List?.FirstOrDefault(o =>
+                o != null
+                && string.Equals(o.RouteCode, WorkflowMainMenuRuntimeRouteCode, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(o.Link, link, StringComparison.Ordinal));
+        }
+
+        public static AppListMenuExDto FindWorkflowMainMenuByTransactionId(int workflowTransactionId)
+        {
+            if (workflowTransactionId <= 0) return null;
+            var folder = TryGetWorkflowAutomationMainMenuFolder();
+            var marker = WorkflowMainMenuTxDescriptionPrefix + workflowTransactionId;
+            return folder?.AppListMenu_List?.FirstOrDefault(o =>
+                o != null
+                && string.Equals(o.RouteCode, WorkflowMainMenuRuntimeRouteCode, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(o.Description, marker, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// Same publish as QuickGenerate app-menu (Form + Search + MasterDataManagement),
+        /// but the menu node is created under Workflow Automation (before Workflow Management).
+        /// </summary>
+        public static OperationCallResult<object> AddWorkflowToMainMenu(int transactionId, string menuName)
+        {
+            var result = new OperationCallResult<object>();
+            var validation = new ValidationResult();
+            result.ValidationResult = validation;
+
+            if (transactionId <= 0)
+            {
+                validation.Items.Add(new ValidationItem(
+                    typeof(AppListMenuEntity),
+                    "App_ListMenuEntity_WorkflowId_Error",
+                    ValidationItemType.Error,
+                    "Workflow TransactionId is required."));
+                return result;
+            }
+
+            var transactionEntity = AppTransactionBL.RetrieveOneAppTransactionEntity(transactionId);
+            if (transactionEntity == null
+                || !transactionEntity.BusinessScopeId.HasValue
+                || transactionEntity.BusinessScopeId.Value != (int)EmAppTransactionScopeUsage.WorkflowAutomation)
+            {
+                validation.Items.Add(new ValidationItem(
+                    typeof(AppListMenuEntity),
+                    "App_ListMenuEntity_NotWorkflow_Error",
+                    ValidationItemType.Error,
+                    "Only a Workflow Automation definition can be added to the Workflow Automation main menu."));
+                return result;
+            }
+
+            // Create/ensure Form + Search (same as Add To App Menu), place menu under Workflow Automation.
+            var gen = AppDatabaseViewBL.QuickGenerateTransactionDefaultSeachNavigation(
+                transactionId,
+                importSettingDto: null,
+                importSettingDataSetId: null,
+                placeUnderWorkflowAutomationMainMenu: true,
+                workflowMainMenuDisplayName: menuName);
+            validation.Merge(gen.ValidationResult);
+            if (!validation.HasErrors)
+                result.Object = true;
+            return result;
+        }
+
+        /// <summary>
+        /// Create MasterDataManagement shortcut under Workflow Automation folder (runtime run entry).
+        /// </summary>
+        public static void AddSearchToWorkflowAutomationMainMenu(
+            ValidationResult validationResult,
+            int searchId,
+            int workflowTransactionId,
+            string menuName,
+            string menuDescription)
+        {
+            if (validationResult == null) validationResult = new ValidationResult();
+            if (searchId <= 0 || workflowTransactionId <= 0) return;
+
+            var folder = EnsureWorkflowAutomationMainMenuFolder();
+            if (folder == null || folder.Id == null)
+            {
+                validationResult.Items.Add(new ValidationItem(
+                    typeof(AppListMenuEntity),
+                    "App_ListMenuEntity_CannotCreateWorkflowFolder_Error",
+                    ValidationItemType.Error,
+                    "Could not create the Workflow Automation menu folder."));
+                return;
+            }
+
+            var children = folder.AppListMenu_List ?? new ObservableSet<AppListMenuExDto>();
+            var linkValue = searchId.ToString();
+            var txMarker = WorkflowMainMenuTxDescriptionPrefix + workflowTransactionId;
+
+            var existing = children.FirstOrDefault(o =>
+                string.Equals(o.RouteCode, WorkflowMainMenuRuntimeRouteCode, StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(o.Link, linkValue, StringComparison.Ordinal)
+                    || string.Equals(o.Description, txMarker, StringComparison.OrdinalIgnoreCase)));
+
+            if (existing != null)
+            {
+                validationResult.Items.Add(new ValidationItem(
+                    typeof(AppSearchExDto),
+                    "App_SaveDataSetAndCreateSearchView_OK",
+                    ValidationItemType.Warning,
+                    "Workflow main menu already exists.\nMenu path: Workflow Automation / " + (existing.Name ?? menuName)));
+                return;
+            }
+
+            var siblings = children
+                .Where(o => string.Equals(o.RouteCode, WorkflowMainMenuRuntimeRouteCode, StringComparison.OrdinalIgnoreCase)
+                    && o.Sort.HasValue)
+                .ToList();
+            var nextSort = siblings.Count == 0 ? 10 : siblings.Max(p => p.Sort.Value) + 10;
+
+            var displayName = string.IsNullOrWhiteSpace(menuName) ? "Workflow" : menuName.Trim();
+
+            var newItem = new AppListMenuExDto
+            {
+                Name = displayName,
+                Description = txMarker,
+                RouteCode = WorkflowMainMenuRuntimeRouteCode,
+                LinkType = (int)EmAppListMenuLinkType.SystemPage,
+                Link = linkValue,
+                ParentId = (int)folder.Id,
+                EmDeviceMenuShowMode = 3,
+                EmAppMenuItemCategory = (int)EmAppMenuItemCategory.ManagementPage,
+                Sort = nextSort,
+                IconName = ""
+            };
+
+            var saveResult = SaveOneAppListMenuTreeNode(newItem);
+            if (saveResult.IsSuccessfulWithResult)
+            {
+                validationResult.Items.Add(new ValidationItem(
+                    typeof(AppSearchExDto),
+                    "App_SaveDataSetAndCreateSearchView_OK",
+                    ValidationItemType.Message,
+                    "New Workflow main menu created.\nMenu path: Workflow Automation / " + displayName));
+            }
+            else
+            {
+                validationResult.Merge(saveResult.ValidationResult);
+            }
+        }
+
+        /// <summary>
+        /// Empty internal publish folders (Description=_WorkflowAutomationMainMenu, no children) are leftover junk.
+        /// </summary>
+        public static void PurgeEmptyWorkflowAutomationMainMenuFolders()
+        {
+            try
+            {
+                var menuTree = RetrieveListMenuHairarchyDto(false);
+                if (menuTree == null) return;
+                var empties = menuTree
+                    .Where(o => o != null
+                        && string.Equals(o.Description, WorkflowAutomationMainMenuFolderDescription, StringComparison.Ordinal)
+                        && (o.AppListMenu_List == null || o.AppListMenu_List.Count == 0))
+                    .ToList();
+                foreach (var folder in empties)
+                {
+                    if (folder?.Id == null) continue;
+                    var id = folder.Id as int? ?? Convert.ToInt32(folder.Id);
+                    HideWorkflowAutomationFolderFromUserMenus(id);
+                    DeleteOneAppListMenuTreeNode(folder.Id);
+                }
+            }
+            catch (Exception ex)
+            {
+                NLog.LogManager.GetCurrentClassLogger().Error(ex, nameof(PurgeEmptyWorkflowAutomationMainMenuFolders));
+            }
+        }
+
+        private static AppListMenuExDto TryGetWorkflowAutomationMainMenuFolder()
+        {
+            var menuTree = RetrieveListMenuHairarchyDto(false);
+            return menuTree?.FirstOrDefault(o =>
+                o != null
+                && !o.ParentId.HasValue
+                && string.Equals(o.Description, WorkflowAutomationMainMenuFolderDescription, StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// Storage only — never a sidebar root. Disable so admin RetrieveUserTreeMenu (isFilterDisabledMenu)
+        /// omits it; strip role grants so non-admin userMenu never gets it. SaveOne auto-grants CompanyAdmin.
+        /// </summary>
+        private static void NormalizeWorkflowAutomationStorageFolder(AppListMenuExDto folder)
+        {
+            if (folder?.Id == null) return;
+            var id = folder.Id as int? ?? Convert.ToInt32(folder.Id);
+            HideWorkflowAutomationFolderFromUserMenus(id);
+
+            try
+            {
+                using (DataAccessAdapter adapter = AppTenantAdapterBL.GetTenantAdapter())
+                {
+                    var entity = new AppListMenuEntity(id);
+                    if (!adapter.FetchEntity(entity)) return;
+
+                    var dirty = false;
+                    if (entity.EmDeviceMenuShowMode != (int)EmAppDeviceMenuShowMode.Disable)
+                    {
+                        entity.EmDeviceMenuShowMode = (int)EmAppDeviceMenuShowMode.Disable;
+                        dirty = true;
+                    }
+                    if (!string.Equals(entity.Name, WorkflowAutomationMainMenuFolderDescription, StringComparison.Ordinal))
+                    {
+                        entity.Name = WorkflowAutomationMainMenuFolderDescription;
+                        dirty = true;
+                    }
+                    if (!string.Equals(entity.Description, WorkflowAutomationMainMenuFolderDescription, StringComparison.Ordinal))
+                    {
+                        entity.Description = WorkflowAutomationMainMenuFolderDescription;
+                        dirty = true;
+                    }
+                    if (dirty)
+                        adapter.SaveEntity(entity);
+                }
+            }
+            catch (Exception ex)
+            {
+                NLog.LogManager.GetCurrentClassLogger().Error(ex, nameof(NormalizeWorkflowAutomationStorageFolder));
+            }
+        }
+
+        /// <summary>Create storage folder only when publishing a shortcut (not on list/read).</summary>
+        private static AppListMenuExDto EnsureWorkflowAutomationMainMenuFolder()
+        {
+            var folder = TryGetWorkflowAutomationMainMenuFolder();
+            if (folder != null)
+            {
+                NormalizeWorkflowAutomationStorageFolder(folder);
+                return folder;
+            }
+
+            // Internal marker name — not the hardcoded Sidebar label "Workflow Automation".
+            var newFolder = new AppListMenuExDto
+            {
+                Name = WorkflowAutomationMainMenuFolderDescription,
+                Description = WorkflowAutomationMainMenuFolderDescription,
+                LinkType = (int)EmAppListMenuLinkType.SystemPage,
+                EmDeviceMenuShowMode = (int)EmAppDeviceMenuShowMode.Disable,
+                EmAppMenuItemCategory = (int)EmAppMenuItemCategory.ManagementPage,
+                Sort = 0,
+                AppListMenu_List = new ObservableSet<AppListMenuExDto>()
+            };
+
+            var saveResult = SaveOneAppListMenuTreeNode(newFolder);
+            if (!saveResult.IsSuccessfulWithResult || saveResult.Object == null)
+                return null;
+
+            NormalizeWorkflowAutomationStorageFolder(saveResult.Object);
+            return TryGetWorkflowAutomationMainMenuFolder();
+        }
+
+        private static void HideWorkflowAutomationFolderFromUserMenus(int? folderMenuId)
+        {
+            if (folderMenuId == null || folderMenuId.Value <= 0) return;
+            try
+            {
+                using (DataAccessAdapter adapter = AppTenantAdapterBL.GetTenantAdapter())
+                {
+                    adapter.DeleteEntitiesDirectly(
+                        typeof(AppSecurityRegDomainListMenuEntity),
+                        new RelationPredicateBucket(AppSecurityRegDomainListMenuFields.MenuId == folderMenuId.Value));
+                    adapter.DeleteEntitiesDirectly(
+                        typeof(AppSecurityUserListMenuEntity),
+                        new RelationPredicateBucket(AppSecurityUserListMenuFields.MenuId == folderMenuId.Value));
+                }
+            }
+            catch (Exception ex)
+            {
+                NLog.LogManager.GetCurrentClassLogger().Error(ex, nameof(HideWorkflowAutomationFolderFromUserMenus));
+            }
         }
 
         internal static EntityCollection<AppListMenuEntity> RetrieveMgtAllFlatListMenuEntity(bool isWebPageMenu, bool isRetriveFromMasterDB)

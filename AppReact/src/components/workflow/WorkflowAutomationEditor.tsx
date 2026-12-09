@@ -1,7 +1,7 @@
 /**
  * Workflow Automation Editor – migrated from AngularJS workflowAutomationEditorCtrl + WorkflowAutomationEditor.cshtml.
  * Route: workflow-automation-editor/:param (param = JSON with id, transactionId, isCreateNewItem, modelName, etc.)
- * Header: Workflow Setting Name, Description, Refresh, Save, Save As New Workflow, Add To App Menu, Windows Scheduler, Config Parameters, Close.
+ * Header: Workflow Setting Name, Description, Refresh, Save, Save As New Workflow, Add To Main Menu, Windows Scheduler, Config Parameters, Close.
  * Left: Tasks (tree grid). Right: Current Edit Task (form for selected task).
  */
 
@@ -17,6 +17,7 @@ import '@mescius/wijmo.styles/wijmo.css';
 import type { RootState } from '../../redux/store';
 import { addTab, closeTab, updateActiveTabPath, updateCurrentTabLabel } from '../../redux/features/ui/navigation/tabnavSlice';
 import { setUserMenu } from '../../redux/features/admin/userSessionSlice';
+import { incrementMenuRefreshTick } from '../../redux/features/ui/navigation/sidebarSlice';
 import { buildRoutePathFromParamObj, getReactPathForRouteCode } from '../../helper/navigationHelper';
 import appHelper from '../../helper/appHelper';
 import { useTheme } from '../../redux/hooks/useTheme';
@@ -806,6 +807,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
   const [newWorkflowName, setNewWorkflowName] = useState('');
   const [addExistingDropdownOpen, setAddExistingDropdownOpen] = useState(false);
   const [addToAppMenuPopupOpen, setAddToAppMenuPopupOpen] = useState(false);
+  const [isOnWorkflowMainMenu, setIsOnWorkflowMainMenu] = useState(false);
   const [windowsSchedulerMenuOpen, setWindowsSchedulerMenuOpen] = useState(false);
   const [windowsSchedulerMenuPos, setWindowsSchedulerMenuPos] = useState<{ top: number; left: number } | null>(
     null,
@@ -2002,7 +2004,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     setSaveAsOpen(false);
     dispatch(setIsBusy());
     try {
-      // Save As stays under Workflow Management only — Application is chosen later via Add To App Menu.
+      // Save As stays under Workflow Management only — Application is chosen later via Add To Main Menu.
       const result = await appTransactionService.saveAsOneWorkflowAutomation(
         currentTransaction.Id,
         '',
@@ -2058,8 +2060,31 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     isEmbedded,
   ]);
 
-  /** Angular generateNavigation: save, then QuickGenerateTransactionDefaultSeachNavigation (menu warning from server). */
-  const addToAppMenuForApplication = useCallback(
+  const refreshWorkflowMainMenuFlag = useCallback(async (workflowId?: number | null) => {
+    const tid = workflowId ?? resolveWorkflowId();
+    if (tid == null) {
+      setIsOnWorkflowMainMenu(false);
+      return;
+    }
+    try {
+      const rows = await adminSvc.listWorkflowMainMenuItems();
+      const marker = `WorkflowMainMenuTx:${tid}`;
+      const found = (Array.isArray(rows) ? rows : []).some((r: any) => {
+        const desc = String(r.Description ?? r.description ?? '');
+        return desc === marker;
+      });
+      setIsOnWorkflowMainMenu(found);
+    } catch {
+      setIsOnWorkflowMainMenu(false);
+    }
+  }, [resolveWorkflowId]);
+
+  useEffect(() => {
+    void refreshWorkflowMainMenuFlag();
+  }, [refreshWorkflowMainMenuFlag, currentTransaction?.Id, currentTransaction?.DefaultNavigationMenuId]);
+
+  /** Publish Form+Search, place runtime menu under Workflow Automation (not Application package). */
+  const publishWorkflowToMainMenuForApplication = useCallback(
     async (applicationId: number | string) => {
       setAddToAppMenuPopupOpen(false);
       const tid =
@@ -2067,7 +2092,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
         workflowTransactionIdRef.current ??
         routeWorkflowTransactionId(parsed);
       if (tid == null) {
-        showError('Workflow must be saved before adding to app menu.');
+        showError('Workflow must be saved before adding to main menu.');
         return;
       }
       const appIdNum = Number(applicationId);
@@ -2092,29 +2117,41 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
       dispatch(setIsBusy());
       try {
         await syncWorkflowNavigationToTargetApplication(Number(tid), appIdNum);
-        const data = await schemaMetadataService.quickGenerateTransactionDefaultSearchNavigation(Number(tid));
+        const name = String(currentTransactionRef.current?.TransactionName ?? '').trim()
+          || `Workflow ${tid}`;
+        const data = await adminSvc.addWorkflowToMainMenu(Number(tid), name);
         if (data?.ValidationResult?.Items?.length) {
           const lastItem = data.ValidationResult.Items[data.ValidationResult.Items.length - 1];
           showValidationMessages({ Items: [lastItem] }, true);
-        } else if (data?.IsSuccessful) {
-          showInfo('Published to the application menu. Open that menu item, create a record, Save, then Start Run. One record runs once. Cancel is on the run form after it has started.');
+        } else if (data?.IsSuccessful !== false) {
+          showInfo('Published under Workflow Automation. Open that menu item, create a record, Save, then Start Run.');
         }
-        if (data?.IsSuccessful) {
-          refresh();
-          try {
-            const userMenu = await adminSvc.retrieveUserTreeMenu();
-            dispatch(setUserMenu(userMenu));
-          } catch {
-            // Non-blocking — editor already refreshed; sidebar may need manual reload if this fails.
-          }
+        await refreshWorkflowMainMenuFlag(Number(tid));
+        refresh();
+        dispatch(incrementMenuRefreshTick());
+        try {
+          const userMenu = await adminSvc.retrieveUserTreeMenu();
+          dispatch(setUserMenu(userMenu));
+        } catch {
+          /* non-blocking */
         }
       } catch (e: any) {
-        showError(e?.message || 'Failed to add to app menu');
+        showError(e?.message || 'Failed to add to main menu');
       } finally {
         dispatch(setIsNotBusy());
       }
     },
-    [currentTransaction, parsed, save, refresh, dispatch, showError, showValidationMessages, showInfo],
+    [
+      currentTransaction,
+      parsed,
+      save,
+      refresh,
+      dispatch,
+      showError,
+      showValidationMessages,
+      showInfo,
+      refreshWorkflowMainMenuFlag,
+    ],
   );
 
   dictActionIdAndDtoRef.current = dictActionIdAndDto;
@@ -2809,18 +2846,23 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
     }
   }, [currentTransaction?.Id, dispatch, showError, showInfo, showValidationMessages]);
 
-  /** One app: add immediately. Multiple: small popup — click application row to add (no extra Add step). */
-  const handleAddToAppMenuClick = useCallback(() => {
+  /** Publish to Workflow Automation sidebar. Needs Application only for Search/DataSet ownership. */
+  const handleAddToMainMenuClick = useCallback(() => {
     if (applicationList.length === 0) {
-      showError('No applications available.');
+      showError('No applications available. Assign an Application before publishing.');
+      return;
+    }
+    const existingAppId = Number(currentTransaction?.SaasApplicationId ?? 0);
+    if (existingAppId > 0) {
+      void publishWorkflowToMainMenuForApplication(existingAppId);
       return;
     }
     if (applicationList.length === 1) {
-      void addToAppMenuForApplication(applicationList[0].Id);
+      void publishWorkflowToMainMenuForApplication(applicationList[0].Id);
       return;
     }
     setAddToAppMenuPopupOpen(true);
-  }, [applicationList, addToAppMenuForApplication, showError]);
+  }, [applicationList, publishWorkflowToMainMenuForApplication, showError, currentTransaction?.SaasApplicationId]);
 
   const handleClose = useCallback(() => {
     if (embedded?.onClose) {
@@ -2883,13 +2925,14 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
           >
             <i className="fa-solid fa-copy mr-1" aria-hidden /> Save As
           </button>
-          {!currentTransaction?.DefaultNavigationMenuId && (
+          {resolveWorkflowId() != null && !isOnWorkflowMainMenu && (
             <button
               type="button"
-              onClick={handleAddToAppMenuClick}
+              onClick={handleAddToMainMenuClick}
               className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}
+              title="Publish run Form/Search and add under Workflow Automation (before Workflow Management)"
             >
-              <i className="fa-solid fa-list-ul mr-1" aria-hidden /> Add To App Menu
+              <i className="fa-solid fa-plus mr-1" aria-hidden /><i className="fa-solid fa-bars text-[10px] relative -left-1" aria-hidden /> Add To Main Menu
             </button>
           )}
           {resolveWorkflowId() != null ? (
@@ -3634,7 +3677,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
         </div>
       ) : null}
 
-      {/* Add To App Menu – portal popup (not clipped by editor overflow / embedded frame) */}
+      {/* Add To Main Menu – pick Application for Search/DataSet ownership (menu goes under Workflow Automation). */}
       {addToAppMenuPopupOpen &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -3643,7 +3686,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
             style={{ zIndex: 10050 }}
             role="dialog"
             aria-modal="true"
-            aria-labelledby="workflow-add-to-app-menu-title"
+            aria-labelledby="workflow-add-to-main-menu-title"
             onClick={() => setAddToAppMenuPopupOpen(false)}
           >
             <div
@@ -3654,9 +3697,9 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
               <div
                 className={`flex shrink-0 items-center gap-2 border-b px-3 py-2.5 ${theme.mainContentSection} ${t('border_mainContentSection')}`}
               >
-                <i className={`fa-solid fa-list-ul shrink-0 ${theme.title}`} aria-hidden />
-                <span id="workflow-add-to-app-menu-title" className={`min-w-0 flex-auto text-sm font-semibold ${theme.title}`}>
-                  Add To App Menu
+                <i className={`fa-solid fa-bars shrink-0 ${theme.title}`} aria-hidden />
+                <span id="workflow-add-to-main-menu-title" className={`min-w-0 flex-auto text-sm font-semibold ${theme.title}`}>
+                  Add To Main Menu
                 </span>
                 <button
                   type="button"
@@ -3671,7 +3714,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
 
               <div className="flex min-h-0 flex-col gap-3 px-3 py-3">
                 <p className={`text-xs leading-relaxed ${theme.label}`}>
-                  Select an application. This workflow will be added to that application&apos;s navigation menu.
+                  Select an Application that owns the run Form/Search. The menu shortcut is added under Workflow Automation (not under that Application).
                 </p>
                 <div
                   className={`overflow-hidden rounded-md border ${theme.mainContentSection} ${t('border_mainContentSection')}`}
@@ -3686,7 +3729,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                         <button
                           type="button"
                           className={`flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left text-sm ${theme.contextMenu}`}
-                          onClick={() => void addToAppMenuForApplication(app.Id)}
+                          onClick={() => void publishWorkflowToMainMenuForApplication(app.Id)}
                         >
                           <span
                             className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border ${theme.mainContentSection} ${t('border_mainContentSection')}`}

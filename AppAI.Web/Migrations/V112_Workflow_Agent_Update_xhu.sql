@@ -109,3 +109,4 @@ UPDATE dbo.AppAgentSkillSet
 SET DisplayName = N'Workflow Builder Agent'
 WHERE AgentCode = N'app-workflow-configurator'
   AND (DisplayName IS NULL OR DisplayName <> N'Workflow Builder Agent');
+

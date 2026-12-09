@@ -5,6 +5,7 @@ import { useTabNavigation } from '../../redux/hooks/useTabNavigation';
 import { useTheme } from '../../redux/hooks/useTheme';
 import { isMasterSysAdminFromContext } from '../../helper/adminPermissionHelper';
 import { genericAgentSvc } from '../../webapi/genericAgentSvc';
+import { adminSvc } from '../../webapi/adminsvc';
 import { isGeneralAgentKey } from '../aiskill/generalAgent';
 
 // GlobalGuid constants for routing (matching AngularJS implementation)
@@ -28,6 +29,14 @@ const Sidebar: React.FC = () => {
 
   // Dynamic agent nav items fetched from the DB (IsActive=1 agents)
   const [activeAgentItems, setActiveAgentItems] = useState<Array<{ Id: string; Name: string; RouteCode: string; SkillKey: string }>>([]);
+  // Workflow Automation shortcuts (Add To Main Menu); Workflow Management stays last in the menu definition.
+  const [workflowMainMenuItems, setWorkflowMainMenuItems] = useState<Array<{
+    Id: string;
+    Name: string;
+    RouteCode: string;
+    Link: string;
+    Sort?: number;
+  }>>([]);
 
   useEffect(() => {
     genericAgentSvc.GetActiveAgents().then(agents => {
@@ -40,8 +49,24 @@ const Sidebar: React.FC = () => {
         SkillKey: a.SkillKey,
       })));
     });
+    adminSvc.listWorkflowMainMenuItems().then(async (rows) => {
+      const list = Array.isArray(rows) ? rows : [];
+      setWorkflowMainMenuItems(
+        list
+          .map((r: any) => ({
+            Id: `wf-main-${r.Id ?? r.id ?? r.Link ?? r.link}`,
+            Name: String(r.Name ?? r.name ?? 'Workflow'),
+            // Runtime publish: same as App Menu — MasterDataManagement + Search Id
+            RouteCode: 'MasterDataManagement',
+            Link: String(r.Link ?? r.link ?? ''),
+            Sort: r.Sort ?? r.sort ?? undefined,
+          }))
+          .filter((r) => r.Link)
+          .sort((a, b) => (Number(a.Sort) || 0) - (Number(b.Sort) || 0)),
+      );
+    }).catch(() => setWorkflowMainMenuItems([]));
   }, [menuRefreshTick]);
-  
+ 
   // Helper function to sort menu items by Sort property (following AngularJS logic)
   const sortMenuItems = (menuItems: any[]): any[] => {
     if (!menuItems || menuItems.length === 0) return menuItems;
@@ -180,8 +205,14 @@ const Sidebar: React.FC = () => {
       Id: 'sidebar-workflow-automation',
       Sort: 2.6,
       Name: 'Workflow Automation',
-      RouteCode: '/workflow-automation-management',
-      AppListMenu_List: []
+      AppListMenu_List: [
+        ...workflowMainMenuItems,
+        {
+          Id: 'workflow-management',
+          Name: 'Workflow Management',
+          RouteCode: '/workflow-automation-management',
+        },
+      ]
     },
     {
       Id: 'report-management',
@@ -287,7 +318,7 @@ const Sidebar: React.FC = () => {
       return sortMenuItems([...menus, applicationConfigurationMenu]);
     }
     return sortMenuItems(menus);
-  }, [applicationConfigurationMenu, activeAgentItems]);
+  }, [applicationConfigurationMenu, activeAgentItems, workflowMainMenuItems]);
 
   const sortedUserMenu = useMemo(() => {
     if (!userMenu) return null;
@@ -300,11 +331,13 @@ const Sidebar: React.FC = () => {
       return sortMenuItems(sysAdminMenusRaw.map((m: any) => ({ ...m, _fromUserMenu: false })));
     }
     const tagged = staticMenus.map((m: any) => ({ ...m, _fromUserMenu: false }));
-    const userTagged = sortedUserMenu ? sortedUserMenu.map((m: any) => {
-      const nameLower = (m.Name ?? '').toLowerCase();
-      const displayName = nameLower === 'project and workflow' ? 'Project and Task' : m.Name;
-      return { ...m, Name: displayName, _fromUserMenu: true };
-    }) : [];
+    const userTagged = sortedUserMenu
+      ? sortedUserMenu.map((m: any) => {
+          const nameLower = (m.Name ?? '').toLowerCase();
+          const displayName = nameLower === 'project and workflow' ? 'Project and Task' : m.Name;
+          return { ...m, Name: displayName, _fromUserMenu: true };
+        })
+      : [];
     return sortMenuItems([...tagged, ...userTagged]);
   }, [isSysAdmin, staticMenus, sortedUserMenu]);
 
@@ -425,6 +458,29 @@ const Sidebar: React.FC = () => {
     return menu.AppListMenu_List && menu.AppListMenu_List.length > 0;
   };
 
+  /** Runtime entries vs the single Management leaf under AI Agent / Workflow Automation. */
+  const childMenuIconClass = (parentMenu: any, child: any): string => {
+    const parentId = String(parentMenu?.Id ?? '');
+    const childId = String(child?.Id ?? '');
+    const route = String(child?.RouteCode ?? '').replace(/^\//, '').toLowerCase();
+
+    if (parentId === 'sidebar-ai-agent') {
+      if (childId === 'ai-agent-skill-set-mgt' || route === 'agent-skill-management') {
+        return 'fa-solid fa-gear';
+      }
+      return 'fa-solid fa-robot';
+    }
+    if (parentId === 'sidebar-workflow-automation') {
+      if (childId === 'workflow-management' || route === 'workflow-automation-management') {
+        return 'fa-solid fa-gear';
+      }
+      // Runtime published workflows (MasterDataManagement) + any other non-management child
+      return 'fa-solid fa-diagram-project';
+    }
+    if (childId.startsWith('config-')) return 'fa-solid fa-pencil';
+    return 'fa-solid fa-gear';
+  };
+
   // Check if a menu is expanded
   const isExpanded = (menuId: string) => {
     return expandedMenus.has(menuId);
@@ -524,21 +580,17 @@ const Sidebar: React.FC = () => {
                     if (hasChildren(child)) {
                       handleMenuToggle(child.Id);
                     } else {
+                      setSelectedMenuId(child.Id?.toString() ?? null);
                       handleMenuClick(child, e);
                     }
                   }}
                   className={`cursor-pointer flex items-center px-1 py-2 text-[13px] rounded-[4px] group ${selectedMenuId === child.Id?.toString() ? theme.sideBar_menu_active : theme.sideBar_menu}`}
                 >
                   <span className="w-8 h-8 mr-2 flex items-center justify-center">
-                    {child.Id && child.Id.toString().startsWith('config-') ? (
-                      // Config items: pencil icon
-                      <i className="fa-solid fa-pencil text-xs"></i>
-                    ) : isFromUserMenu ? (
-                      // User application dynamic sub-menus: hollow document icon
-                      <i className="fa-regular fa-file-lines text-xs"></i>
+                    {isFromUserMenu ? (
+                      <i className="fa-regular fa-file-lines text-xs" aria-hidden />
                     ) : (
-                      // Static management items: gear icon
-                      <i className="fa-solid fa-gear text-xs"></i>
+                      <i className={`${childMenuIconClass(menu, child)} text-xs`} aria-hidden />
                     )}
                   </span>
                   {child.Name}

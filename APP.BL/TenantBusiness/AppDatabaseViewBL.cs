@@ -1461,7 +1461,12 @@ namespace App.BL
             return viewDto;
         }
 
-        public static OperationCallResult<DatabaseViewUpdateDto> QuickGenerateTransactionDefaultSeachNavigation(int transactionId, DatabaseTableImportSettingDto importSettingDto = null, int? importSettingDataSetId = null)
+        public static OperationCallResult<DatabaseViewUpdateDto> QuickGenerateTransactionDefaultSeachNavigation(
+            int transactionId,
+            DatabaseTableImportSettingDto importSettingDto = null,
+            int? importSettingDataSetId = null,
+            bool placeUnderWorkflowAutomationMainMenu = false,
+            string workflowMainMenuDisplayName = null)
         {
             OperationCallResult<DatabaseViewUpdateDto> aOperationCallResult = new OperationCallResult<DatabaseViewUpdateDto>();
             ValidationResult validationResult = new ValidationResult();
@@ -1485,7 +1490,19 @@ namespace App.BL
                     importSettingDto.DefaultSearchId = ControlTypeValueConverter.ConvertValueToInt(searchDto.Id);
                 }
 
-                if (existingNavigationDto.DefaultMenuDto != null)
+                if (placeUnderWorkflowAutomationMainMenu)
+                {
+                    var displayName = !string.IsNullOrWhiteSpace(workflowMainMenuDisplayName)
+                        ? workflowMainMenuDisplayName.Trim()
+                        : (searchDto.Name ?? "Workflow");
+                    AppTreeListMenuBL.AddSearchToWorkflowAutomationMainMenu(
+                        validationResult,
+                        (int)searchDto.Id,
+                        transactionId,
+                        displayName,
+                        searchDto.Description);
+                }
+                else if (existingNavigationDto.DefaultMenuDto != null)
                 {
                     validationResult.Items.Add(new ValidationItem(typeof(AppSearchExDto), "App_SaveDataSetAndCreateSearchView_OK", ValidationItemType.Warning,
                      "App menu already exists. \n" + " Menu path: " + existingNavigationDto.DefaultMenuDto.MenuPath));
@@ -1526,10 +1543,23 @@ namespace App.BL
 
                         if (dbViewDto.SearchId.HasValue && dbViewDto.DataSetDto != null)
                         {
-                            //AppTransactionNavigationBL.RetrieveTransactionDefaultNavigationDto
-
-                            QuickGenerateTransactionDefaultSeachNavigation_GenerateAppMenu(validationResult,
-                                dbViewDto.SearchId.Value, dbViewDto.DataSetDto.SaasApplicationId, dbViewDto.DataSetDto.Name, dbViewDto.DataSetDto.Description);
+                            if (placeUnderWorkflowAutomationMainMenu)
+                            {
+                                var displayName = !string.IsNullOrWhiteSpace(workflowMainMenuDisplayName)
+                                    ? workflowMainMenuDisplayName.Trim()
+                                    : (dbViewDto.DataSetDto.Name ?? "Workflow");
+                                AppTreeListMenuBL.AddSearchToWorkflowAutomationMainMenu(
+                                    validationResult,
+                                    dbViewDto.SearchId.Value,
+                                    transactionId,
+                                    displayName,
+                                    dbViewDto.DataSetDto.Description);
+                            }
+                            else
+                            {
+                                QuickGenerateTransactionDefaultSeachNavigation_GenerateAppMenu(validationResult,
+                                    dbViewDto.SearchId.Value, dbViewDto.DataSetDto.SaasApplicationId, dbViewDto.DataSetDto.Name, dbViewDto.DataSetDto.Description);
+                            }
 
                             if (importSettingDto != null)
                             {

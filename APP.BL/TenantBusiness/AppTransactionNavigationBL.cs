@@ -74,6 +74,16 @@ namespace App.BL
 
                         var existingMenu = FindMenuInChildLevel(rootMenu, "MasterDataManagement", toReturn.QuickSearchId.Value.ToString());
 
+                        // Also find publish under Workflow Automation main menu (system sidebar).
+                        if (existingMenu == null && toReturn.QuickSearchId.HasValue)
+                        {
+                            existingMenu = AppTreeListMenuBL.FindWorkflowMainMenuBySearchId(toReturn.QuickSearchId.Value);
+                        }
+                        if (existingMenu == null && transactionId.HasValue)
+                        {
+                            existingMenu = AppTreeListMenuBL.FindWorkflowMainMenuByTransactionId(transactionId.Value);
+                        }
+
                         if (existingMenu != null)
                         {
                             toReturn.DefaultMenuDto = existingMenu;
