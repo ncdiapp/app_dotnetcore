@@ -69,18 +69,27 @@ const IMPORT_JSON_FILE_PATH_EXAMPLES = [
   'Example 2 (single local file): c:\\MyJsonFileFolder\\filename.json',
   'Example 3: http://www.sitename.com/filename.json',
   'Example 4: ftp://ftp.sitename.com/filename.json',
+  'Example 5 (App File MGT file): appfile:4991',
+  'Example 6 (App File MGT folder — all files in that folder): appfilefolder:12',
 ];
 const IMPORT_EXCEL_FILE_PATH_EXAMPLES = [
   'Example 1 (folder — all Excel files use the selected Import Setting): c:\\MyExcelFileFolder\\',
   'Example 2 (single local file): c:\\MyExcelFileFolder\\filename.xlsx',
   'Example 3: http://www.sitename.com/filename.xlsx',
   'Example 4: ftp://ftp.sitename.com/filename.xlsx',
+  'Example 5 (App File MGT file): appfile:4991',
+  'Example 6 (App File MGT folder — all files in that folder): appfilefolder:12',
 ];
 
 /** Angular: ImportToDatabaseTablesFromMultipleJsonFiles/ExcelFiles FilePath */
-const IMPORT_MULTI_JSON_ROOT_EXAMPLES = ['Example 1: c:\\MyJsonFileFolder\\'];
-const IMPORT_MULTI_EXCEL_ROOT_EXAMPLES = ['Example 1: c:\\MyExcelFileFolder\\'];
-
+const IMPORT_MULTI_JSON_ROOT_EXAMPLES = [
+  'Example 1: c:\\MyJsonFileFolder\\',
+  'Example 2 (App File MGT folder): appfilefolder:12',
+];
+const IMPORT_MULTI_EXCEL_ROOT_EXAMPLES = [
+  'Example 1: c:\\MyExcelFileFolder\\',
+  'Example 2 (App File MGT folder): appfilefolder:12',
+];
 /** Multi-file import matches by filename → Import Setting "Original File" (no setting picker on the task). */
 const IMPORT_MULTI_JSON_FOLDER_HELP =
   'This task does not select a JSON Import Setting.\n' +

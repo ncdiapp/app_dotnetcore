@@ -21,8 +21,12 @@ export const WORKFLOW_CONFIG_SKILL_KEY = 'app-workflow-configurator';
 /** After Agent Management → editor handoff via workflow_open. */
 const WORKFLOW_EDITOR_AUTO_CONTINUE =
   'The Workflow editor is open on the left — keep configuring beside the task tree. ' +
-  'Briefly confirm what exists (name / id / tasks). Do not re-ask for the same trunk-plan approval. ' +
-  'Continue the next trunk step (e.g. Import Setting handoff for sample→mapping→staging with returnToCaller, or bind/validate) unless the user asked something else.';
+  'Do not re-ask for the same trunk-plan approval. ' +
+  'If this chat just received Returned from Import Setting (branch complete) with settingParameterId: ' +
+  'bind that id on the Import-type task, ask_user for live FilePath ' +
+  '(disk/http/ftp OR App File MGT appfile:{fileId} / appfilefolder:{folderId}), apply, request_workflow_reload. ' +
+  'Do NOT hand off to Import Setting again. Then Forms if the trunk asks, else finish. ' +
+  'Otherwise if Tasks has only a root Composition (no Import-type child 66/76/71): add_task Import-type, apply, reload, then hand off Import Setting (returnToCaller).';
 
 type DirtyGateProps = {
   isDirty?: boolean;
@@ -119,6 +123,26 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
         if (props.kind === 'workflow') {
           const handoff = consumeWorkflowConfigChatHandoff();
           const continued = continueChatKeyProp || (handoff.chatKey || '').trim();
+          const wfId = Number(props.workflowTransactionId) || 0;
+          // List/unbound continue key → editor-bound key so Import Return opens dock (2), not Agent chat (1).
+          if (continued && wfId > 0) {
+            const m = /^workflow-config:\d+:(\d+):/i.exec(continued);
+            const continuedWfId = m ? Number(m[1]) : -1;
+            if (continuedWfId !== wfId) {
+              const editorKey = await genericAgentSvc.EnsureWorkflowConfigChat(
+                wfId,
+                props.scope,
+                continued,
+              );
+              if (!cancelled) {
+                setChatKey(editorKey || continued);
+                if (continueChatKeyProp || handoff.autoContinue) {
+                  setAutoContinueMessage(WORKFLOW_EDITOR_AUTO_CONTINUE);
+                }
+              }
+              return;
+            }
+          }
           if (continued) {
             if (!cancelled) {
               setChatKey(continued);

@@ -3,6 +3,7 @@
 -- Current: Live import trunk ownership — Workflow owns sample→live import (+ optional Forms).
 -- Import Setting = mapping + staging only; live JSON/Excel/API loads use Workflow Import-type tasks.
 -- Also: after create_workflow apply → workflow_open editor so user sees the tree while configuring.
+-- DisplayName: App Workflow Agent → Workflow Builder Agent (AgentCode unchanged).
 
 SET NOCOUNT ON;
 
@@ -69,9 +70,42 @@ UPDATE dbo.AppAgentSkillSet
 SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
 
 ## WORKFLOW BRANCH — DO NOT BOUNCE (platform)
-If the first user message is Transferred from App Workflow Agent (or says THIS Specialist is one branch / returnToCaller):
+If the first user message is Transferred from Workflow Builder Agent / App Workflow Agent (or says THIS Specialist is one branch / returnToCaller):
 YOU must run Import Setting tools now (pick sample → create/propose mapping → ensure tables).
 ✗ Do NOT ask_user to Approve a live-import plan or Hand off to Workflow again until you have settingParameterId + staging outcomes.
 ✓ When mapping/staging is done: propose_specialist_handoff(returnToCaller=true, seedGoal=settingParameterId + tables + remaining trunk).'
 WHERE AgentCode = N'app-import-configurator'
   AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%WORKFLOW BRANCH — DO NOT BOUNCE (platform)%');
+
+/* ── Soften older LIVE IMPORT TRUNK "Confirm … if UI did not already" ─────── */
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(
+    SystemPrompt,
+    N'1) YOU own the trunk. Confirm a short step plan (ask_user) if the UI did not already.
+2) Create/open Workflow and add an Import-type task for the live path.
+3) propose_specialist_handoff(targetSkillKey=app-import-configurator) for sample → mapping → ensure tables; seedGoal = remaining trunk. After Import finishes it must returnToCaller=true back to YOU.',
+    N'1) YOU own the trunk. If the platform flowchart already got Approve — do NOT ask_user again for the same plan.
+2) Create/open Workflow AND add an Import-type task (66/76/71) under the root (Tasks must not stay empty/root-only) before any Import Setting handoff.
+3) Only then propose_specialist_handoff(targetSkillKey=app-import-configurator) for sample → mapping → ensure tables; seedGoal = remaining trunk. After Import finishes it must returnToCaller=true back to YOU.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%Confirm a short step plan (ask_user) if the UI did not already%';
+
+/* ── No duplicate plan ask + Import task before Import handoff ───────────── */
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+## NO DUPLICATE TRUNK ASK + IMPORT TASK FIRST (platform)
+If the platform already showed the live-import flowchart and the user clicked Approve plan — continue in Workflow Agent:
+✗ Do NOT ask_user again with the same plan / ""Approve Plan & Start"" / Modify Plan.
+✓ Immediately: create_workflow (if needed) AND add_task Import-type (JSON 66 / Excel 76 / API 71) under the root so the Tasks tree is not empty (root Composition alone is NOT done for Step 1).
+✓ Then workflow_open or request_workflow_reload so the left Tasks list shows the Import task.
+✗ Do NOT propose_specialist_handoff(app-import-configurator) until that Import-type task exists on the Workflow.
+Step 1 Done when: Workflow shell + Import-type child task exist (visible in Tasks).'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%NO DUPLICATE TRUNK ASK + IMPORT TASK FIRST (platform)%');
+
+/* ── Display name only (AgentCode stays app-workflow-configurator) ────────── */
+UPDATE dbo.AppAgentSkillSet
+SET DisplayName = N'Workflow Builder Agent'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (DisplayName IS NULL OR DisplayName <> N'Workflow Builder Agent');

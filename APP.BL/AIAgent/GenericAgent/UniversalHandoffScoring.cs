@@ -526,7 +526,7 @@ namespace App.BL.AIAgent.GenericAgent
                     list.Add(new SpecialistHandoffCandidate
                     {
                         SkillKey = UniversalTrunkPlanBL.WorkflowSkillKey,
-                        Name = "Workflow Configurator Agent",
+                        Name = WorkflowConfigConstants.DisplayName,
                         Description = "Builds Workflows and Import-type tasks for live JSON/Excel/API loads.",
                         Reason = "Owns live import trunk: Workflow Import tasks; Import Setting is a branch for mapping/staging.",
                         Score = 96,

@@ -234,7 +234,7 @@ namespace App.BL.AIAgent.GenericAgent
                         Title = "Create / open Workflow + Import task",
                         Detail = "Add an Import-type task (JSON 66 / Excel 76 / API 71) for live loads.",
                         OwnerSkillKey = WorkflowSkillKey,
-                        OwnerName = "Workflow Configurator Agent",
+                        OwnerName = WorkflowConfigConstants.DisplayName,
                         DoneWhen = "Workflow shell + Import task exist.",
                         Kind = "specialist"
                     },
@@ -251,11 +251,12 @@ namespace App.BL.AIAgent.GenericAgent
                     new TrunkPlanStep
                     {
                         Index = 2,
-                        Title = "Return to Workflow Agent",
-                        Detail = "Bind Import Setting on the Import task; validate / test run live path.",
+                        Title = "Return to Workflow Builder Agent",
+                        Detail = "Bind settingParameterId on the Import task; ask_user for live FilePath " +
+                            "(disk/http/ftp or App File MGT appfile:{fileId} / appfilefolder:{folderId}); apply; reload.",
                         OwnerSkillKey = WorkflowSkillKey,
-                        OwnerName = "Workflow Configurator Agent",
-                        DoneWhen = "Import task bound and ready to run live data.",
+                        OwnerName = WorkflowConfigConstants.DisplayName,
+                        DoneWhen = "Import task bound + FilePath set; ready to run live data.",
                         Kind = "return"
                     }
                 }
@@ -471,13 +472,13 @@ namespace App.BL.AIAgent.GenericAgent
                     new TrunkPlanStep
                     {
                         Index = 0,
-                        Title = "Workflow Agent (trunk owner)",
+                        Title = "Workflow Builder Agent (trunk owner)",
                         Detail = includeForms
                             ? "Plans: Workflow + Import task → Import Setting branch → bind live import → Forms → done."
                             : "Plans: Workflow + Import task → Import Setting branch → bind live import → done.",
                         OwnerSkillKey = WorkflowSkillKey,
-                        OwnerName = "Workflow Configurator Agent",
-                        DoneWhen = "Workflow Agent finishes the live-import trunk (or returns remaining work).",
+                        OwnerName = WorkflowConfigConstants.DisplayName,
+                        DoneWhen = "Workflow Builder Agent finishes the live-import trunk (or returns remaining work).",
                         Kind = "specialist"
                     },
                     new TrunkPlanStep

@@ -397,11 +397,22 @@ namespace App.BL.AIAgent.GenericAgent
             var evidence = LoadEvidence(identity, branchSessionKey, branchSkillKey);
             var originalBlock = BuildOriginalUserRequestBlock(evidence);
 
+            // Prefer editor-bound Workflow chat (wfId>0) so Return opens Workflow editor dock, not list Agent chat.
+            var unboundCallerSession = callerSession;
+            TryRemapWorkflowCallerToEditorSession(
+                userId, dsId, ref callerSession, callerSkill, outcomes, evidence);
+
             TrunkPlan advancedPlan = null;
             try
             {
                 var callerDetail = AppGenericAgentSessionBL.LoadBySessionKey(
                     callerSession, callerSkill, userId, dsId);
+                if ((callerDetail?.Messages == null || callerDetail.Messages.Count == 0)
+                    && !string.Equals(unboundCallerSession, callerSession, StringComparison.OrdinalIgnoreCase))
+                {
+                    callerDetail = AppGenericAgentSessionBL.LoadBySessionKey(
+                        unboundCallerSession, callerSkill, userId, dsId);
+                }
                 var priorPlan = UniversalTrunkPlanBL.TryFindLatest(callerDetail?.Messages);
                 advancedPlan = UniversalTrunkPlanBL.AdvanceAfterBranchReturn(priorPlan, branchSkillKey);
             }
@@ -410,11 +421,18 @@ namespace App.BL.AIAgent.GenericAgent
                 SwallowLog.Write(swallowed, "Advance trunk plan on return must not fail handoff");
             }
 
+            var wfIdForContent = TryParseWorkflowIdFromSessionKey(callerSession);
+            if (wfIdForContent <= 0)
+                wfIdForContent = TryFindWorkflowIdInText(
+                    outcomes + " " + originalBlock + " " + (evidence?.Text ?? "") + " " + (evidence?.Goal ?? ""));
+
             var content = new StringBuilder();
             content.AppendLine("Returned from " + branchLabel + " (branch complete).");
             content.AppendLine();
             content.AppendLine("Branch outcomes:");
             content.AppendLine("- " + TrimTo(OneLine(outcomes), 800));
+            if (wfIdForContent > 0)
+                content.AppendLine("- Workflow Transaction ID " + wfIdForContent);
             content.AppendLine();
             if (!string.IsNullOrWhiteSpace(originalBlock))
             {
@@ -427,10 +445,28 @@ namespace App.BL.AIAgent.GenericAgent
                 content.AppendLine(remaining);
                 content.AppendLine();
             }
+            if (string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(branchSkillKey, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
+            {
+                content.AppendLine(
+                    "Next (Workflow trunk): bind settingParameterId on the Import-type task; " +
+                    "ask_user for live FilePath (disk/http/ftp or App File MGT appfile:{fileId} / appfilefolder:{folderId}); " +
+                    "apply; request_workflow_reload. Do NOT hand off Import Setting again.");
+                content.AppendLine();
+            }
             content.AppendLine(
                 "Resume the trunk plan at the next remaining node. " +
                 "Decide the next clear branch (another Specialist) or finish if nothing remains. " +
                 "Do not re-do work this branch already completed. Never invent Form/Workflow/API unless the trunk asks.");
+
+            // Ensure editor session exists + adopt list transcript before appending return turns.
+            if (!string.Equals(unboundCallerSession, callerSession, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase))
+            {
+                AppGenericAgentSessionBL.EnsureWorkflowConfigSession(callerSession, userId, dsId);
+                AppGenericAgentSessionBL.CopyMessagesIfTargetShorter(
+                    unboundCallerSession, callerSession, callerSkill, userId, dsId);
+            }
 
             AgentDataAnalyzeCacheBL.CopySession(branchSessionKey, callerSession);
 
@@ -472,6 +508,10 @@ namespace App.BL.AIAgent.GenericAgent
                 }
             }
 
+            var summary = TrimTo(OneLine(outcomes), 400);
+            if (wfIdForContent > 0 && summary.IndexOf("Workflow", StringComparison.OrdinalIgnoreCase) < 0)
+                summary = TrimTo("Workflow Transaction ID " + wfIdForContent + ". " + summary, 400);
+
             AppGenericAgentSessionBL.AppendMessage(
                 branchSessionKey,
                 branchSkillKey,
@@ -486,7 +526,7 @@ namespace App.BL.AIAgent.GenericAgent
                         ["targetSkillKey"] = callerSkill,
                         ["targetSessionKey"] = callerSession,
                         ["targetName"] = string.IsNullOrWhiteSpace(callerLabel) ? callerSkill : callerLabel,
-                        ["summary"] = TrimTo(OneLine(outcomes), 400),
+                        ["summary"] = summary,
                         ["returnToCaller"] = true
                     }
                 });
@@ -496,9 +536,94 @@ namespace App.BL.AIAgent.GenericAgent
                 TargetSkillKey = callerSkill,
                 TargetSessionKey = callerSession,
                 TargetName = string.IsNullOrWhiteSpace(callerLabel) ? callerSkill : callerLabel,
-                Summary = TrimTo(OneLine(outcomes), 400),
+                Summary = summary,
                 ReturnToCaller = true
             };
+        }
+
+        /// <summary>
+        /// If caller is Workflow list chat (workflow-config:{user}:0:…), remap to editor-bound key
+        /// when a Workflow Transaction ID can be recovered from outcomes / evidence / messages.
+        /// </summary>
+        static void TryRemapWorkflowCallerToEditorSession(
+            int userId,
+            int dsId,
+            ref string callerSession,
+            string callerSkill,
+            string outcomes,
+            ChatEvidence evidence)
+        {
+            if (!string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase))
+                return;
+            var wfId = TryParseWorkflowIdFromSessionKey(callerSession);
+            if (wfId > 0) return;
+
+            wfId = TryFindWorkflowIdInText(outcomes ?? "");
+            if (wfId <= 0)
+                wfId = TryFindWorkflowIdInText((evidence?.Text ?? "") + " " + (evidence?.Goal ?? "") + " " + (evidence?.FinalAnswer ?? ""));
+            if (wfId <= 0)
+            {
+                try
+                {
+                    var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                        callerSession, callerSkill, userId, dsId);
+                    wfId = TryFindWorkflowIdInMessages(detail?.Messages);
+                }
+                catch (Exception swallowed)
+                {
+                    SwallowLog.Write(swallowed, "Scan caller chat for Workflow id on return");
+                }
+            }
+            if (wfId <= 0) return;
+
+            var scope = TryParseScopeFromWorkflowSessionKey(callerSession);
+            if (string.IsNullOrWhiteSpace(scope)) scope = "default";
+            callerSession = WorkflowConfigConstants.MakeChatKey(userId, wfId, scope);
+        }
+
+        static int TryParseWorkflowIdFromSessionKey(string sessionKey)
+        {
+            var m = Regex.Match(sessionKey ?? "", @"^workflow-config:\d+:(\d+):", RegexOptions.IgnoreCase);
+            if (!m.Success) return 0;
+            return int.TryParse(m.Groups[1].Value, out var id) ? id : 0;
+        }
+
+        static string TryParseScopeFromWorkflowSessionKey(string sessionKey)
+        {
+            var m = Regex.Match(sessionKey ?? "", @"^workflow-config:\d+:\d+:(.+)$", RegexOptions.IgnoreCase);
+            return m.Success ? m.Groups[1].Value.Trim() : "";
+        }
+
+        static int TryFindWorkflowIdInText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return 0;
+            var patterns = new[]
+            {
+                @"Workflow(?:\s+Transaction)?\s*ID[:\s#]*(\d+)",
+                @"workflowTransactionId[=:\s""']+(\d+)",
+                @"create_workflow[^\d]{0,40}(\d{3,})",
+            };
+            foreach (var p in patterns)
+            {
+                var m = Regex.Match(text, p, RegexOptions.IgnoreCase);
+                if (m.Success && int.TryParse(m.Groups[1].Value, out var id) && id > 0)
+                    return id;
+            }
+            return 0;
+        }
+
+        static int TryFindWorkflowIdInMessages(List<JObject> messages)
+        {
+            if (messages == null || messages.Count == 0) return 0;
+            for (var i = messages.Count - 1; i >= 0; i--)
+            {
+                var m = messages[i];
+                if (m == null) continue;
+                var c = (m.Value<string>("content") ?? "") + " " + (m.ToString(Formatting.None) ?? "");
+                var id = TryFindWorkflowIdInText(c);
+                if (id > 0) return id;
+            }
+            return 0;
         }
 
         static string ResolveSourceAgentLabel(int dataSourceId, string sourceSkillKey)

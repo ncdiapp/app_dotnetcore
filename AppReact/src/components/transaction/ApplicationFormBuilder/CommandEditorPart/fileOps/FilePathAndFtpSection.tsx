@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useTheme } from '../../../../../redux/hooks/useTheme';
+import AppFilePickOrUploadDialog from '../../../../common/AppFilePickOrUploadDialog';
 
 function isLikelyFtpPath(path: string) {
   const p = (path || '').trim().toLowerCase();
@@ -14,10 +15,13 @@ export function FilePathAndFtpSection(props: {
   helpLines?: string[];
   /** Longer how-to text; shown via ? next to the label (toggle). */
   labelHelp?: string;
+  /** Show Browse App File MGT (sets appfile:{id}). Default true for Import JSON/Excel paths. */
+  allowAppFileBrowse?: boolean;
 }) {
   const { theme } = useTheme();
-  const { label, action, filePathProp, onMarkChange, helpLines, labelHelp } = props;
+  const { label, action, filePathProp, onMarkChange, helpLines, labelHelp, allowAppFileBrowse = true } = props;
   const [helpOpen, setHelpOpen] = useState(false);
+  const [pickOpen, setPickOpen] = useState(false);
 
   const filePathValue = String(action?.ActionAttribute?.[filePathProp] ?? '');
   const showFtpLogin = useMemo(() => isLikelyFtpPath(filePathValue), [filePathValue]);
@@ -41,16 +45,29 @@ export function FilePathAndFtpSection(props: {
           ) : null}
         </div>
         <div className="flex flex-col gap-1">
-          <input
-            type="text"
-            className={`w-full max-w-72 min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
-            value={filePathValue}
-            onChange={(e) => {
-              action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
-              action.ActionAttribute[filePathProp] = e.target.value;
-              onMarkChange();
-            }}
-          />
+          <div className="flex items-center gap-1.5 max-w-xl">
+            <input
+              type="text"
+              className={`w-1 flex-auto min-w-0 h-7 px-2 text-xs border ${theme.inputBox} focus:outline-none`}
+              value={filePathValue}
+              onChange={(e) => {
+                action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
+                action.ActionAttribute[filePathProp] = e.target.value;
+                onMarkChange();
+              }}
+              placeholder="path, url, appfile:123, or appfilefolder:12"
+            />
+            {allowAppFileBrowse ? (
+              <button
+                type="button"
+                className={`flex-none px-2 h-7 text-xs rounded-[4px] ${theme.button_default}`}
+                title="Pick a file from App File Management"
+                onClick={() => setPickOpen(true)}
+              >
+                App File MGT
+              </button>
+            ) : null}
+          </div>
           {helpLines?.length ? (
             <div className={`text-[11px] ${theme.label} opacity-80 leading-4`}>
               {helpLines.map((l) => (
@@ -67,6 +84,22 @@ export function FilePathAndFtpSection(props: {
           ) : null}
         </div>
       </div>
+
+      {allowAppFileBrowse ? (
+        <AppFilePickOrUploadDialog
+          isOpen={pickOpen}
+          onClose={() => setPickOpen(false)}
+          preferUpload={false}
+          title="Choose live import file (App File MGT)"
+          hint="Sets FilePath to appfile:{fileId}. For a whole folder, type appfilefolder:{folderId} manually."
+          onPicked={(result) => {
+            if (!result?.fileId) return;
+            action.ActionAttribute = action.ActionAttribute || { ChildActionList: [] };
+            action.ActionAttribute[filePathProp] = `appfile:${Number(result.fileId)}`;
+            onMarkChange();
+          }}
+        />
+      ) : null}
 
       {showFtpLogin ? (
         <>

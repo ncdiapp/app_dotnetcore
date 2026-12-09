@@ -3,14 +3,14 @@ using System;
 namespace App.BL.AIAgent.GenericAgent
 {
     /// <summary>
-    /// Identity constants for the App Workflow Agent (Agent Management–configured, shared engine).
+    /// Identity constants for the Workflow Builder Agent (Agent Management–configured, shared engine).
     /// No fixed Prompt lives in code: Prompt, Skills, library subscriptions and exclusions are DB data.
     /// Design: Document/AgentDesign/Workflow-Agent-Design.md
     /// </summary>
     public static class WorkflowConfigConstants
     {
         public const string SkillKey = "app-workflow-configurator";
-        public const string DisplayName = "App Workflow Agent";
+        public const string DisplayName = "Workflow Builder Agent";
 
         public const string ConfigLibraryKey = "platform-workflow-config";
         public const string IntegrationLibraryKey = "platform-data-integration-config";

@@ -3584,16 +3584,34 @@ namespace App.BL
             }
         }
 
+        private static string ResolveImportFilePathOrFail(
+            OperationCallResult<TransactionCommandActionResultDto> toReturn,
+            string filePath)
+        {
+            if (!App.BL.AIAgent.GenericAgent.WorkflowConfig.AppFileImportPathResolver.TryResolve(
+                    filePath, out var resolved, out var err))
+            {
+                toReturn.ValidationResult.Items.Add(new ValidationItem(
+                    typeof(AppProjectWorkFlowActionExDto),
+                    "ImportFilePath",
+                    ValidationItemType.Error,
+                    err ?? "Invalid FilePath."));
+                return null;
+            }
+            return resolved;
+        }
+
         private static void ExecuteCommand_ImportToDatabaseTableFromJson(OperationCallResult<TransactionCommandActionResultDto> toReturn, AppProjectWorkFlowActionExDto action)
         {
             if (action.ActionAttribute != null && action.ActionAttribute.JsonImportSettingId.HasValue && !string.IsNullOrWhiteSpace(action.ActionAttribute.FilePath))
             {
                 int importSettingId = action.ActionAttribute.JsonImportSettingId.Value;
+                var resolvedPath = ResolveImportFilePathOrFail(toReturn, action.ActionAttribute.FilePath);
+                if (resolvedPath == null) return;
 
-
-                if (action.ActionAttribute.FilePath.ToLower().StartsWith("http"))
+                if (resolvedPath.ToLower().StartsWith("http"))
                 {
-                    string url = action.ActionAttribute.FilePath;
+                    string url = resolvedPath;
 
                     var oneFileResult = AppIntergrationSettingBL.UpdateStagingTableDataFromJsonFilePath(importSettingId, url);
 
@@ -3603,9 +3621,9 @@ namespace App.BL
                     }
 
                 }
-                else if (action.ActionAttribute.FilePath.ToLower().StartsWith("ftp"))
+                else if (resolvedPath.ToLower().StartsWith("ftp"))
                 {
-                    string ftpFilePath = action.ActionAttribute.FilePath;
+                    string ftpFilePath = resolvedPath;
                     string ftpUserName = ControlTypeValueConverter.ConvertValueToStringWithDefaultEmptyString(action.ActionAttribute.FtpUserName);
                     string ftpPassword = ControlTypeValueConverter.ConvertValueToStringWithDefaultEmptyString(action.ActionAttribute.FtpPassword);
 
@@ -3618,7 +3636,7 @@ namespace App.BL
                 }
                 else
                 {
-                    string folderPath = action.ActionAttribute.FilePath;
+                    string folderPath = resolvedPath;
 
 
                     if (folderPath.ToLowerInvariant().IndexOf(".json") != -1
@@ -3665,10 +3683,12 @@ namespace App.BL
             if (action.ActionAttribute != null && action.ActionAttribute.ExcelImportSettingId.HasValue && !string.IsNullOrWhiteSpace(action.ActionAttribute.FilePath))
             {
                 int importSettingId = action.ActionAttribute.ExcelImportSettingId.Value;
+                var resolvedPath = ResolveImportFilePathOrFail(toReturn, action.ActionAttribute.FilePath);
+                if (resolvedPath == null) return;
 
-                if (action.ActionAttribute.FilePath.ToLower().StartsWith("http"))
+                if (resolvedPath.ToLower().StartsWith("http"))
                 {
-                    string url = action.ActionAttribute.FilePath;
+                    string url = resolvedPath;
                     var oneFileResult = AppDatabaseTableImportBL.UpdateImportedTableDataFromExcelFilePath(importSettingId, url);
 
                     if (!oneFileResult.IsSuccessful)
@@ -3677,9 +3697,9 @@ namespace App.BL
                     }
 
                 }
-                else if (action.ActionAttribute.FilePath.ToLower().StartsWith("ftp"))
+                else if (resolvedPath.ToLower().StartsWith("ftp"))
                 {
-                    string ftpFilePath = action.ActionAttribute.FilePath;
+                    string ftpFilePath = resolvedPath;
                     string ftpUserName = ControlTypeValueConverter.ConvertValueToStringWithDefaultEmptyString(action.ActionAttribute.FtpUserName);
                     string ftpPassword = ControlTypeValueConverter.ConvertValueToStringWithDefaultEmptyString(action.ActionAttribute.FtpPassword);
 
@@ -3692,7 +3712,7 @@ namespace App.BL
                 }
                 else
                 {
-                    string folderPath = action.ActionAttribute.FilePath;
+                    string folderPath = resolvedPath;
 
                     if (folderPath.ToLowerInvariant().IndexOf(".csv") != -1
                            || folderPath.ToLowerInvariant().IndexOf(".xls") != -1
@@ -3745,7 +3765,9 @@ namespace App.BL
         {
             if (action.ActionAttribute != null && !string.IsNullOrWhiteSpace(action.ActionAttribute.FilePath))
             {
-                string folderPath = action.ActionAttribute.FilePath;
+                var resolvedPath = ResolveImportFilePathOrFail(toReturn, action.ActionAttribute.FilePath);
+                if (resolvedPath == null) return;
+                string folderPath = resolvedPath;
 
                 DirectoryInfo d = new DirectoryInfo(folderPath);
 
@@ -3798,7 +3820,9 @@ namespace App.BL
         {
             if (action.ActionAttribute != null && !string.IsNullOrWhiteSpace(action.ActionAttribute.FilePath))
             {
-                string folderPath = action.ActionAttribute.FilePath;
+                var resolvedPath = ResolveImportFilePathOrFail(toReturn, action.ActionAttribute.FilePath);
+                if (resolvedPath == null) return;
+                string folderPath = resolvedPath;
 
                 DirectoryInfo d = new DirectoryInfo(folderPath);
 

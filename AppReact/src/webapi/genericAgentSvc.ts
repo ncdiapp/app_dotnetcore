@@ -434,11 +434,19 @@ class GenericAgentService {
         return String(data?.Object || '');
     }
 
-    async EnsureWorkflowConfigChat(workflowTransactionId: number, scope: string): Promise<string> {
+    async EnsureWorkflowConfigChat(
+        workflowTransactionId: number,
+        scope: string,
+        sourceSessionKey?: string | null,
+    ): Promise<string> {
         const res = await fetch(`${BASE}/EnsureWorkflowConfigChat`, {
             method: 'POST',
             headers: getHeaders(),
-            body: JSON.stringify({ TransactionId: workflowTransactionId, Scope: scope }),
+            body: JSON.stringify({
+                TransactionId: workflowTransactionId,
+                Scope: scope,
+                SourceSessionKey: (sourceSessionKey || '').trim() || undefined,
+            }),
         });
         const data = await res.json();
         if (!res.ok || data?.ValidationResult?.IsValid === false) {

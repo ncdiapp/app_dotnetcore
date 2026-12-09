@@ -542,6 +542,22 @@ function buildWorkflowCommandNodeTreeClientSide(
   return treeNodes;
 }
 
+function buildRootOnlyWorkflowTreeNode(root: any): any[] {
+  if (!root) return [];
+  return [
+    {
+      ...root,
+      DisplayName: root.DisplayName ?? root.Name ?? 'Root',
+      ActionFlowOrder: root.ActionFlowOrder ?? 1,
+      ParentTreeNodeCommandId: null,
+      TreeNodeLogicId: '|root_' + (root.Id ?? 'new'),
+      ProgressStatus: root.ProgressStatus ?? '',
+      ErrorMessage: root.ErrorMessage ?? '',
+      WorkflowChildTreeNodes: [],
+    },
+  ];
+}
+
 function resolveWorkflowCommandNodeTree(
   transactionData: any,
   compositionActionType: number,
@@ -552,7 +568,10 @@ function resolveWorkflowCommandNodeTree(
   const root = findWorkflowRootCommand(commandList, compositionActionType);
   if (!root) return [];
   ensureWorkflowRootCommandShape(root);
-  return buildWorkflowCommandNodeTreeClientSide(commandList, root, compositionActionType);
+  const children = buildWorkflowCommandNodeTreeClientSide(commandList, root, compositionActionType);
+  // Root-only workflows (empty ChildActionList): still show the root so Tasks is not blank.
+  if (children.length > 0) return children;
+  return buildRootOnlyWorkflowTreeNode(root);
 }
 
 function findWorkflowTreeNodeByCommandId(nodes: any[] | undefined, commandId: number): any | null {

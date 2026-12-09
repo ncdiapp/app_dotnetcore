@@ -42,6 +42,11 @@ namespace APP.Components.Dto
         public int TransactionId { get; set; }
         /// <summary>Master Detail root value, "list", or "new:{guid}".</summary>
         public string Scope { get; set; }
+        /// <summary>
+        /// Optional: when opening Workflow editor chat, copy transcript from this list/unbound
+        /// session into the editor-bound key so Return hand-offs resume beside the tree.
+        /// </summary>
+        public string SourceSessionKey { get; set; }
     }
 
     public class SearchViewConfigChatRequestDto

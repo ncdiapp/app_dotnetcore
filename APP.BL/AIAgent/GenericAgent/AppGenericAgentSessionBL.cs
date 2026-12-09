@@ -106,6 +106,49 @@ IF COL_LENGTH('dbo.AppGenericAgentSession', 'AgentID') IS NOT NULL
                 nameof(EnsureWorkflowConfigSession));
         }
 
+        /// <summary>
+        /// Copy transcript from <paramref name="sourceSessionKey"/> into <paramref name="targetSessionKey"/>
+        /// when the target is empty (or has fewer messages). Used when Workflow list chat continues
+        /// into an editor-bound key so Return resumes in the editor dock.
+        /// </summary>
+        public static bool CopyMessagesIfTargetShorter(
+            string sourceSessionKey,
+            string targetSessionKey,
+            string skillKey,
+            int userId,
+            int dataSourceId)
+        {
+            try
+            {
+                sourceSessionKey = (sourceSessionKey ?? "").Trim();
+                targetSessionKey = (targetSessionKey ?? "").Trim();
+                skillKey = (skillKey ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(sourceSessionKey)
+                    || string.IsNullOrWhiteSpace(targetSessionKey)
+                    || string.IsNullOrWhiteSpace(skillKey)
+                    || string.Equals(sourceSessionKey, targetSessionKey, StringComparison.OrdinalIgnoreCase)
+                    || userId <= 0
+                    || dataSourceId <= 0)
+                    return false;
+
+                var source = LoadBySessionKey(sourceSessionKey, skillKey, userId, dataSourceId);
+                var srcList = CloneMessages(source?.Messages);
+                if (srcList == null || srcList.Count == 0) return false;
+
+                var target = LoadBySessionKey(targetSessionKey, skillKey, userId, dataSourceId);
+                var tgtList = CloneMessages(target?.Messages);
+                if (tgtList != null && tgtList.Count >= srcList.Count) return false;
+
+                SaveSession(skillKey, userId, dataSourceId, srcList, targetSessionKey);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                NLog.LogManager.GetCurrentClassLogger().Error(ex, nameof(CopyMessagesIfTargetShorter));
+                return false;
+            }
+        }
+
         /// <summary>Insert empty API Provider Config chat if missing. Key api-config:{userId}:…</summary>
         public static bool EnsureApiProviderConfigSession(string sessionKey, int userId, int dataSourceId)
         {

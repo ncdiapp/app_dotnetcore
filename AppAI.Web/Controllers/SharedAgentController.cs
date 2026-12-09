@@ -637,6 +637,15 @@ public class SharedAgentController : SecureBaseController
                 ValidationItemType.Error, "App Workflow Agent is not installed for this tenant (run the V095 migration)."));
             return result;
         }
+        // List → editor: adopt unbound transcript so Return lands on the editor-bound key.
+        var sourceKey = (request.SourceSessionKey ?? "").Trim();
+        if (request.TransactionId > 0
+            && !string.IsNullOrWhiteSpace(sourceKey)
+            && !string.Equals(sourceKey, key, StringComparison.OrdinalIgnoreCase))
+        {
+            SessionBL.CopyMessagesIfTargetShorter(
+                sourceKey, key, WorkflowConfigConstants.SkillKey, userId, ai.DataSourceId);
+        }
         result.Object = key;
         return result;
     }

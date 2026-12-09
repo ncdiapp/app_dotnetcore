@@ -2595,6 +2595,28 @@ const SharedAgentChat: React.FC<Props> = ({
         setPendingAskUser(null);
     };
 
+    const parseWorkflowIdFromHandoff = (created: {
+        TargetSkillKey?: string;
+        TargetSessionKey?: string;
+        Summary?: string;
+    }, proposal: HandoffProposal): number => {
+        const key = String(created.TargetSessionKey || proposal.targetSessionKey || '');
+        // workflow-config:{userId}:{workflowTransactionId}:{scope}
+        const m = /^workflow-config:\d+:(\d+):/i.exec(key);
+        if (m) {
+            const id = Number(m[1]);
+            if (id > 0) return id;
+        }
+        const hay = `${created.Summary || ''} ${proposal.reason || ''}`;
+        const m2 = /Workflow(?:\s+Transaction)?\s*ID[:\s#]*(\d+)/i.exec(hay)
+            || /workflowTransactionId[=:\s]*(\d+)/i.exec(hay);
+        if (m2) {
+            const id = Number(m2[1]);
+            if (id > 0) return id;
+        }
+        return 0;
+    };
+
     const confirmHandoff = async (proposal: HandoffProposal) => {
         const sessionKey = chatSessionKeyRef.current;
         if (!sessionKey) {
@@ -2615,6 +2637,47 @@ const SharedAgentChat: React.FC<Props> = ({
                 },
             );
             await resolveHandoffGate(proposal.targetSkillKey);
+
+            // Return to Workflow: open the Workflow editor dock (not Agent Management list chat).
+            const targetSkill = String(created.TargetSkillKey || proposal.targetSkillKey || '');
+            const isWorkflowTarget = targetSkill === 'app-workflow-configurator'
+                || targetSkill.toLowerCase().indexOf('workflow') >= 0;
+            if (created.ReturnToCaller && isWorkflowTarget) {
+                const wfId = parseWorkflowIdFromHandoff(created, proposal);
+                let continueKey = String(created.TargetSessionKey || '').trim();
+                if (wfId > 0) {
+                    // Prefer editor-bound key when return still points at list chat (:0:).
+                    const m = /^workflow-config:\d+:(\d+):(.+)$/i.exec(continueKey);
+                    const keyWf = m ? Number(m[1]) : -1;
+                    if (keyWf !== wfId) {
+                        try {
+                            const scope = m?.[2] || 'default';
+                            continueKey = await genericAgentSvc.EnsureWorkflowConfigChat(
+                                wfId,
+                                scope,
+                                continueKey || undefined,
+                            );
+                        } catch {
+                            // keep original continueKey; ConfiguratorAgentDock will adopt on open
+                        }
+                    }
+                    if (continueKey) stashWorkflowConfigChatHandoff(continueKey, true);
+                    addTabAndNavigate(
+                        'workflow-automation-editor',
+                        created.TargetName || `Workflow ${wfId}`,
+                        {
+                            id: null,
+                            isCreateNewItem: false,
+                            transactionId: wfId,
+                            continueChatKey: continueKey || undefined,
+                            openConfigurator: true,
+                        },
+                        true,
+                    );
+                    return;
+                }
+            }
+
             const q = new URLSearchParams({
                 skillKey: created.TargetSkillKey,
                 chat: created.TargetSessionKey,

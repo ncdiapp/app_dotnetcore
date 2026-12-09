@@ -1,5 +1,8 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
+using App.BL.AIAgent.GenericAgent.Plugins;
+using App.BL.AIAgent.GenericAgent.WorkflowConfig;
 using APP.Components.EntityDto;
 using APP.Framework.Plugin;
 using Newtonsoft.Json.Linq;
@@ -66,6 +69,14 @@ namespace App.BL.AIAgent.GenericAgent
             if (!string.IsNullOrWhiteSpace(callerSkill)
                 && string.Equals(callerSkill, targetSkillKey, StringComparison.OrdinalIgnoreCase))
                 return ApiJsonFail("Cannot hand off to the same Specialist that is already running.");
+
+            // Live-import trunk: Workflow must have an Import-type task before Import Setting branch.
+            if (string.Equals(callerSkill, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(targetSkillKey, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
+            {
+                var gate = TryRefuseWorkflowToImportWithoutImportTask(context);
+                if (gate != null) return gate;
+            }
 
             var dsId = context?.DataSourceId ?? 0;
             var agent = UniversalAgentWorkflowBL.FindActiveSpecialist(dsId, targetSkillKey);
@@ -227,6 +238,39 @@ namespace App.BL.AIAgent.GenericAgent
             if (agent != null)
                 return string.IsNullOrWhiteSpace(agent.DisplayName) ? agent.SkillKey : agent.DisplayName.Trim();
             return string.IsNullOrWhiteSpace(rawAgent) ? skillKey : rawAgent.Trim();
+        }
+
+        /// <summary>
+        /// Workflow → Import Setting is only valid after an Import-type task (66/76/71) exists on the Workflow.
+        /// Root Composition alone leaves the Tasks grid empty and skips Step 1 of the live-import trunk.
+        /// </summary>
+        static string TryRefuseWorkflowToImportWithoutImportTask(AgentToolContext context)
+        {
+            if (!WorkflowConfigPlugin.TryResolveWorkflow(context, null, out var tid, out var dto, out var err))
+            {
+                // No Workflow bound / named yet — still refuse: create_workflow + add_task first.
+                return ApiJsonFail(
+                    "REFUSED: cannot hand off to Import Setting Configurator yet. " +
+                    "Create/open the Workflow and add_task Import-type (JSON 66 / Excel 76 / API 71), " +
+                    "then workflow_apply_configuration_plan. " +
+                    (string.IsNullOrWhiteSpace(err) ? "" : "(" + err + ") ") +
+                    "Only after the Import task exists call propose_specialist_handoff(app-import-configurator).");
+            }
+
+            var commands = dto?.CommandActionList;
+            var hasImportTask = commands != null && commands.Any(c =>
+                c?.ActionType == WorkflowContractCatalog.JsonImportActionType
+                || c?.ActionType == WorkflowContractCatalog.MultiJsonImportActionType
+                || c?.ActionType == WorkflowContractCatalog.RestApiImportActionType);
+
+            if (hasImportTask) return null;
+
+            return ApiJsonFail(
+                "REFUSED: Workflow " + tid + " has no Import-type task yet (need ActionType 66 JSON / 76 Multi-JSON / 71 API). " +
+                "A root Composition alone is not enough — the Tasks list stays empty until you add a child Import task. " +
+                "Call workflow_plan_configuration with add_task actionType 66|76|71, then workflow_apply_configuration_plan, " +
+                "then request_workflow_reload / workflow_open so the left Tasks tree shows it. " +
+                "Only then propose_specialist_handoff(app-import-configurator). Do not plan-without-apply.");
         }
 
         static string ApiJsonFail(string error) =>
