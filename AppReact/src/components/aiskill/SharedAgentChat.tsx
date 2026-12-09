@@ -36,6 +36,7 @@ import { stashWorkflowConfigChatHandoff } from './workflowConfigChatHandoff';
 const SESSION_START = '[session_start]';
 const RUN_IN_PROGRESS = '[run_in_progress]';
 const IMPORT_CONFIG_SKILL_KEY = 'app-import-configurator';
+const WORKFLOW_CONFIG_SKILL_KEY = 'app-workflow-configurator';
 
 type StoredChatMessage = {
     role: string;
@@ -423,7 +424,9 @@ const formatAskUserAnswerSummary = (
 
 /** Normalize ask_user option Display so multi-line lists render (real newlines or literal \n). */
 const formatAskUserOptionDisplay = (raw?: string | null, fallback = ''): string => {
-    const s = (raw ?? fallback ?? '').replace(/\r\n/g, '\n').replace(/\\n/g, '\n');
+    let s = (raw ?? fallback ?? '').replace(/\r\n/g, '\n').replace(/\\n/g, '\n');
+    // Model sometimes wraps preferred options in **bold** / __bold__ — peer choices must look equal.
+    s = s.replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1');
     return s.trimEnd();
 };
 
@@ -961,6 +964,10 @@ const SharedAgentChat: React.FC<Props> = ({
     const [importPickOpen, setImportPickOpen] = useState(false);
     const [importPickHint, setImportPickHint] = useState<string | null>(null);
     const importPickWaiterRef = useRef<{ resolve: (v: unknown) => void } | null>(null);
+    /** Workflow live Import FilePath — App File MGT file/folder pick. */
+    const [workflowPickOpen, setWorkflowPickOpen] = useState(false);
+    const [workflowPickMode, setWorkflowPickMode] = useState<'file' | 'folder'>('file');
+    const workflowPickWaiterRef = useRef<{ resolve: (v: unknown) => void } | null>(null);
     const publicFileFolderId = useSelector((state: RootState) => {
         const raw = state.userSession?.userContext?.DictAppSetup?.PublicFileFolderId;
         return raw != null && raw !== '' ? Number(raw) : undefined;
@@ -971,6 +978,13 @@ const SharedAgentChat: React.FC<Props> = ({
         importPickWaiterRef.current = null;
         setImportPickOpen(false);
         setImportPickHint(null);
+        if (waiter) waiter.resolve(payload);
+    };
+
+    const finishWorkflowPickWait = (payload: unknown) => {
+        const waiter = workflowPickWaiterRef.current;
+        workflowPickWaiterRef.current = null;
+        setWorkflowPickOpen(false);
         if (waiter) waiter.resolve(payload);
     };
 
@@ -1278,8 +1292,33 @@ const SharedAgentChat: React.FC<Props> = ({
             const args = (() => {
                 try { return evt.ArgsJson ? JSON.parse(evt.ArgsJson) : {}; } catch { return {}; }
             })();
+            const toolNameEarly = String(evt.ToolName || '');
+            // Workflow live Import FilePath — handle here even when Configurator dock supplies onHostTool.
+            if (
+                toolNameEarly === 'workflow_pick_live_import_source'
+                && (skillKey === WORKFLOW_CONFIG_SKILL_KEY || skillKey.indexOf('workflow') >= 0)
+            ) {
+                if (workflowPickWaiterRef.current) {
+                    return { ok: false, error: 'Another App File pick is already in progress.' };
+                }
+                const modeRaw = String(args?.mode || 'file').toLowerCase();
+                if (modeRaw === 'folder') {
+                    return {
+                        ok: false,
+                        needAskUser: true,
+                        mode: 'folder',
+                        error:
+                            'Folder picker UI is not available. ask_user(mode=text) for the App File Management folder Id (number), then set filePath=appfilefolder:{folderId}.',
+                    };
+                }
+                return await new Promise<unknown>((resolve) => {
+                    workflowPickWaiterRef.current = { resolve };
+                    setWorkflowPickMode('file');
+                    setWorkflowPickOpen(true);
+                });
+            }
             if (!onHostToolRef.current) {
-                const tool = String(evt.ToolName || '');
+                const tool = toolNameEarly;
                 // Soft no-op for API dock reload when chat is not hosted in API MANAGEMENT.
                 if (tool === 'request_api_mgmt_reload') {
                     return {
@@ -2752,10 +2791,10 @@ const SharedAgentChat: React.FC<Props> = ({
         setExpandedTools(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
 
     const btn = `px-3 py-1.5 text-sm rounded-[4px] border ${theme.button_default}`;
+    /** Peer ask_user choices — same weight for every option (no first-item bold). */
     const choiceCardBase =
-        `w-full text-left px-3 py-2.5 text-sm rounded-[4px] border transition-colors ${theme.button_default}`;
-    const choiceCardPrimary =
-        `w-full text-left px-3 py-2.5 text-sm rounded-[4px] border font-medium transition-colors ${theme.button_default}`;
+        `w-full text-left px-3 py-2.5 text-sm font-normal rounded-[4px] border transition-colors ${theme.button_default}`;
+
     const regionBorder = t('border_mainContentSection');
     const allActivities = turnActivities;
     const hasAnyTools = allActivities.some(t => t.steps.length > 0);
@@ -3394,12 +3433,12 @@ const SharedAgentChat: React.FC<Props> = ({
                                             : 'flex flex-col gap-2 w-full max-w-xl items-stretch'
                                     }
                                 >
-                                    {pendingAskUser.Options!.map((opt, optIdx) => {
+                                    {pendingAskUser.Options!.map((opt) => {
                                         const id = String(opt.Id ?? '');
                                         const isCancelish = /^(cancel|done|stop)$/i.test(id);
                                         const cardClass = askLayout === 'horizontal'
-                                            ? `${btn} ${isCancelish ? 'opacity-80' : ''} whitespace-pre-wrap text-left`
-                                            : `${(optIdx === 0 && !isCancelish ? choiceCardPrimary : choiceCardBase)} whitespace-pre-wrap text-left`;
+                                            ? `${btn} ${isCancelish ? 'opacity-80' : ''} whitespace-pre-wrap text-left font-normal`
+                                            : `${choiceCardBase}${isCancelish ? ' opacity-80' : ''} whitespace-pre-wrap text-left`;
                                         return (
                                             <button
                                                 key={id}
@@ -4173,6 +4212,39 @@ const SharedAgentChat: React.FC<Props> = ({
                         fileName: result.fileName,
                         source: result.source,
                         next: 'Call import_cfg_create_from_json_file with this fileId (preview → ask_user → confirmed=true).',
+                    });
+                }}
+            />
+
+            <AppFilePickOrUploadDialog
+                isOpen={workflowPickOpen}
+                onClose={() => {
+                    if (workflowPickWaiterRef.current) {
+                        finishWorkflowPickWait({
+                            ok: false,
+                            cancelled: true,
+                            error: 'User cancelled App File pick.',
+                        });
+                    } else {
+                        setWorkflowPickOpen(false);
+                    }
+                }}
+                title="Live import file (App File Management)"
+                hint="Sets Import task FilePath to appfile:{fileId}."
+                accept="*/*"
+                defaultFolderId={publicFileFolderId}
+                queueLimit={1}
+                preferUpload={false}
+                onPicked={(result) => {
+                    const fileId = Number(result.fileId);
+                    finishWorkflowPickWait({
+                        ok: true,
+                        mode: workflowPickMode,
+                        fileId,
+                        fileName: result.fileName,
+                        source: result.source,
+                        filePath: `appfile:${fileId}`,
+                        next: 'Call workflow_config_one_task with optionsJson.filePath=this filePath (and jsonImportSettingId/excelImportSettingId if binding). Then request_workflow_reload.',
                     });
                 }}
             />

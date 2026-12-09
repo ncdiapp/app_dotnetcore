@@ -186,6 +186,41 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
+        [AgentTool("workflow_pick_live_import_source",
+            "Open App File Management picker for live Import FilePath (after ask_user chose app_file_mgt_file or app_file_mgt_folder). " +
+            "mode=file → pick/upload one file; returns filePath=appfile:{fileId}. " +
+            "mode=folder → pick a folder; returns filePath=appfilefolder:{folderId} (or ask the user for folderId if UI cannot pick folders). " +
+            "Then workflow_config_one_task optionsJson.filePath=that value. Do NOT invent ids. For disk/URL/FTP paths use ask_user(text) instead of this tool.")]
+        public async Task<string> PickLiveImportSource(
+            AgentToolContext context = null,
+            [AgentParam("file | folder (default file).")] string mode = null)
+        {
+            var m = (mode ?? "file").Trim().ToLowerInvariant();
+            if (m != "file" && m != "folder")
+                return ApiIntegrationConfigBL.Fail("mode must be file or folder.");
+            var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
+            if (callbacks?.OnHostTool == null)
+            {
+                if (m == "folder")
+                    return ApiIntegrationConfigBL.Fail(
+                        "App File folder picker unavailable. ask_user(mode=text) for the App File Management folder Id, then set filePath=appfilefolder:{folderId}.");
+                return ApiIntegrationConfigBL.Fail(
+                    "App File picker unavailable in this run. ask_user(mode=text) for App File Management file Id, then set filePath=appfile:{fileId}.");
+            }
+            var evt = new FormHostToolEvent
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                ToolName = "workflow_pick_live_import_source",
+                ArgsJson = JsonConvert.SerializeObject(new { mode = m })
+            };
+            try
+            {
+                var result = await callbacks.OnHostTool(evt).ConfigureAwait(false);
+                return string.IsNullOrWhiteSpace(result) ? ApiIntegrationConfigBL.Fail("Empty host result.") : result;
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
         [AgentTool("workflow_open",
             "Open the Workflow Automation editor (or monitor/logs) in the app so the user can see the task tree while you keep configuring. " +
             "view: editor (preferred after create_workflow / apply) | monitor | logs. " +
@@ -233,7 +268,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "peerKeyMap:{commandId:<peer Composition id>, batchLoopKeyMapToFieldId:<fieldId>} }. " +
             "Platform asks the user ONCE for both. Do not split Loop Iteration and peer KEY into two confirms. " +
             "Also supports single-target: iteration{} on Loop, or batchLoopKeyMapToFieldId on peer commandId. " +
-            "Other options: dataTransferSettingId (43/59), restApiDbImportSettingId (71), messaging, Navigate Search, formulas, UI flags. " +
+            "Other options: dataTransferSettingId (43/59), restApiDbImportSettingId (71), " +
+            "jsonImportSettingId / excelImportSettingId / filePath / ftpUserName / ftpPassword (66/67/76/77 Import file tasks), " +
+            "messaging, Navigate Search, formulas, UI flags. " +
+            "For Import FilePath: run the interactive source-type ask_user gate first (never invent paths); use workflow_pick_live_import_source for App File MGT. " +
             "Never creates/deletes/retypes commands — use workflow_plan_configuration for structure.")]
         public async Task<string> ConfigOneTask(
             AgentToolContext context = null,

@@ -76,15 +76,22 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 var dto = AppFileBL.RetrieveOneLatestAppFileExDto(fileId);
                 if (dto == null || string.IsNullOrWhiteSpace(dto.OriginalFilePath))
                 {
-                    error = "App File MGT file " + fileId + " was not found or has no stored path.";
+                    NLog.LogManager.GetCurrentClassLogger().Error(
+                        "App File MGT file {0} not found in DB or OriginalFilePath empty.", fileId);
+                    error = "Cannot read App File Management file Id " + fileId + ".";
                     return false;
                 }
+                // Same root as Import Setting / AppFileBL: FileRepository\Company_{id}\Image\ + OriginalFilePath
+                // (NOT BaseDirectory\FileRepository alone — that skips Company_*/Image and looks "missing".)
                 var combined = Path.GetFullPath(
-                    Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FileRepository")
+                    AppCompanyBL.GetMyCompanyImagePath()
                     + dto.OriginalFilePath.Replace('/', Path.DirectorySeparatorChar));
                 if (!File.Exists(combined))
                 {
-                    error = "App File MGT file " + fileId + " is missing on disk: " + combined;
+                    // Debug/server log: full path. User-facing error: Id only (no server layout).
+                    NLog.LogManager.GetCurrentClassLogger().Error(
+                        "App File MGT file {0} missing on disk: {1}", fileId, combined);
+                    error = "Cannot read App File Management file Id " + fileId + ".";
                     return false;
                 }
                 fullPath = combined;
@@ -92,7 +99,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             }
             catch (Exception ex)
             {
-                error = "Could not resolve App File MGT file " + fileId + ": " + ex.Message;
+                NLog.LogManager.GetCurrentClassLogger().Error(ex,
+                    "App File MGT file {0} resolve failed.", fileId);
+                error = "Cannot read App File Management file Id " + fileId + ".";
                 return false;
             }
         }
@@ -106,7 +115,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 var files = AppFileBL.RetrieveAllAppFileEntityForFolders(new[] { folderId });
                 if (files == null || files.Count == 0)
                 {
-                    error = "App File MGT folder " + folderId + " has no files.";
+                    error = "Cannot read App File Management folder Id " + folderId + ".";
                     return false;
                 }
 
@@ -117,9 +126,15 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 {
                     if (entity == null || string.IsNullOrWhiteSpace(entity.OriginalFilePath)) continue;
                     var src = Path.GetFullPath(
-                        Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FileRepository")
+                        AppCompanyBL.GetMyCompanyImagePath()
                         + entity.OriginalFilePath.Replace('/', Path.DirectorySeparatorChar));
-                    if (!File.Exists(src)) continue;
+                    if (!File.Exists(src))
+                    {
+                        NLog.LogManager.GetCurrentClassLogger().Error(
+                            "App File MGT folder {0}: file {1} missing on disk: {2}",
+                            folderId, entity.FileId, src);
+                        continue;
+                    }
                     var name = string.IsNullOrWhiteSpace(entity.FileCode)
                         ? Path.GetFileName(src)
                         : entity.FileCode.Trim();
@@ -131,7 +146,10 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 if (copied == 0)
                 {
                     try { Directory.Delete(tempRoot, true); } catch { /* ignore */ }
-                    error = "App File MGT folder " + folderId + " has no readable files on disk.";
+                    NLog.LogManager.GetCurrentClassLogger().Error(
+                        "App File MGT folder {0}: no readable files under company Image root (user error omits path).",
+                        folderId);
+                    error = "Cannot read App File Management folder Id " + folderId + ".";
                     return false;
                 }
                 folderPath = tempRoot;
@@ -139,7 +157,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             }
             catch (Exception ex)
             {
-                error = "Could not resolve App File MGT folder " + folderId + ": " + ex.Message;
+                NLog.LogManager.GetCurrentClassLogger().Error(ex,
+                    "App File MGT folder {0} resolve failed.", folderId);
+                error = "Cannot read App File Management folder Id " + folderId + ".";
                 return false;
             }
         }

@@ -110,3 +110,48 @@ SET DisplayName = N'Workflow Builder Agent'
 WHERE AgentCode = N'app-workflow-configurator'
   AND (DisplayName IS NULL OR DisplayName <> N'Workflow Builder Agent');
 
+/* ── Import FilePath gate: mandatory interactive source type → path/picker ─── */
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+## IMPORT FILEPATH GATE (platform — REQUIRED for Import file tasks 66/67/76/77)
+Import Setting sample ≠ live FilePath. You MUST configure ActionAttribute.FilePath via user interaction before claiming the Import task is done.
+✗ Do NOT invent FilePath, reuse the sample path, leave FilePath empty, or skip ask_user.
+Step A — ask_user(mode=single_choice, contextKey=import_filepath_source_type, ui=button_group). Plain display text only (no **bold**). Options:
+  server_folder | Server folder path
+  server_file | Server file path
+  file_url | File URL (http/https)
+  ftp_folder | FTP folder path
+  ftp_file | FTP file path
+  app_file_mgt_folder | App File Management folder
+  app_file_mgt_file | App File Management file
+Step B — after the answer:
+  disk/URL/FTP → ask_user(mode=text) for the path (FTP: also user/password).
+  app_file_mgt_file → workflow_pick_live_import_source(mode=file).
+  app_file_mgt_folder → workflow_pick_live_import_source(mode=folder) or ask_user for folderId.
+Step C — workflow_config_one_task optionsJson filePath (+ jsonImportSettingId/excelImportSettingId) → Apply → request_workflow_reload.
+API Import (71) skips this FilePath gate.'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%IMPORT FILEPATH GATE (platform — REQUIRED%');
+
+/* ── Register workflow_pick_live_import_source ─────────────────────────────── */
+IF OBJECT_ID(N'dbo.AppAgentLibraryTool', N'U') IS NOT NULL
+   AND EXISTS (SELECT 1 FROM dbo.AppAgentToolLibrary WHERE LibraryKey = N'platform-workflow-config')
+   AND NOT EXISTS (
+        SELECT 1 FROM dbo.AppAgentLibraryTool
+        WHERE LibraryKey = N'platform-workflow-config' AND ToolName = N'workflow_pick_live_import_source')
+BEGIN
+    INSERT INTO dbo.AppAgentLibraryTool
+        (LibraryKey, ToolName, ToolDescription, ParameterSchemaJson, ToolType, ToolConfig, IsActive, SortOrder)
+    VALUES
+        (N'platform-workflow-config',
+         N'workflow_pick_live_import_source',
+         N'After ask_user chose App File MGT file/folder for live Import FilePath: open App File Management picker. mode=file returns filePath=appfile:{fileId}; mode=folder asks for folderId → appfilefolder:{folderId}. Then workflow_config_one_task optionsJson.filePath. For disk/URL/FTP use ask_user(text) instead.',
+         N'{"type":"object","properties":{"mode":{"type":"string","description":"file | folder (default file)."}}}',
+         N'BuiltIn',
+         N'{"TypeName":"App.BL.AIAgent.GenericAgent.Plugins.WorkflowConfigPlanPlugin","MethodName":"PickLiveImportSource"}',
+         1,
+         83);
+END
+GO
+

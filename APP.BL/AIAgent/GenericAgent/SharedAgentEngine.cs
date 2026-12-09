@@ -88,11 +88,10 @@ Order (do not reorder):
 2) create_workflow (if needed) + add_task Import-type (JSON 66 / Excel 76 / API 71) under the root in the SAME or next plan — the Tasks tree must show that Import task (root alone is NOT enough).
 3) workflow_open (or request_workflow_reload inside the editor) so the user sees the task on the left.
 4) Only THEN propose_specialist_handoff(app-import-configurator) for sample→mapping→ensure tables (returnToCaller).
-5) After Import Setting returns: bind settingParameterId; ask_user for live FilePath
-   (disk/http/ftp OR App File MGT appfile:{fileId} / appfilefolder:{folderId}); set ActionAttribute.FilePath; reload.
+5) After Import Setting returns: bind settingParameterId; then MANDATORY interactive live FilePath gate (see Import FilePath gate below). Never invent a path.
 6) Forms via App Builder if the trunk asks; else finish.
 ✗ Forbidden: hand off to Import Setting while the Workflow still has only an empty root Composition / no Import-type child task.
-✗ Forbidden after Import Setting return: hand off Import Setting again instead of bind + FilePath ask.";
+✗ Forbidden after Import Setting return: hand off Import Setting again instead of bind + FilePath gate.";
 
         /// <summary>Injected after the platform trunk-plan Approve so the model does not re-ask.</summary>
         private static readonly string TrunkPlanAlreadyApprovedHardRule = @"
@@ -102,16 +101,37 @@ The user already approved the live-import trunk plan in the platform UI (Approve
 ✗ Do NOT call ask_user to re-confirm that plan, checklist, or ""Approve Plan & Start"".
 ✓ Immediately build/apply: create_workflow (if needed) + add_task Import-type (66/76/71), then workflow_open/reload, then Import Setting handoff only after the Import task exists.";
 
+        /// <summary>Mandatory interactive FilePath for Import JSON/Excel file tasks (66/67/76/77).</summary>
+        private static readonly string ImportFilePathInteractiveHardRule = @"
+
+## Import FilePath gate (platform — REQUIRED for Import file tasks 66/67/76/77)
+Import Setting sample ≠ live load path. ActionAttribute.FilePath MUST be set via user interaction before you claim the Import task is complete.
+✗ Do NOT invent FilePath, reuse the sample path, leave FilePath empty, or skip ask_user.
+✗ Do NOT put all source types only in chat prose — use ask_user controls.
+
+Step A — ask_user(mode=single_choice, contextKey=import_filepath_source_type, ui=button_group). optionsJson display text must be plain (no **bold**). Use EXACTLY these id|display pairs:
+  server_folder | Server folder path (all files in a disk folder)
+  server_file | Server file path (one disk file)
+  file_url | File URL (http/https one file)
+  ftp_folder | FTP folder path
+  ftp_file | FTP file path
+  app_file_mgt_folder | App File Management folder
+  app_file_mgt_file | App File Management file
+
+Step B — ONLY after Step A answer:
+  • server_folder / server_file / file_url / ftp_folder / ftp_file → ask_user(mode=text, contextKey=import_filepath_value) with a short prompt + 1–2 examples for that type. For ftp_* also ask FtpUserName / FtpPassword (same ask or follow-up) before apply.
+  • app_file_mgt_file → call workflow_pick_live_import_source(mode=file); set FilePath to appfile:{fileId} from the result. Do NOT ask the user to type a file id when the picker can open.
+  • app_file_mgt_folder → call workflow_pick_live_import_source(mode=folder); set FilePath to appfilefolder:{folderId}. If picker unavailable, ask_user(mode=text) for numeric folderId only.
+
+Step C — workflow_config_one_task optionsJson: { jsonImportSettingId or excelImportSettingId (if binding), filePath, ftpUserName?, ftpPassword? } → confirm Apply → request_workflow_reload.
+Done only when Import task has setting id (66/67) AND non-empty FilePath. API Import (71) skips this FilePath gate.";
+
         private static readonly string AfterImportSettingReturnHardRule = @"
 
 ## After Import Setting return (platform — continue trunk)
 Import Setting just returned with settingParameterId (+ staging tables). YOU are the Workflow trunk owner again.
-1) Bind settingParameterId on the Import-type task (66/76) via workflow_config_one_task / plan — then request_workflow_reload.
-2) ask_user for the live FilePath (JSON/Excel Files Server Folder Location Or File Url). Options must include:
-   - App File MGT file: appfile:{fileId}
-   - App File MGT folder: appfilefolder:{folderId}
-   - Or disk/http/ftp path the user types
-   Then set ActionAttribute.FilePath (and save/apply).
+1) Bind settingParameterId on the Import-type task (66/76) via workflow_config_one_task (optionsJson.jsonImportSettingId / excelImportSettingId) — then request_workflow_reload.
+2) Run the Import FilePath gate (Step A source type → Step B value/picker → Step C apply). Do not finish the trunk without FilePath.
 3) If trunk still needs Forms: propose_specialist_handoff(app-builder) with returnToCaller; else finish.
 ✗ Do NOT propose_specialist_handoff(app-import-configurator) again for the same sample/mapping work.";
 
@@ -409,16 +429,23 @@ A render button click arrives as a user message. If the user picked a row or a f
                 else if (isWorkflowSkill && LooksLikeImportSettingBranchReturn(userMessage, chatHistory))
                 {
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowOwnedLiveImportHardRule;
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterImportSettingReturnHardRule;
                 }
                 else if (workflowOwnedLive && isWorkflowSkill)
                 {
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowOwnedLiveImportHardRule;
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
                     var trunkApproved = await OfferWorkflowOwnedTrunkPlanAsync(
                         userMessage, chatHistory, callbacks, resolvedChatKey, userId, dsId, ct)
                         .ConfigureAwait(false);
                     if (trunkApproved)
                         systemPrompt = (systemPrompt ?? "") + "\n\n" + TrunkPlanAlreadyApprovedHardRule;
+                }
+                else if (isWorkflowSkill)
+                {
+                    // Any Workflow session that may touch Import JSON/Excel file tasks.
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
                 }
                 else if (workflowOwnedLive && !isWorkflowSkill)
                 {

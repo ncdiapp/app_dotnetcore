@@ -2113,6 +2113,27 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             if (restImportId.HasValue)
                 attr.RestApiDbImportSettingId = restImportId.Value > 0 ? restImportId : null;
 
+            // Import JSON / Excel (66/67/76/77): setting id + live FilePath (disk/url/ftp/appfile: / appfilefolder:).
+            var jsonImportId = FirstNullableInt(jo, "jsonImportSettingId", "JsonImportSettingId");
+            if (jsonImportId.HasValue)
+                attr.JsonImportSettingId = jsonImportId.Value > 0 ? jsonImportId : null;
+            var excelImportId = FirstNullableInt(jo, "excelImportSettingId", "ExcelImportSettingId");
+            if (excelImportId.HasValue)
+                attr.ExcelImportSettingId = excelImportId.Value > 0 ? excelImportId : null;
+            var filePath = FirstNonEmptyString(jo, "filePath", "FilePath");
+            if (filePath != null)
+                attr.FilePath = filePath;
+            var ftpUser = FirstNonEmptyString(jo, "ftpUserName", "FtpUserName");
+            if (ftpUser != null)
+                attr.FtpUserName = ftpUser;
+            var ftpPassword = FirstNonEmptyString(jo, "ftpPassword", "FtpPassword");
+            if (ftpPassword != null)
+                attr.FtpPassword = ftpPassword;
+            var multiFolder = FirstNullableBool(jo,
+                "isImportMultiFilesFromOneFolder", "IsImportMultiFilesFromOneFolder");
+            if (multiFolder.HasValue)
+                attr.IsImportMultiFilesFromOneFolder = multiFolder.Value;
+
             if (TryGetTokenIgnoreCase(jo, "queryParamMappings", out var qMapTok)
                 || TryGetTokenIgnoreCase(jo, "queryParamMappingList", out qMapTok)
                 || TryGetTokenIgnoreCase(jo, "QueryParamMappingList", out qMapTok))

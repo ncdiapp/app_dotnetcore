@@ -252,11 +252,12 @@ namespace App.BL.AIAgent.GenericAgent
                     {
                         Index = 2,
                         Title = "Return to Workflow Builder Agent",
-                        Detail = "Bind settingParameterId on the Import task; ask_user for live FilePath " +
-                            "(disk/http/ftp or App File MGT appfile:{fileId} / appfilefolder:{folderId}); apply; reload.",
+                        Detail = "Bind settingParameterId on the Import task; then mandatory FilePath gate: " +
+                            "ask_user source type (server folder/file, URL, FTP folder/file, App File MGT folder/file) → " +
+                            "pick App File/Folder or type path/URL → workflow_config_one_task filePath; apply; reload.",
                         OwnerSkillKey = WorkflowSkillKey,
                         OwnerName = WorkflowConfigConstants.DisplayName,
-                        DoneWhen = "Import task bound + FilePath set; ready to run live data.",
+                        DoneWhen = "Import task bound + FilePath set via user interaction; ready to run live data.",
                         Kind = "return"
                     }
                 }

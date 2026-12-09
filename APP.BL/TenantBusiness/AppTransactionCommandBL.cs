@@ -120,7 +120,7 @@ namespace App.BL
             }
             catch (Exception ex)
             {
-                aOperationCallResult.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Command_Error", ValidationItemType.Error, "Command Error: " + ex.ToString()));
+                aOperationCallResult.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Command_Error", ValidationItemType.Error, FormatWorkflowCommandErrorForUser(ex)));
             }
 
             return aOperationCallResult;
@@ -186,6 +186,7 @@ namespace App.BL
                             aOperationCallResult = ExecuteCompositionCommand(rootCommandDto, aformData, null, null, rootCommandDto);
 
                             RebuildToSimpleValidationResultBySetting(aformData, aOperationCallResult.ValidationResult, rootCommandDto, transactionExDto, transactionRId);
+                            SanitizeValidationResultForUser(aOperationCallResult.ValidationResult);
 
                             SetAppBatchLogEndTime(rootCommandDto.BatchNumber);
 
@@ -213,9 +214,11 @@ namespace App.BL
                             }
                             else
                             {
-                                aOperationCallResult.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Command_Error", ValidationItemType.Error, "Command Error: " + ex.ToString()));
+                                var userErr = FormatWorkflowCommandErrorForUser(ex);
+                                aOperationCallResult.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Command_Error", ValidationItemType.Error, userErr));
+                                SanitizeValidationResultForUser(aOperationCallResult.ValidationResult);
 
-                                SetAppBatchLogProgressStatus(rootCommandDto.BatchNumber, EmAppWorkflowProgressStatus.StoppedWithError.ToString(), ex.ToString(), workflowAutomationId);
+                                SetAppBatchLogProgressStatus(rootCommandDto.BatchNumber, EmAppWorkflowProgressStatus.StoppedWithError.ToString(), userErr, workflowAutomationId);
                             }
 
                         }
@@ -663,7 +666,7 @@ namespace App.BL
             }
             catch (Exception ex)
             {
-                aOperationCallResult.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Command_Error", ValidationItemType.Error, "Command Error: " + ex.ToString()));
+                aOperationCallResult.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Command_Error", ValidationItemType.Error, FormatWorkflowCommandErrorForUser(ex)));
             }
 
             return aOperationCallResult;
@@ -767,11 +770,16 @@ namespace App.BL
                 }
                 else
                 {
-                    aOperationCallResult.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Command_Error", ValidationItemType.Error, "Command Error: " + ex.ToString()));
+                    var userErr = FormatWorkflowCommandErrorForUser(ex);
+                    aOperationCallResult.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "App_MasterDetailFormData_Command_Error", ValidationItemType.Error, userErr));
 
-                    commandDto.ErrorMessage = "Command Error: " + ex.ToString();
-                    UpdateCurrentWorkflowTreeNodeProgressStatus(rootCommandDto, commandDto);
-                    LogWorkflowChildCommandErrorDetails(aformData, aOperationCallResult.ValidationResult, (int)transactionExDto.Id, commandDto, rootCommandDto);
+                    if (commandDto != null)
+                    {
+                        commandDto.ProgressStatus = EmAppCommandProgressStatus.StoppedWithError.ToString();
+                        commandDto.ErrorMessage = userErr;
+                        UpdateCurrentWorkflowTreeNodeProgressStatus(rootCommandDto, commandDto);
+                        LogWorkflowChildCommandErrorDetails(aformData, aOperationCallResult.ValidationResult, (int)transactionExDto.Id, commandDto, rootCommandDto);
+                    }
 
                 }
             }
@@ -848,17 +856,17 @@ namespace App.BL
                         }
                         else
                         {
-                            toReturn.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "ExecuteOneTransactionCommonadById_Error", ValidationItemType.Error, ex.ToString()));
-                        }
-
-
-                        if (commandDto != null)
-                        {
-                            commandDto.ErrorMessage = "Command Error: " + ex.ToString();
-                            AppMasterDetailDto placeHolderForm = new AppMasterDetailDto();
-                            placeHolderForm.RootPrimaryKeyValue = rootPrimaryKeyValue;
-                            UpdateCurrentWorkflowTreeNodeProgressStatus(rootCommandDto, commandDto);
-                            LogWorkflowChildCommandErrorDetails(placeHolderForm, toReturn.ValidationResult, (int)transactionExDto.Id, commandDto, rootCommandDto);
+                            var userErr = FormatWorkflowCommandErrorForUser(ex);
+                            toReturn.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "ExecuteOneTransactionCommonadById_Error", ValidationItemType.Error, userErr));
+                            if (commandDto != null)
+                            {
+                                commandDto.ProgressStatus = EmAppCommandProgressStatus.StoppedWithError.ToString();
+                                commandDto.ErrorMessage = userErr;
+                                AppMasterDetailDto placeHolderForm = new AppMasterDetailDto();
+                                placeHolderForm.RootPrimaryKeyValue = rootPrimaryKeyValue;
+                                UpdateCurrentWorkflowTreeNodeProgressStatus(rootCommandDto, commandDto);
+                                LogWorkflowChildCommandErrorDetails(placeHolderForm, toReturn.ValidationResult, (int)transactionExDto.Id, commandDto, rootCommandDto);
+                            }
                         }
 
                         if (ex is IntegrationPauseException)
@@ -868,7 +876,7 @@ namespace App.BL
                     }
                     else
                     {
-                        toReturn.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "ExecuteOneTransactionCommonadById_Error", ValidationItemType.Error, ex.ToString()));
+                        toReturn.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "ExecuteOneTransactionCommonadById_Error", ValidationItemType.Error, FormatWorkflowCommandErrorForUser(ex)));
                     }
 
 
@@ -3601,6 +3609,75 @@ namespace App.BL
             return resolved;
         }
 
+        /// <summary>
+        /// User/command-log text must not include server FileRepository paths. Full detail goes to NLog.
+        /// </summary>
+        private static string FormatWorkflowCommandErrorForUser(Exception ex)
+        {
+            if (ex == null) return "Command Error: Unexpected error.";
+            NLog.LogManager.GetCurrentClassLogger().Error(ex, "Workflow command failed");
+            var raw = ex.ToString() ?? "";
+            if (raw.IndexOf("FileRepository", StringComparison.OrdinalIgnoreCase) >= 0
+                || raw.IndexOf(@"\Image\original\", StringComparison.OrdinalIgnoreCase) >= 0
+                || raw.IndexOf("/Image/original/", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "Command Error: Cannot read the import file. Check App File Management or the FilePath setting.";
+            }
+            var msg = SanitizeServerPathsInUserMessage(ex.Message);
+            return "Command Error: " + (string.IsNullOrWhiteSpace(msg) ? "Unexpected error." : msg);
+        }
+
+        private static string SanitizeServerPathsInUserMessage(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return message;
+            var raw = message;
+            if (raw.IndexOf("FileRepository", StringComparison.OrdinalIgnoreCase) >= 0
+                || raw.IndexOf(@"\Image\original\", StringComparison.OrdinalIgnoreCase) >= 0
+                || raw.IndexOf("/Image/original/", StringComparison.OrdinalIgnoreCase) >= 0
+                || raw.IndexOf("System.IO.IOException", StringComparison.OrdinalIgnoreCase) >= 0
+                || raw.IndexOf("at App.BL.", StringComparison.OrdinalIgnoreCase) >= 0
+                || raw.IndexOf("at System.IO.", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                // Stack traces / server paths must never reach Messages popup or Command Log.
+                return "Cannot read the import file. Check App File Management or the FilePath setting.";
+            }
+            // Strip any remaining absolute Windows paths.
+            return System.Text.RegularExpressions.Regex.Replace(
+                raw,
+                @"[A-Za-z]:\\[^\r\n""']+",
+                "[server path]",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        }
+
+        /// <summary>Strip stack traces / server paths from ValidationResult before UI (Messages) and Command Log.</summary>
+        private static void SanitizeValidationResultForUser(ValidationResult validationResult)
+        {
+            if (validationResult?.Items == null || validationResult.Items.Count == 0) return;
+            var original = validationResult.Items.ToList();
+            validationResult.Items.Clear();
+            foreach (var item in original)
+            {
+                if (item == null) continue;
+                var raw = item.Message ?? item.LocalizedMessage ?? "";
+                var safe = SanitizeServerPathsInUserMessage(raw);
+                if (string.Equals(raw, safe, StringComparison.Ordinal))
+                {
+                    validationResult.Items.Add(item);
+                    continue;
+                }
+                var neu = new ValidationItem(
+                    item.EntityType ?? typeof(AppMasterDetailDto),
+                    item.Key ?? "App_MasterDetailFormData_Command_Error",
+                    item.ItemType,
+                    safe);
+                neu.CommandId = item.CommandId;
+                neu.TransactionId = item.TransactionId;
+                neu.TransactionRId = item.TransactionRId;
+                neu.IsChildCommandValidationItem = item.IsChildCommandValidationItem;
+                validationResult.Items.Add(neu);
+            }
+        }
+
         private static void ExecuteCommand_ImportToDatabaseTableFromJson(OperationCallResult<TransactionCommandActionResultDto> toReturn, AppProjectWorkFlowActionExDto action)
         {
             if (action.ActionAttribute != null && action.ActionAttribute.JsonImportSettingId.HasValue && !string.IsNullOrWhiteSpace(action.ActionAttribute.FilePath))
@@ -3636,42 +3713,38 @@ namespace App.BL
                 }
                 else
                 {
-                    string folderPath = resolvedPath;
+                    string localPath = resolvedPath;
 
-
-                    if (folderPath.ToLowerInvariant().IndexOf(".json") != -1
-
-                        )
+                    // App File MGT physical names are often extension-less GUIDs — File.Exists first.
+                    // Do not call DirectoryInfo.GetFiles on a file (throws IOException and leaked server path).
+                    if (System.IO.File.Exists(localPath))
                     {
-                        var oneFileResult = AppIntergrationSettingBL.UpdateStagingTableDataFromJsonFilePath(importSettingId, folderPath);
-
+                        var oneFileResult = AppIntergrationSettingBL.UpdateStagingTableDataFromJsonFilePath(importSettingId, localPath);
                         if (!oneFileResult.IsSuccessful)
-                        {
                             toReturn.ValidationResult.Merge(oneFileResult.ValidationResult);
-                        }
                     }
-                    else
+                    else if (System.IO.Directory.Exists(localPath))
                     {
-                        DirectoryInfo d = new DirectoryInfo(folderPath);
-                        List<FileInfo> files = d.GetFiles().OrderBy(o => o.CreationTime).ToList(); ;
-
+                        DirectoryInfo d = new DirectoryInfo(localPath);
+                        List<FileInfo> files = d.GetFiles().OrderBy(o => o.CreationTime).ToList();
                         foreach (FileInfo fileInfo in files)
                         {
                             if (fileInfo.Extension.ToLowerInvariant().IndexOf(".json") != -1)
                             {
                                 var oneFileResult = AppIntergrationSettingBL.UpdateStagingTableDataFromJsonFilePath(importSettingId, fileInfo.FullName);
-
                                 if (!oneFileResult.IsSuccessful)
-                                {
                                     toReturn.ValidationResult.Merge(oneFileResult.ValidationResult);
-                                }
                             }
-
                         }
-
                     }
-
-
+                    else
+                    {
+                        toReturn.ValidationResult.Items.Add(new ValidationItem(
+                            typeof(AppProjectWorkFlowActionExDto),
+                            "ImportFilePath",
+                            ValidationItemType.Error,
+                            "Cannot read the import file or folder. Check App File Management or the FilePath setting."));
+                    }
                 }
 
 
@@ -3712,49 +3785,38 @@ namespace App.BL
                 }
                 else
                 {
-                    string folderPath = resolvedPath;
+                    string localPath = resolvedPath;
 
-                    if (folderPath.ToLowerInvariant().IndexOf(".csv") != -1
-                           || folderPath.ToLowerInvariant().IndexOf(".xls") != -1
-                           || folderPath.ToLowerInvariant().IndexOf(".xlsx") != -1
-                        )
+                    if (System.IO.File.Exists(localPath))
                     {
-                        var oneFileResult = AppDatabaseTableImportBL.UpdateImportedTableDataFromExcelFilePath(importSettingId, folderPath);
-
+                        var oneFileResult = AppDatabaseTableImportBL.UpdateImportedTableDataFromExcelFilePath(importSettingId, localPath);
                         if (!oneFileResult.IsSuccessful)
-                        {
                             toReturn.ValidationResult.Merge(oneFileResult.ValidationResult);
-                        }
                     }
-
-                    else // it is pure folder path
+                    else if (System.IO.Directory.Exists(localPath))
                     {
-                        // need to check  folderPath is pure folder or pure  excelfile path 
-
-                        DirectoryInfo d = new DirectoryInfo(folderPath);
-                        List<FileInfo> files = d.GetFiles().OrderBy(o => o.CreationTime).ToList(); ;
-
+                        DirectoryInfo d = new DirectoryInfo(localPath);
+                        List<FileInfo> files = d.GetFiles().OrderBy(o => o.CreationTime).ToList();
                         foreach (FileInfo fileInfo in files)
                         {
                             if (fileInfo.Extension.ToLowerInvariant().IndexOf(".csv") != -1
                                 || fileInfo.Extension.ToLowerInvariant().IndexOf(".xls") != -1
-                                || fileInfo.Extension.ToLowerInvariant().IndexOf(".xlsx") != -1
-
-
-                                )
+                                || fileInfo.Extension.ToLowerInvariant().IndexOf(".xlsx") != -1)
                             {
                                 var oneFileResult = AppDatabaseTableImportBL.UpdateImportedTableDataFromExcelFilePath(importSettingId, fileInfo.FullName);
-
                                 if (!oneFileResult.IsSuccessful)
-                                {
                                     toReturn.ValidationResult.Merge(oneFileResult.ValidationResult);
-                                }
-
                             }
                         }
                     }
-
-
+                    else
+                    {
+                        toReturn.ValidationResult.Items.Add(new ValidationItem(
+                            typeof(AppProjectWorkFlowActionExDto),
+                            "ImportFilePath",
+                            ValidationItemType.Error,
+                            "Cannot read the import file or folder. Check App File Management or the FilePath setting."));
+                    }
                 }
 
             }
@@ -6385,7 +6447,7 @@ END";
 
                             string statusCode = validationItem.ItemType.ToString();
                             DateTime logDate = logDateBase.AddMilliseconds(logSequence++);
-                            string message = validationItem.LocalizedMessage;
+                            string message = SanitizeServerPathsInUserMessage(validationItem.LocalizedMessage);
                             InsertOneAppLogTrackToDb(description, commandId, transactionId, transactionRId, statusCode, logDate, message, rootCommandDto.BatchNumber, commandDto.TreeNodeLogicId);
                         }
                     }

@@ -279,12 +279,27 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     break;
 
                 case 66:
-                    if (attr?.JsonImportSettingId == null && string.IsNullOrWhiteSpace(attr?.FilePath))
+                    if (attr?.JsonImportSettingId == null)
                         issues.Add(Issue("error", "IMPORT_SETTING_MISSING", $"Command {id} '{c.Name}' (Import JSON) has no JsonImportSettingId.", owner, id, null));
+                    if (string.IsNullOrWhiteSpace(attr?.FilePath))
+                        issues.Add(Issue("error", "IMPORT_FILEPATH_MISSING",
+                            $"Command {id} '{c.Name}' (Import JSON) has no FilePath. Ask the user source type (server folder/file, URL, FTP, App File MGT) then set ActionAttribute.FilePath.",
+                            owner, id, null));
                     break;
                 case 67:
                     if (attr?.ExcelImportSettingId == null)
                         issues.Add(Issue("error", "IMPORT_SETTING_MISSING", $"Command {id} '{c.Name}' (Import Excel) has no ExcelImportSettingId.", owner, id, null));
+                    if (string.IsNullOrWhiteSpace(attr?.FilePath))
+                        issues.Add(Issue("error", "IMPORT_FILEPATH_MISSING",
+                            $"Command {id} '{c.Name}' (Import Excel) has no FilePath. Ask the user source type then set ActionAttribute.FilePath.",
+                            owner, id, null));
+                    break;
+                case 76:
+                case 77:
+                    if (string.IsNullOrWhiteSpace(attr?.FilePath))
+                        issues.Add(Issue("error", "IMPORT_FILEPATH_MISSING",
+                            $"Command {id} '{c.Name}' (multi-file Import) has no folder FilePath. Ask the user for server/FTP/App File MGT folder then set ActionAttribute.FilePath.",
+                            owner, id, null));
                     break;
                 case WorkflowContractCatalog.RestApiImportActionType:
                     if (attr?.RestApiDbImportSettingId == null)

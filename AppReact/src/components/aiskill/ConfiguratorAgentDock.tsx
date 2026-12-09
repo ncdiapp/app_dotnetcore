@@ -23,9 +23,11 @@ const WORKFLOW_EDITOR_AUTO_CONTINUE =
   'The Workflow editor is open on the left — keep configuring beside the task tree. ' +
   'Do not re-ask for the same trunk-plan approval. ' +
   'If this chat just received Returned from Import Setting (branch complete) with settingParameterId: ' +
-  'bind that id on the Import-type task, ask_user for live FilePath ' +
-  '(disk/http/ftp OR App File MGT appfile:{fileId} / appfilefolder:{folderId}), apply, request_workflow_reload. ' +
-  'Do NOT hand off to Import Setting again. Then Forms if the trunk asks, else finish. ' +
+  'bind that id on the Import-type task, then MANDATORY FilePath gate: ask_user source type ' +
+  '(server folder/file, file URL, FTP folder/file, App File MGT folder/file) → ' +
+  'workflow_pick_live_import_source for App File/Folder OR ask_user text for path/URL/FTP → ' +
+  'workflow_config_one_task filePath (+ ftp creds if needed), apply, request_workflow_reload. ' +
+  'Never invent FilePath. Do NOT hand off to Import Setting again. Then Forms if the trunk asks, else finish. ' +
   'Otherwise if Tasks has only a root Composition (no Import-type child 66/76/71): add_task Import-type, apply, reload, then hand off Import Setting (returnToCaller).';
 
 type DirtyGateProps = {

@@ -177,6 +177,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             ("workflow_list_runs", "implemented", "Recent batch logs of one Workflow: batch number, status, start, end. No form data, work items, or checkpoints."),
             ("workflow_get_run", "implemented", "One batch log by batch number, or the latest. Status and times only."),
             ("workflow_open", "implemented", "Host tool: open Workflow editor (from Agent Management continues chat in Configurator dock) or monitor/logs. No separate run form. Does not start a run."),
+            ("workflow_pick_live_import_source", "implemented", "Host tool: after ask_user source-type=App File MGT, open file picker (appfile:{id}) or guide folderId (appfilefolder:{id}) for Import FilePath."),
             ("workflow_get_scheduler", "planned", "Scheduler capabilities, status, and trigger match preview. Not built. Creating a schedule is the plan operation upsert_start_trigger."),
             ("workflow_preview_run", "planned", "Sample a run without creating one. Not built."),
             ("workflow_start_run", "planned", "Show scope and impact, then start after confirmation. Not built."),

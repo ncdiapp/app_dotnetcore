@@ -450,8 +450,10 @@ namespace App.BL.AIAgent.GenericAgent
             {
                 content.AppendLine(
                     "Next (Workflow trunk): bind settingParameterId on the Import-type task; " +
-                    "ask_user for live FilePath (disk/http/ftp or App File MGT appfile:{fileId} / appfilefolder:{folderId}); " +
-                    "apply; request_workflow_reload. Do NOT hand off Import Setting again.");
+                    "then MANDATORY FilePath gate — ask_user source type " +
+                    "(server folder/file, URL, FTP folder/file, App File MGT folder/file) → " +
+                    "workflow_pick_live_import_source OR ask_user for path/URL → " +
+                    "workflow_config_one_task filePath; request_workflow_reload. Do NOT invent FilePath. Do NOT hand off Import Setting again.");
                 content.AppendLine();
             }
             content.AppendLine(
