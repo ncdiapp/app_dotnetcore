@@ -1,9 +1,11 @@
--- V113_ImportSetting_NoInventedSample_xhu.sql
--- Hard rule: JSON File Import Setting schema must come from a real user sample file.
--- Never invent sampleJson / fields / table columns / mappings.
--- Also: Workflow add_task 66/76 may omit jsonImportSettingId until Import Setting returns.
--- Also: Import Setting must finish sample→create→mapping→ensure_tables before returnToCaller
---       (server hard-refuses early Return in SpecialistHandoffPlugin).
+-- V113_Workflow_Agent_Plan_Steps_xhu.sql
+-- Today's Workflow / Import Agent SQL (plan-driven AgentPlan steps + Import hardening).
+-- Covers:
+--   - Agent plan naming (trunk plan → agent plan) in SystemPrompt / tool text
+--   - Plan-driven next after bind+FilePath / Specialist return (no hard-wired App Builder)
+--   - Import: no invented sample schema; sample→create→mapping before returnToCaller
+--   - Auto bind / auto FilePath / publish menu; Auto-suggest finish (no extra Confirm/Apply)
+-- Formerly drafted as V113_ImportSetting_NoInventedSample_xhu.sql (same V113 version).
 
 SET NOCOUNT ON;
 
@@ -310,17 +312,34 @@ SET SystemPrompt = REPLACE(
 WHERE AgentCode = N'app-workflow-configurator'
   AND SystemPrompt LIKE N'%workflow_config_one_task filePath with Apply confirm%';
 
-/* ── After trunk Approve: auto-apply create_workflow + Import task scaffold ─ */
+/* ── After agent-plan Approve: auto-apply create_workflow + Import task scaffold ─ */
 UPDATE dbo.AppAgentSkillSet
 SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
 
-## TRUNK APPROVED — AUTO SCAFFOLD (platform — V113)
+## AGENT PLAN APPROVED — AUTO SCAFFOLD (platform — V113)
 After the user clicked Approve plan — continue in Workflow Builder Agent:
 ✓ Immediately workflow_plan_configuration (create_workflow if needed + add_task Import 66/76/71) then workflow_apply_configuration_plan.
 ✓ Platform auto-applies that scaffold — do NOT wait for / invent a second Apply/Revise card.
-✗ Do NOT ask_user again to Approve the same trunk or to Apply the Import-task scaffold.'
+✗ Do NOT ask_user again to Approve the same agent plan or to Apply the Import-task scaffold.'
 WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%AGENT PLAN APPROVED — AUTO SCAFFOLD (platform — V113)%')
   AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%TRUNK APPROVED — AUTO SCAFFOLD (platform — V113)%');
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(
+  SystemPrompt,
+  N'## TRUNK APPROVED — AUTO SCAFFOLD (platform — V113)
+After the user clicked Approve plan — continue in Workflow Builder Agent:
+✓ Immediately workflow_plan_configuration (create_workflow if needed + add_task Import 66/76/71) then workflow_apply_configuration_plan.
+✓ Platform auto-applies that scaffold — do NOT wait for / invent a second Apply/Revise card.
+✗ Do NOT ask_user again to Approve the same trunk or to Apply the Import-task scaffold.',
+  N'## AGENT PLAN APPROVED — AUTO SCAFFOLD (platform — V113)
+After the user clicked Approve plan — continue in Workflow Builder Agent:
+✓ Immediately workflow_plan_configuration (create_workflow if needed + add_task Import 66/76/71) then workflow_apply_configuration_plan.
+✓ Platform auto-applies that scaffold — do NOT wait for / invent a second Apply/Revise card.
+✗ Do NOT ask_user again to Approve the same agent plan or to Apply the Import-task scaffold.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%TRUNK APPROVED — AUTO SCAFFOLD (platform — V113)%';
 
 /* ── After Specialist return: plan-driven next — no empty re-handoff ──────── */
 UPDATE dbo.AppAgentSkillSet
