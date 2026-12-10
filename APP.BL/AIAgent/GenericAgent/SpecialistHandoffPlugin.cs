@@ -73,7 +73,7 @@ namespace App.BL.AIAgent.GenericAgent
                         "Summarize outcomes and wait, or propose a Specialist for a clear next trunk step.");
 
                 // Import Setting leaf must finish sample→mapping→staging before Return to Workflow/caller.
-                if (string.Equals(callerSkill, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                if (string.Equals(callerSkill, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
                     || ImportConfigConstants.IsImportConfigKey(callerSkill))
                 {
                     var gate = TryRefuseImportReturnBeforeSettingReady(context, seedGoal, reason);
@@ -104,8 +104,8 @@ namespace App.BL.AIAgent.GenericAgent
                 return ApiJsonFail("Cannot hand off to the same Specialist that is already running.");
 
             // Live-import trunk: Workflow must have an Import-type task before Import Setting branch.
-            if (string.Equals(callerSkill, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(targetSkillKey, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(targetSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
             {
                 var gate = TryRefuseWorkflowToImportWithoutImportTask(context);
                 if (gate != null) return gate;
@@ -113,14 +113,20 @@ namespace App.BL.AIAgent.GenericAgent
                 if (gate != null) return gate;
             }
 
-            // After Import Setting return: bind setting + FilePath before App Builder Forms.
-            // After Forms already returned: do not re-open App Builder (empty ping-pong).
-            if (string.Equals(callerSkill, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+            // Live-import: bind setting + FilePath before App Builder (when that is the target).
+            if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(targetSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase))
             {
                 var gate = TryRefuseWorkflowToAppBuilderBeforeImportBound(context);
                 if (gate != null) return gate;
-                gate = TryRefuseWorkflowToAppBuilderWhenFormsAlreadyDone(context);
+            }
+
+            // Any Workflow → Specialist: refuse empty re-handoff when that branch already completed on the plan.
+            if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(targetSkillKey)
+                && !string.Equals(targetSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
+            {
+                var gate = TryRefuseWorkflowToSpecialistWhenBranchAlreadyDone(context, targetSkillKey);
                 if (gate != null) return gate;
             }
 
@@ -180,19 +186,19 @@ namespace App.BL.AIAgent.GenericAgent
             if (string.IsNullOrWhiteSpace(caller) || string.IsNullOrWhiteSpace(target)) return false;
 
             // Workflow trunk → Import Setting / App Builder: must open that Specialist.
-            if (string.Equals(caller, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(caller, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
             {
-                if (string.Equals(target, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(target, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
                     return true;
                 if (string.Equals(target, "app-builder", StringComparison.OrdinalIgnoreCase))
                     return true;
             }
 
             // Import Setting → App Builder / Workflow when leaf cannot do Forms or live path alone.
-            if (string.Equals(caller, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+            if (string.Equals(caller, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
                 || ImportConfigConstants.IsImportConfigKey(caller))
             {
-                if (string.Equals(target, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(target, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
                     return true;
                 if (string.Equals(target, "app-builder", StringComparison.OrdinalIgnoreCase))
                     return true;
@@ -215,7 +221,7 @@ namespace App.BL.AIAgent.GenericAgent
                 name = "General Agent";
 
             if (string.IsNullOrWhiteSpace(reason))
-                reason = "This branch is done — resume the trunk plan at " + name + ".";
+                reason = "This branch is done — resume the agent plan at " + name + ".";
 
             var fullReason = reason;
             if (!string.IsNullOrWhiteSpace(seedGoal))
@@ -229,7 +235,7 @@ namespace App.BL.AIAgent.GenericAgent
                 ["targetSessionKey"] = sourceSessionKey,
                 ["name"] = name,
                 ["reason"] = fullReason.Length > 500 ? fullReason.Substring(0, 500) : fullReason,
-                ["description"] = "Return to the chat that opened this branch and continue the original trunk plan.",
+                ["description"] = "Return to the chat that opened this branch and continue the original agent plan.",
                 ["sourceSkillKey"] = string.IsNullOrWhiteSpace(callerSkill) ? null : callerSkill,
                 ["returnToCaller"] = true,
                 // UI: show only Return — no Cancel/Stay card (dismiss does nothing useful after branch done).
@@ -248,7 +254,7 @@ namespace App.BL.AIAgent.GenericAgent
                 ["targetName"] = name,
                 ["next"] =
                     "Shown a Return-to-caller Hand-off card. STOP this turn — wait for the user. " +
-                    "If they click Hand off / Return, the caller chat resumes with branch outcomes and continues the trunk plan."
+                    "If they click Hand off / Return, the caller chat resumes with branch outcomes and continues the agent plan."
             }.ToString(Newtonsoft.Json.Formatting.None);
         }
 
@@ -555,7 +561,7 @@ namespace App.BL.AIAgent.GenericAgent
 
         /// <summary>
         /// After Import Setting already returned and Import tasks are bound (+ FilePath), do not open Import again.
-        /// Next trunk step is App Builder (Forms) or finish — never re-propose app-import-configurator.
+        /// Next action follows the remaining agent plan — never re-propose app-import-configurator.
         /// </summary>
         static string TryRefuseWorkflowToImportWhenAlreadyBound(AgentToolContext context)
         {
@@ -599,18 +605,17 @@ namespace App.BL.AIAgent.GenericAgent
 
             if (!anyBound) return null;
 
-            var formsDone = false;
+            AgentPlan plan = null;
             try
             {
                 if (context != null && !string.IsNullOrWhiteSpace(context.ChatSessionKey) && context.UserId > 0)
                 {
                     var skill = string.IsNullOrWhiteSpace(context.SkillKey)
-                        ? UniversalTrunkPlanBL.WorkflowSkillKey
+                        ? AgentPlanBL.WorkflowSkillKey
                         : context.SkillKey.Trim();
                     var detail = AppGenericAgentSessionBL.LoadBySessionKey(
                         context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
-                    var plan = UniversalTrunkPlanBL.TryFindLatest(detail?.Messages);
-                    formsDone = UniversalTrunkPlanBL.AppBuilderFormsAlreadyCompleted(plan);
+                    plan = AgentPlanBL.TryFindLatest(detail?.Messages);
                 }
             }
             catch { /* non-blocking */ }
@@ -618,38 +623,39 @@ namespace App.BL.AIAgent.GenericAgent
             return ApiJsonFail(
                 "REFUSED: Import Setting branch is already done on Workflow " + tid
                 + " (Import task has setting id + FilePath). Do NOT propose_specialist_handoff(app-import-configurator) again. "
-                + (formsDone
-                    ? "Forms/App Builder already completed — summarize and finish unless the user asks for more."
-                    : "If the trunk still needs Forms: propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false); otherwise finish."));
+                + AgentPlanBL.FormatPlanDrivenNextHint(plan));
         }
 
         /// <summary>
-        /// After App Builder Forms returned / trunk past Forms: refuse empty re-handoff to App Builder.
+        /// After a Specialist branch returned / trunk past that owner: refuse empty re-handoff to the same skill.
         /// </summary>
-        static string TryRefuseWorkflowToAppBuilderWhenFormsAlreadyDone(AgentToolContext context)
+        static string TryRefuseWorkflowToSpecialistWhenBranchAlreadyDone(AgentToolContext context, string targetSkillKey)
         {
             if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
                 return null;
+            var target = (targetSkillKey ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(target)) return null;
 
             try
             {
                 var skill = string.IsNullOrWhiteSpace(context.SkillKey)
-                    ? UniversalTrunkPlanBL.WorkflowSkillKey
+                    ? AgentPlanBL.WorkflowSkillKey
                     : context.SkillKey.Trim();
                 var detail = AppGenericAgentSessionBL.LoadBySessionKey(
                     context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
-                var plan = UniversalTrunkPlanBL.TryFindLatest(detail?.Messages);
-                if (UniversalTrunkPlanBL.AppBuilderFormsAlreadyCompleted(plan))
+                var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
+                if (AgentPlanBL.SpecialistBranchAlreadyCompleted(plan, target))
                 {
                     return ApiJsonFail(
-                        "REFUSED: App Builder Forms step is already complete on this trunk. "
-                        + "Do NOT propose_specialist_handoff(app-builder) again (causes empty Hand off ping-pong). "
-                        + "Summarize outcomes and finish unless the user asks for more work.");
+                        "REFUSED: trunk already advanced past '" + target + "' — do not propose_specialist_handoff("
+                        + target + ") again (empty Hand off ping-pong). "
+                        + AgentPlanBL.FormatPlanDrivenNextHint(plan));
                 }
 
                 // Recent return stamp even if plan pointer lagged.
                 if (detail?.Messages != null)
                 {
+                    var needleA = target.Replace('-', ' ');
                     for (var i = detail.Messages.Count - 1; i >= 0 && i >= detail.Messages.Count - 12; i--)
                     {
                         var m = detail.Messages[i];
@@ -658,14 +664,15 @@ namespace App.BL.AIAgent.GenericAgent
                         if (c.Length == 0) continue;
                         var lower = c.ToLowerInvariant();
                         if (lower.IndexOf("returned from", StringComparison.Ordinal) < 0) continue;
-                        if (lower.IndexOf("app builder", StringComparison.Ordinal) >= 0
-                            || lower.IndexOf("app-builder", StringComparison.Ordinal) >= 0)
+                        if (lower.IndexOf(target, StringComparison.OrdinalIgnoreCase) >= 0
+                            || (!string.IsNullOrWhiteSpace(needleA)
+                                && lower.IndexOf(needleA, StringComparison.OrdinalIgnoreCase) >= 0))
                         {
                             return ApiJsonFail(
-                                "REFUSED: chat already has Returned from App Builder (Forms branch complete). "
-                                + "Do NOT hand off to App Builder again. Finish the trunk / tell the user it is done.");
+                                "REFUSED: chat already has Returned from " + target
+                                + " (branch complete). Do NOT hand off to that Specialist again. "
+                                + AgentPlanBL.FormatPlanDrivenNextHint(plan));
                         }
-                        // A newer non-App-Builder return means Forms is not the latest — stop scanning.
                         break;
                     }
                 }

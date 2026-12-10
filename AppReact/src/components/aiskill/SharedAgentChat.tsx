@@ -67,6 +67,8 @@ type StoredChatMessage = {
     HandoffStayHere?: boolean;
     sourceAgent?: string;
     SourceAgent?: string;
+    agentPlan?: unknown;
+    AgentPlan?: unknown;
     trunkPlan?: unknown;
     TrunkPlan?: unknown;
 };
@@ -241,8 +243,8 @@ interface ChatMessage {
     handoffProposals?: HandoffProposal[];
     handoff?: HandoffMarker;
     handoffStayHere?: boolean;
-    /** Multi-step trunk plan (approve before Step-1 hand-off). */
-    trunkPlan?: TrunkPlanView;
+    /** Multi-step agent plan (approve before Step-1 hand-off). */
+    agentPlan?: AgentPlanView;
     /** Read-only ask_user question bubble (controls dismissed). */
     askUserSummary?: boolean;
     /** Read-only ask_user answer bubble on the user side. */
@@ -250,7 +252,7 @@ interface ChatMessage {
     sourceAgent?: string;
 }
 
-interface TrunkPlanStepView {
+interface AgentPlanStepView {
     index: number;
     title: string;
     detail?: string;
@@ -260,11 +262,11 @@ interface TrunkPlanStepView {
     kind?: string;
 }
 
-interface TrunkPlanView {
+interface AgentPlanView {
     title: string;
     summary?: string;
     currentStepIndex: number;
-    steps: TrunkPlanStepView[];
+    steps: AgentPlanStepView[];
 }
 
 interface HandoffProposal {
@@ -618,7 +620,7 @@ const parseStoredHandoffProposals = (stored: StoredChatMessage): HandoffProposal
     return list.length > 0 ? list : undefined;
 };
 
-const parseTrunkPlan = (raw: unknown): TrunkPlanView | undefined => {
+const parseAgentPlan = (raw: unknown): AgentPlanView | undefined => {
     if (!raw) return undefined;
     let o: Record<string, unknown> | null = null;
     if (typeof raw === 'string') {
@@ -629,7 +631,7 @@ const parseTrunkPlan = (raw: unknown): TrunkPlanView | undefined => {
     if (!o) return undefined;
     const stepsRaw = o.steps ?? o.Steps;
     if (!Array.isArray(stepsRaw) || stepsRaw.length === 0) return undefined;
-    const steps: TrunkPlanStepView[] = stepsRaw.map((s, i) => {
+    const steps: AgentPlanStepView[] = stepsRaw.map((s, i) => {
         const step = (s && typeof s === 'object') ? s as Record<string, unknown> : {};
         const indexRaw = step.index ?? step.Index ?? i;
         const index = typeof indexRaw === 'number' ? indexRaw : Number(indexRaw);
@@ -671,8 +673,8 @@ const parseTrunkPlan = (raw: unknown): TrunkPlanView | undefined => {
     };
 };
 
-const parseStoredTrunkPlan = (stored: StoredChatMessage): TrunkPlanView | undefined =>
-    parseTrunkPlan(stored.trunkPlan ?? stored.TrunkPlan);
+const parseStoredAgentPlan = (stored: StoredChatMessage): AgentPlanView | undefined =>
+    parseAgentPlan(stored.agentPlan ?? stored.AgentPlan ?? stored.trunkPlan ?? stored.TrunkPlan);
 
 const findSkillKeyInValue = (v: unknown, depth = 0): string | undefined => {
     if (depth > 4 || v == null) return undefined;
@@ -1194,8 +1196,8 @@ const SharedAgentChat: React.FC<Props> = ({
                     }];
                 });
             };
-            if (s.Type === 'trunk_plan') {
-                const plan = parseTrunkPlan((() => {
+            if (s.Type === 'agent_plan' || s.Type === 'trunk_plan') {
+                const plan = parseAgentPlan((() => {
                     try { return s.Details ? JSON.parse(s.Details) : null; } catch { return null; }
                 })());
                 if (!plan) return;
@@ -1204,14 +1206,14 @@ const SharedAgentChat: React.FC<Props> = ({
                     if (last?.role === 'assistant' && (last.isStreaming || isRunningRef.current)) {
                         return [...prev.slice(0, -1), {
                             ...last,
-                            trunkPlan: plan,
+                            agentPlan: plan,
                             isStreaming: true,
                         }];
                     }
                     return [...prev, {
                         role: 'assistant' as const,
                         content: '',
-                        trunkPlan: plan,
+                        agentPlan: plan,
                         isStreaming: true,
                     }];
                 });
@@ -2064,7 +2066,7 @@ const SharedAgentChat: React.FC<Props> = ({
                                     handoffProposals: parseStoredHandoffProposals(storedMsg),
                                     handoff: parseHandoffMarker(storedMsg.handoff ?? storedMsg.Handoff),
                                     handoffStayHere: !!(storedMsg.handoffStayHere ?? storedMsg.HandoffStayHere),
-                                    trunkPlan: parseStoredTrunkPlan(storedMsg),
+                                    agentPlan: parseStoredAgentPlan(storedMsg),
                                     askUserSummary: isAskSummary || undefined,
                                 });
                             }
@@ -3136,10 +3138,10 @@ const SharedAgentChat: React.FC<Props> = ({
                         const hasFollowups = m.role === 'assistant' && !m.isStreaming
                             && turnHasAnalysis && split.followups.length > 0;
                         const largeOpen = hasRenders && m.dataRenders!.some(dr => placeRender(dr).panel);
-                        const hasTrunkPlan = m.role === 'assistant' && (m.trunkPlan?.steps?.length ?? 0) > 0;
+                        const hasAgentPlan = m.role === 'assistant' && (m.agentPlan?.steps?.length ?? 0) > 0;
                         const hasHandoffCards = m.role === 'assistant'
                             && ((m.handoffProposals?.length ?? 0) > 0 || !!m.handoff);
-                        if (!showBubble && !hasRenders && !hasFollowups && !showThinking && !hasTrunkPlan && !hasHandoffCards) return null;
+                        if (!showBubble && !hasRenders && !hasFollowups && !showThinking && !hasAgentPlan && !hasHandoffCards) return null;
                         return (
                         <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                             <div className={m.role === 'user' ? 'max-w-xl' : 'w-full min-w-0 flex flex-col gap-2'}>
@@ -3178,17 +3180,17 @@ const SharedAgentChat: React.FC<Props> = ({
                                         {m.isStreaming && !largeOpen && <span className="inline-block w-0.5 h-4 ml-0.5 align-middle animate-pulse">|</span>}
                                     </div>
                             )}
-                            {hasTrunkPlan && m.trunkPlan && (
+                            {hasAgentPlan && m.agentPlan && (
                                 <div className={`w-full max-w-xl rounded-[8px] border px-3 py-2.5 ${theme.mainContentSection} ${regionBorder}`}>
                                     <div className="flex items-start gap-2 mb-2">
                                         <div className={`w-7 h-7 rounded-[4px] flex items-center justify-center shrink-0 ${theme.button_default}`}>
                                             <i className="fa-solid fa-diagram-project" aria-hidden />
                                         </div>
                                         <div className="min-w-0 w-1 flex-auto">
-                                            <div className={`text-xs font-medium ${t('text_default')}`}>Trunk plan</div>
-                                            <div className={`text-sm mt-0.5 ${t('text_default')}`}>{m.trunkPlan.title}</div>
-                                            {m.trunkPlan.summary && (
-                                                <div className={`text-xs mt-1 ${theme.label}`}>{m.trunkPlan.summary}</div>
+                                            <div className={`text-xs font-medium ${t('text_default')}`}>Agent plan</div>
+                                            <div className={`text-sm mt-0.5 ${t('text_default')}`}>{m.agentPlan.title}</div>
+                                            {m.agentPlan.summary && (
+                                                <div className={`text-xs mt-1 ${theme.label}`}>{m.agentPlan.summary}</div>
                                             )}
                                             <div className={`text-xs mt-1 ${theme.label}`}>
                                                 Approve this plan first, then Hand off Step 1.
@@ -3196,8 +3198,8 @@ const SharedAgentChat: React.FC<Props> = ({
                                         </div>
                                     </div>
                                     <div className="flex flex-col">
-                                        {m.trunkPlan.steps.map((step, si) => {
-                                            const cur = m.trunkPlan!.currentStepIndex;
+                                        {m.agentPlan.steps.map((step, si) => {
+                                            const cur = m.agentPlan!.currentStepIndex;
                                             const done = step.index < cur;
                                             const current = step.index === cur;
                                             const kind = (step.kind || '').toLowerCase();
@@ -3246,7 +3248,7 @@ const SharedAgentChat: React.FC<Props> = ({
                                                             </div>
                                                         </div>
                                                     </div>
-                                                    {si < m.trunkPlan!.steps.length - 1 && (
+                                                    {si < m.agentPlan!.steps.length - 1 && (
                                                         <div className={`flex justify-center py-0.5 ${theme.label}`} aria-hidden>
                                                             <i className="fa-solid fa-chevron-down text-[10px]" />
                                                         </div>

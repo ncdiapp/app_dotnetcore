@@ -14,7 +14,7 @@ using Newtonsoft.Json.Linq;
 
 namespace App.BL.AIAgent.GenericAgent
 {
-    internal sealed class TrunkPlanStep
+    internal sealed class AgentPlanStep
     {
         public int Index { get; set; }
         public string Title { get; set; } = "";
@@ -27,16 +27,16 @@ namespace App.BL.AIAgent.GenericAgent
         public string Kind { get; set; } = "specialist";
     }
 
-    internal sealed class TrunkPlan
+    internal sealed class AgentPlan
     {
         public string Title { get; set; } = "Plan";
         public string Summary { get; set; } = "";
         public int CurrentStepIndex { get; set; }
         /// <summary>e.g. workflow_owned_live_import — drives routing / plan-gate rules.</summary>
         public string TemplateKey { get; set; } = "";
-        public List<TrunkPlanStep> Steps { get; set; } = new List<TrunkPlanStep>();
+        public List<AgentPlanStep> Steps { get; set; } = new List<AgentPlanStep>();
 
-        public TrunkPlanStep Step1Specialist =>
+        public AgentPlanStep Step1Specialist =>
             Steps?.FirstOrDefault(s =>
                 string.Equals(s.Kind, "specialist", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(s.OwnerSkillKey)
@@ -44,14 +44,16 @@ namespace App.BL.AIAgent.GenericAgent
     }
 
     /// <summary>
-    /// Builds a multi-step trunk plan for General Agent before Specialist hand-off.
-    /// Known templates (Import→Forms) are deterministic; other multi-step asks may use a short LLM call.
+    /// Agent plan model, templates, and pure pointer math (Advance* / FormatRemaining / Resolve Current).
+    /// Runtime orchestration (emit/persist, auto Hand off, resume after Return) lives in
+    /// <see cref="AgentPlanRuntimeBL"/>.
+    /// Known templates (e.g. Workflow-owned live import) are deterministic; other multi-step asks may use a short LLM call.
     /// </summary>
-    internal static class UniversalTrunkPlanBL
+    internal static class AgentPlanBL
     {
-        public const string ApproveMarker = "[approve_trunk_plan]";
-        public const string PlanContextKey = "confirm_trunk_plan";
-        public const string StepEventType = "trunk_plan";
+        public const string ApproveMarker = "[approve_agent_plan]";
+        public const string PlanContextKey = "confirm_agent_plan";
+        public const string StepEventType = "agent_plan";
 
         public const string WorkflowSkillKey = "app-workflow-configurator";
         public const string ImportSkillKey = "app-import-configurator";
@@ -126,7 +128,7 @@ namespace App.BL.AIAgent.GenericAgent
             return false;
         }
 
-        public static async Task<TrunkPlan> TryBuildAsync(
+        public static async Task<AgentPlan> TryBuildAsync(
             string userMessage,
             List<JObject> chatHistory,
             List<SpecialistHandoffCandidate> shortlist,
@@ -155,13 +157,13 @@ namespace App.BL.AIAgent.GenericAgent
             // Fallback: shortlist step1 + return + optional later from signals
             if (shortlist == null || shortlist.Count == 0) return null;
             var first = shortlist[0];
-            var plan = new TrunkPlan
+            var plan = new AgentPlan
             {
                 Title = "Proposed plan",
                 Summary = "Do the next Specialist step first, then return here to continue.",
                 CurrentStepIndex = 0
             };
-            plan.Steps.Add(new TrunkPlanStep
+            plan.Steps.Add(new AgentPlanStep
             {
                 Index = 0,
                 Title = first.Name,
@@ -171,11 +173,11 @@ namespace App.BL.AIAgent.GenericAgent
                 DoneWhen = "Specialist branch finishes and returns.",
                 Kind = "specialist"
             });
-            plan.Steps.Add(new TrunkPlanStep
+            plan.Steps.Add(new AgentPlanStep
             {
                 Index = 1,
                 Title = "Return to General Agent",
-                Detail = "Bring back outcomes; resume the trunk plan.",
+                Detail = "Bring back outcomes; resume the agent plan.",
                 OwnerSkillKey = GeneralAgentConstants.SkillKey,
                 OwnerName = "General Agent",
                 DoneWhen = "Caller chat resumes.",
@@ -183,7 +185,7 @@ namespace App.BL.AIAgent.GenericAgent
             });
             if (HasFormsSignal(hay))
             {
-                plan.Steps.Add(new TrunkPlanStep
+                plan.Steps.Add(new AgentPlanStep
                 {
                     Index = 2,
                     Title = "App Builder — Forms",
@@ -198,7 +200,7 @@ namespace App.BL.AIAgent.GenericAgent
             return plan.Steps.Count >= 2 ? plan : null;
         }
 
-        public static bool ShouldShowPlanGate(TrunkPlan plan, List<SpecialistHandoffCandidate> shortlist)
+        public static bool ShouldShowPlanGate(AgentPlan plan, List<SpecialistHandoffCandidate> shortlist)
         {
             if (plan?.Steps == null || plan.Steps.Count < 1) return false;
             if (string.Equals(plan.TemplateKey, TemplateWorkflowOwnedLiveImport, StringComparison.OrdinalIgnoreCase))
@@ -215,9 +217,9 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         /// <summary>Detailed plan Workflow Agent shows when it owns the live-import trunk.</summary>
-        public static TrunkPlan BuildWorkflowInternalLiveImportPlan(bool includeForms)
+        public static AgentPlan BuildWorkflowInternalLiveImportPlan(bool includeForms)
         {
-            var plan = new TrunkPlan
+            var plan = new AgentPlan
             {
                 Title = "Live import via Workflow",
                 Summary =
@@ -226,9 +228,9 @@ namespace App.BL.AIAgent.GenericAgent
                     "This Workflow Agent owns the trunk.",
                 TemplateKey = TemplateWorkflowOwnedLiveImport,
                 CurrentStepIndex = 0,
-                Steps = new List<TrunkPlanStep>
+                Steps = new List<AgentPlanStep>
                 {
-                    new TrunkPlanStep
+                    new AgentPlanStep
                     {
                         Index = 0,
                         Title = "Create / open Workflow + Import task",
@@ -238,7 +240,7 @@ namespace App.BL.AIAgent.GenericAgent
                         DoneWhen = "Workflow shell + Import task exist.",
                         Kind = "specialist"
                     },
-                    new TrunkPlanStep
+                    new AgentPlanStep
                     {
                         Index = 1,
                         Title = "Import Setting (mapping / staging)",
@@ -248,7 +250,7 @@ namespace App.BL.AIAgent.GenericAgent
                         DoneWhen = "settingParameterId + staging tables ready.",
                         Kind = "specialist"
                     },
-                    new TrunkPlanStep
+                    new AgentPlanStep
                     {
                         Index = 2,
                         Title = "Bind Import Setting + live FilePath + publish menu",
@@ -267,7 +269,7 @@ namespace App.BL.AIAgent.GenericAgent
             };
             if (includeForms)
             {
-                plan.Steps.Add(new TrunkPlanStep
+                plan.Steps.Add(new AgentPlanStep
                 {
                     Index = 3,
                     Title = "Forms to view & manage data",
@@ -278,7 +280,7 @@ namespace App.BL.AIAgent.GenericAgent
                     Kind = "specialist"
                 });
             }
-            plan.Steps.Add(new TrunkPlanStep
+            plan.Steps.Add(new AgentPlanStep
             {
                 Index = plan.Steps.Count,
                 Title = "Done",
@@ -294,7 +296,7 @@ namespace App.BL.AIAgent.GenericAgent
 
         public static List<SpecialistHandoffCandidate> FilterShortlistToStep1(
             List<SpecialistHandoffCandidate> shortlist,
-            TrunkPlan plan)
+            AgentPlan plan)
         {
             var step1 = plan?.Step1Specialist;
             if (step1 == null || string.IsNullOrWhiteSpace(step1.OwnerSkillKey))
@@ -311,14 +313,14 @@ namespace App.BL.AIAgent.GenericAgent
                     SkillKey = key,
                     Name = string.IsNullOrWhiteSpace(step1.OwnerName) ? key : step1.OwnerName,
                     Description = step1.Detail ?? "",
-                    Reason = step1.Detail ?? "Step 1 of the approved trunk plan.",
+                    Reason = step1.Detail ?? "Step 1 of the approved agent plan.",
                     Score = 95,
                     ModelScore = 95
                 }
             };
         }
 
-        public static string ToStepEventJson(TrunkPlan plan)
+        public static string ToStepEventJson(AgentPlan plan)
         {
             return JsonConvert.SerializeObject(plan, new JsonSerializerSettings
             {
@@ -326,12 +328,12 @@ namespace App.BL.AIAgent.GenericAgent
             });
         }
 
-        public static TrunkPlan TryParse(string json)
+        public static AgentPlan TryParse(string json)
         {
             if (string.IsNullOrWhiteSpace(json)) return null;
             try
             {
-                return JsonConvert.DeserializeObject<TrunkPlan>(json);
+                return JsonConvert.DeserializeObject<AgentPlan>(json);
             }
             catch
             {
@@ -347,30 +349,33 @@ namespace App.BL.AIAgent.GenericAgent
                 foreach (var id in response.SelectedIds)
                 {
                     if (string.IsNullOrWhiteSpace(id)) continue;
-                    if (id.IndexOf("approve_trunk_plan", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (id.IndexOf("approve_agent_plan", StringComparison.OrdinalIgnoreCase) >= 0
+                        || id.IndexOf("approve_trunk_plan", StringComparison.OrdinalIgnoreCase) >= 0)
                         return true;
                     if (id.Equals("approve", StringComparison.OrdinalIgnoreCase))
                         return true;
                 }
             }
             var text = response.FreeText ?? "";
-            return text.IndexOf("approve_trunk_plan", StringComparison.OrdinalIgnoreCase) >= 0
+            return text.IndexOf("approve_agent_plan", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("approve_trunk_plan", StringComparison.OrdinalIgnoreCase) >= 0
                 || text.IndexOf("approve plan", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        /// <summary>Latest trunkPlan attached to any message in the General (caller) session.</summary>
-        public static TrunkPlan TryFindLatest(IEnumerable<JObject> messages)
+        /// <summary>Latest agentPlan attached to any message in the General (caller) session.</summary>
+        public static AgentPlan TryFindLatest(IEnumerable<JObject> messages)
         {
-            TrunkPlan latest = null;
+            AgentPlan latest = null;
             if (messages == null) return null;
             foreach (var m in messages)
             {
                 if (m == null) continue;
-                var token = m["trunkPlan"] ?? m["TrunkPlan"];
+                // Prefer agentPlan; keep reading legacy trunkPlan from older sessions.
+                var token = m["agentPlan"] ?? m["AgentPlan"] ?? m["trunkPlan"] ?? m["TrunkPlan"];
                 if (token == null || token.Type == JTokenType.Null) continue;
                 try
                 {
-                    var plan = token.ToObject<TrunkPlan>();
+                    var plan = token.ToObject<AgentPlan>();
                     if (plan?.Steps != null && plan.Steps.Count > 0)
                         latest = plan;
                 }
@@ -389,7 +394,7 @@ namespace App.BL.AIAgent.GenericAgent
         /// After Workflow bind + FilePath (+ publish): advance past the trunk bind step
         /// onto Forms (app-builder) or Done so the UI Current marker moves and handoff can fire.
         /// </summary>
-        public static TrunkPlan AdvancePastBindFilePathStep(TrunkPlan plan)
+        public static AgentPlan AdvancePastBindFilePathStep(AgentPlan plan)
         {
             if (plan?.Steps == null || plan.Steps.Count == 0) return plan;
             var clone = Clone(plan);
@@ -426,37 +431,106 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         /// <summary>True when the current (or next) step is App Builder Forms.</summary>
-        public static bool NextStepIsAppBuilderForms(TrunkPlan plan)
+        public static bool NextStepIsAppBuilderForms(AgentPlan plan)
         {
-            if (plan?.Steps == null || plan.Steps.Count == 0) return false;
-            var cur = Math.Max(0, plan.CurrentStepIndex);
-            if (cur >= plan.Steps.Count) return false;
-            var s = plan.Steps[cur];
+            var s = GetCurrentStep(plan);
             return s != null
                 && string.Equals(s.OwnerSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase);
         }
 
+        public static AgentPlanStep GetCurrentStep(AgentPlan plan)
+        {
+            if (plan?.Steps == null || plan.Steps.Count == 0) return null;
+            var cur = Math.Max(0, plan.CurrentStepIndex);
+            if (cur >= plan.Steps.Count) return null;
+            return plan.Steps[cur];
+        }
+
+        /// <summary>True when Current is past the last step, or on a finish/Done marker with no owner.</summary>
+        public static bool IsPlanCompleteOrFinish(AgentPlan plan)
+        {
+            if (plan?.Steps == null || plan.Steps.Count == 0) return true;
+            var cur = Math.Max(0, plan.CurrentStepIndex);
+            if (cur >= plan.Steps.Count) return true;
+            var s = plan.Steps[cur];
+            if (s == null) return true;
+            if (string.Equals(s.Kind, "finish", StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.IsNullOrWhiteSpace(s.OwnerSkillKey)
+                && ((s.Title ?? "").IndexOf("Done", StringComparison.OrdinalIgnoreCase) >= 0
+                    || string.Equals(s.Kind, "done", StringComparison.OrdinalIgnoreCase)))
+                return true;
+            return false;
+        }
+
         /// <summary>
-        /// True when the trunk already advanced past the App Builder Forms specialist
-        /// (Current on Done/finish or beyond the last app-builder step).
+        /// After bind: if Current is a specialist branch (not Workflow trunk work, not finish),
+        /// return that skill for Hand off. App Builder is only one possible owner among many.
         /// </summary>
-        public static bool AppBuilderFormsAlreadyCompleted(TrunkPlan plan)
+        public static bool TryGetOutgoingSpecialist(
+            AgentPlan plan,
+            out string skillKey,
+            out AgentPlanStep step)
+        {
+            skillKey = null;
+            step = GetCurrentStep(plan);
+            if (step == null || IsPlanCompleteOrFinish(plan)) return false;
+            var owner = (step.OwnerSkillKey ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(owner)) return false;
+            if (string.Equals(owner, WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (GeneralAgentConstants.IsGeneralAgentKey(owner)) return false;
+            skillKey = owner;
+            return true;
+        }
+
+        /// <summary>
+        /// True when the trunk already advanced past the last step owned by <paramref name="skillKey"/>.
+        /// Used to refuse empty re-handoff to a Specialist whose branch already returned.
+        /// </summary>
+        public static bool SpecialistBranchAlreadyCompleted(AgentPlan plan, string skillKey)
         {
             if (plan?.Steps == null || plan.Steps.Count == 0) return false;
-            var lastBuilder = -1;
+            var key = (skillKey ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(key)) return false;
+            var last = -1;
             for (var i = 0; i < plan.Steps.Count; i++)
             {
                 var s = plan.Steps[i];
                 if (s == null) continue;
-                if (!string.Equals(s.OwnerSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(s.OwnerSkillKey, key, StringComparison.OrdinalIgnoreCase))
                     continue;
-                lastBuilder = i;
+                last = i;
             }
-            if (lastBuilder < 0) return false;
-            return Math.Max(0, plan.CurrentStepIndex) > lastBuilder;
+            if (last < 0) return false;
+            return Math.Max(0, plan.CurrentStepIndex) > last;
         }
 
-        public static TrunkPlan AdvanceAfterBranchReturn(TrunkPlan plan, string completedBranchSkillKey)
+        /// <summary>App Builder Forms branch already past Current — refuse empty re-handoff.</summary>
+        public static bool AppBuilderFormsAlreadyCompleted(AgentPlan plan) =>
+            SpecialistBranchAlreadyCompleted(plan, "app-builder");
+
+        /// <summary>Short hint for refuse / NextStep: finish, hand off Current specialist, or Workflow work.</summary>
+        public static string FormatPlanDrivenNextHint(AgentPlan plan)
+        {
+            if (IsPlanCompleteOrFinish(plan))
+                return "Remaining agent plan is Done — summarize and finish unless the user asks for more.";
+            if (TryGetOutgoingSpecialist(plan, out var skill, out var step))
+            {
+                var title = string.IsNullOrWhiteSpace(step?.Title) ? skill : step.Title.Trim();
+                return "Next agent-plan step is '" + title + "' — propose_specialist_handoff(targetSkillKey="
+                       + skill + ", returnToCaller=false). Do not invent a different Specialist.";
+            }
+            var cur = GetCurrentStep(plan);
+            if (cur != null
+                && string.Equals(cur.OwnerSkillKey, WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+            {
+                var title = string.IsNullOrWhiteSpace(cur.Title) ? "Workflow-owned step" : cur.Title.Trim();
+                return "Next is Workflow-owned '" + title + "' — continue in this chat (schedule / more tasks / etc.).";
+            }
+            return "Follow the Remaining agent plan steps (plan-driven).";
+        }
+
+        public static AgentPlan AdvanceAfterBranchReturn(AgentPlan plan, string completedBranchSkillKey)
         {
             if (plan?.Steps == null || plan.Steps.Count == 0) return plan;
             var clone = Clone(plan);
@@ -497,7 +571,7 @@ namespace App.BL.AIAgent.GenericAgent
         /// True for "Return to General Agent" style markers that have no trunk work of their own.
         /// False when Workflow (or another specialist) must still execute bind/FilePath/etc. on that step.
         /// </summary>
-        static bool IsPassiveReturnMarker(TrunkPlanStep step)
+        static bool IsPassiveReturnMarker(AgentPlanStep step)
         {
             if (step == null) return true;
             var owner = (step.OwnerSkillKey ?? "").Trim();
@@ -511,11 +585,11 @@ namespace App.BL.AIAgent.GenericAgent
             return GeneralAgentConstants.IsGeneralAgentKey(owner);
         }
 
-        public static string FormatRemaining(TrunkPlan plan)
+        public static string FormatRemaining(AgentPlan plan)
         {
             if (plan?.Steps == null || plan.Steps.Count == 0) return "";
             var sb = new StringBuilder();
-            sb.AppendLine("Remaining trunk plan (" + (string.IsNullOrWhiteSpace(plan.Title) ? "Plan" : plan.Title.Trim()) + "):");
+            sb.AppendLine("Remaining agent plan (" + (string.IsNullOrWhiteSpace(plan.Title) ? "Plan" : plan.Title.Trim()) + "):");
             var cur = Math.Max(0, plan.CurrentStepIndex);
             if (cur >= plan.Steps.Count)
             {
@@ -537,12 +611,12 @@ namespace App.BL.AIAgent.GenericAgent
             return sb.ToString().TrimEnd();
         }
 
-        public static TrunkPlan Clone(TrunkPlan plan)
+        public static AgentPlan Clone(AgentPlan plan)
         {
             if (plan == null) return null;
             try
             {
-                return JsonConvert.DeserializeObject<TrunkPlan>(JsonConvert.SerializeObject(plan));
+                return JsonConvert.DeserializeObject<AgentPlan>(JsonConvert.SerializeObject(plan));
             }
             catch
             {
@@ -553,9 +627,9 @@ namespace App.BL.AIAgent.GenericAgent
         /// <summary>
         /// Generic Agent entry plan: hand off to Workflow; Workflow lists/executes the detailed steps.
         /// </summary>
-        private static TrunkPlan BuildWorkflowOwnedLiveImportPlan(bool includeForms)
+        private static AgentPlan BuildWorkflowOwnedLiveImportPlan(bool includeForms)
         {
-            return new TrunkPlan
+            return new AgentPlan
             {
                 Title = "Live import — Workflow owns the trunk",
                 Summary =
@@ -563,9 +637,9 @@ namespace App.BL.AIAgent.GenericAgent
                     "Hand off to Workflow Agent; it will plan and run Import Setting as a branch, then Forms if needed.",
                 TemplateKey = TemplateWorkflowOwnedLiveImport,
                 CurrentStepIndex = 0,
-                Steps = new List<TrunkPlanStep>
+                Steps = new List<AgentPlanStep>
                 {
-                    new TrunkPlanStep
+                    new AgentPlanStep
                     {
                         Index = 0,
                         Title = "Workflow Builder Agent (trunk owner)",
@@ -577,7 +651,7 @@ namespace App.BL.AIAgent.GenericAgent
                         DoneWhen = "Workflow Builder Agent finishes the live-import trunk (or returns remaining work).",
                         Kind = "specialist"
                     },
-                    new TrunkPlanStep
+                    new AgentPlanStep
                     {
                         Index = 1,
                         Title = "Done (on Workflow)",
@@ -591,18 +665,18 @@ namespace App.BL.AIAgent.GenericAgent
             };
         }
 
-        private static TrunkPlan BuildImportThenFormsPlan()
+        private static AgentPlan BuildImportThenFormsPlan()
         {
-            var plan = new TrunkPlan
+            var plan = new AgentPlan
             {
                 Title = "Import Setting, then manage on forms",
                 Summary =
                     "Configure Import Setting (mapping + staging) first, return here, then build Forms. " +
                     "Note: bulk/live loads still belong on Workflow Import tasks — say so if you need a scheduled/live pipeline.",
                 CurrentStepIndex = 0,
-                Steps = new List<TrunkPlanStep>
+                Steps = new List<AgentPlanStep>
                 {
-                    new TrunkPlanStep
+                    new AgentPlanStep
                     {
                         Index = 0,
                         Title = "Import Setting",
@@ -612,7 +686,7 @@ namespace App.BL.AIAgent.GenericAgent
                         DoneWhen = "Staging tables ready (and sample import if you choose).",
                         Kind = "specialist"
                     },
-                    new TrunkPlanStep
+                    new AgentPlanStep
                     {
                         Index = 1,
                         Title = "Return to General Agent",
@@ -622,7 +696,7 @@ namespace App.BL.AIAgent.GenericAgent
                         DoneWhen = "Caller chat resumes with Import outcomes.",
                         Kind = "return"
                     },
-                    new TrunkPlanStep
+                    new AgentPlanStep
                     {
                         Index = 2,
                         Title = "Forms to view & manage data",
@@ -632,7 +706,7 @@ namespace App.BL.AIAgent.GenericAgent
                         DoneWhen = "Forms ready on the imported tables.",
                         Kind = "specialist"
                     },
-                    new TrunkPlanStep
+                    new AgentPlanStep
                     {
                         Index = 3,
                         Title = "Done",
@@ -647,7 +721,7 @@ namespace App.BL.AIAgent.GenericAgent
             return plan;
         }
 
-        private static TrunkPlan BuildImportThenWorkflowPlan()
+        private static AgentPlan BuildImportThenWorkflowPlan()
         {
             // Prefer Workflow-owned trunk (Import is a branch under Workflow).
             return BuildWorkflowOwnedLiveImportPlan(includeForms: false);
@@ -689,7 +763,7 @@ namespace App.BL.AIAgent.GenericAgent
             return false;
         }
 
-        private static async Task<TrunkPlan> TryBuildWithLlmAsync(
+        private static async Task<AgentPlan> TryBuildWithLlmAsync(
             string userMessage,
             List<JObject> chatHistory,
             List<SpecialistHandoffCandidate> shortlist,
@@ -702,7 +776,7 @@ namespace App.BL.AIAgent.GenericAgent
                 var chat = kernel.GetRequiredService<IChatCompletionService>();
                 var prompt = new ChatHistory();
                 prompt.AddSystemMessage(
-                    "You write a short trunk plan for a General Agent before Specialist hand-off. " +
+                    "You write a short agent plan for a General Agent before Specialist hand-off. " +
                     "Return ONLY JSON: {\"title\":\"\",\"summary\":\"\",\"steps\":[{\"title\":\"\",\"detail\":\"\"," +
                     "\"ownerSkillKey\":\"app-import-configurator|app-builder|app-workflow-configurator|app-api-configurator|__general_agent__|empty\"," +
                     "\"ownerName\":\"\",\"doneWhen\":\"\",\"kind\":\"specialist|return|finish\"}]}. " +
@@ -723,12 +797,12 @@ namespace App.BL.AIAgent.GenericAgent
             }
             catch (Exception ex)
             {
-                SwallowLog.Write(ex, "Universal trunk plan LLM failed");
+                SwallowLog.Write(ex, "Agent plan LLM failed");
                 return null;
             }
         }
 
-        private static TrunkPlan ParseLlmPlan(string text)
+        private static AgentPlan ParseLlmPlan(string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return null;
             var raw = text.Trim();
@@ -740,7 +814,7 @@ namespace App.BL.AIAgent.GenericAgent
             try
             {
                 var obj = JObject.Parse(raw.Substring(start, end - start + 1));
-                var plan = new TrunkPlan
+                var plan = new AgentPlan
                 {
                     Title = (obj.Value<string>("title") ?? "Proposed plan").Trim(),
                     Summary = (obj.Value<string>("summary") ?? "").Trim(),
@@ -754,7 +828,7 @@ namespace App.BL.AIAgent.GenericAgent
                     var kind = (t.Value<string>("kind") ?? "specialist").Trim().ToLowerInvariant();
                     if (kind != "specialist" && kind != "return" && kind != "finish")
                         kind = "specialist";
-                    plan.Steps.Add(new TrunkPlanStep
+                    plan.Steps.Add(new AgentPlanStep
                     {
                         Index = i++,
                         Title = (t.Value<string>("title") ?? "").Trim(),
@@ -774,7 +848,7 @@ namespace App.BL.AIAgent.GenericAgent
             }
         }
 
-        private static void Renumber(TrunkPlan plan)
+        private static void Renumber(AgentPlan plan)
         {
             if (plan?.Steps == null) return;
             for (var i = 0; i < plan.Steps.Count; i++)

@@ -177,10 +177,10 @@ CURRENT step = Bind Import Setting + live FilePath (YOU do this now).
 ✗ FORBIDDEN: jump to App Builder / Forms while JsonImportSettingId is 0 or FilePath unset.
 ✗ Do NOT wait for / invent Apply cards for setting bind or FilePath write.
 3) After bind+FilePath: platform AUTO-PUBLISHES like editor Add To Main Menu under left Workflow Automation. If missing, workflow_publish_to_main_menu.
-4) After bind+FilePath(+publish): platform ADVANCES trunk Current past Bind step and AUTO-PROPOSES Hand off to App Builder when Forms is next. STOP and wait for Hand off — do NOT stop with Done while that card is missing; do NOT invent Forms.
+4) After bind+FilePath(+publish): platform ADVANCES trunk off Bind and follows the plan Current step — Done → finish; Specialist → Hand off that ownerSkillKey (App Builder is only one possible example); Workflow-owned → continue here. STOP after a Hand off card when the plan requires one.
 ✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again — Import branch is done (platform REFUSES).
-✗ FORBIDDEN: returnToCaller=true for the Forms step — use targetSkillKey=app-builder, returnToCaller=false.
-✓ If platform already showed the App Builder Hand off card, wait. Else propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false). Card must say App Builder Agent.'
+✗ FORBIDDEN: hard-wire App Builder / Forms / returnToCaller=true inventing a Forms step when the plan Current is something else (or Done).
+✓ If platform already showed the Hand off card for the Current step, wait. Else propose_specialist_handoff(targetSkillKey=<Current ownerSkillKey>, returnToCaller=false) only when Current is a Specialist.'
 WHERE AgentCode = N'app-workflow-configurator'
   AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%AFTER IMPORT SETTING RETURN (platform — V113)%');
 
@@ -249,43 +249,37 @@ After Import task has settingParameterId + real FilePath:
 WHERE AgentCode = N'app-workflow-configurator'
   AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%PUBLISH TO WORKFLOW AUTOMATION MENU (platform — V113)%');
 
-/* ── Fix already-applied V113: App Builder handoff (not Import Setting) after bind ─ */
+/* ── Fix already-applied V113: strip hard-wired App Builder-after-bind wording ─ */
 UPDATE dbo.AppAgentSkillSet
 SET SystemPrompt = REPLACE(
   SystemPrompt,
-  N'✓ Only then propose_specialist_handoff(app-builder) if the trunk still needs Forms.',
-  N'✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again — Import branch is done (platform REFUSES).
-✗ FORBIDDEN: returnToCaller=true for the Forms step — use targetSkillKey=app-builder, returnToCaller=false.
-✓ If platform already showed the App Builder Hand off card, wait. Else propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false). Card must say App Builder Agent.')
-WHERE AgentCode = N'app-workflow-configurator'
-  AND SystemPrompt LIKE N'%✓ Only then propose_specialist_handoff(app-builder) if the trunk still needs Forms.%'
-  AND SystemPrompt NOT LIKE N'%Card must say App Builder Agent.%';
-
-/* ── Fix already-applied V113: auto-advance trunk + App Builder after bind ─── */
-UPDATE dbo.AppAgentSkillSet
-SET SystemPrompt = REPLACE(
-  SystemPrompt,
-  N'3) After bind+FilePath: platform AUTO-PUBLISHES like editor Add To Main Menu under left Workflow Automation. If missing, workflow_publish_to_main_menu.
+  N'4) After bind+FilePath(+publish): platform ADVANCES trunk Current past Bind step and AUTO-PROPOSES Hand off to App Builder when Forms is next. STOP and wait for Hand off — do NOT stop with Done while that card is missing; do NOT invent Forms.
 ✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again — Import branch is done (platform REFUSES).
 ✗ FORBIDDEN: returnToCaller=true for the Forms step — use targetSkillKey=app-builder, returnToCaller=false.
-✓ Only then propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false) if the trunk still needs Forms. Card must say App Builder Agent.',
-  N'3) After bind+FilePath: platform AUTO-PUBLISHES like editor Add To Main Menu under left Workflow Automation. If missing, workflow_publish_to_main_menu.
-4) After bind+FilePath(+publish): platform ADVANCES trunk Current past Bind step and AUTO-PROPOSES Hand off to App Builder when Forms is next. STOP and wait for Hand off — do NOT stop with Done while that card is missing; do NOT invent Forms.
+✓ If platform already showed the App Builder Hand off card, wait. Else propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false). Card must say App Builder Agent.',
+  N'4) After bind+FilePath(+publish): platform ADVANCES trunk off Bind and follows the plan Current step — Done → finish; Specialist → Hand off that ownerSkillKey (App Builder is only one possible example); Workflow-owned → continue here. STOP after a Hand off card when the plan requires one.
 ✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again — Import branch is done (platform REFUSES).
-✗ FORBIDDEN: returnToCaller=true for the Forms step — use targetSkillKey=app-builder, returnToCaller=false.
-✓ If platform already showed the App Builder Hand off card, wait. Else propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false). Card must say App Builder Agent.')
+✗ FORBIDDEN: hard-wire App Builder / Forms / returnToCaller=true inventing a Forms step when the plan Current is something else (or Done).
+✓ If platform already showed the Hand off card for the Current step, wait. Else propose_specialist_handoff(targetSkillKey=<Current ownerSkillKey>, returnToCaller=false) only when Current is a Specialist.')
 WHERE AgentCode = N'app-workflow-configurator'
-  AND SystemPrompt LIKE N'%3) After bind+FilePath: platform AUTO-PUBLISHES like editor Add To Main Menu under left Workflow Automation. If missing, workflow_publish_to_main_menu.%'
-  AND SystemPrompt NOT LIKE N'%platform ADVANCES trunk Current past Bind step%';
+  AND SystemPrompt LIKE N'%AUTO-PROPOSES Hand off to App Builder when Forms is next%';
 
 UPDATE dbo.AppAgentSkillSet
 SET SystemPrompt = REPLACE(
   SystemPrompt,
   N'✓ Only then propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false) if the trunk still needs Forms. Card must say App Builder Agent.',
-  N'✓ If platform already showed the App Builder Hand off card, wait. Else propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false). Card must say App Builder Agent.')
+  N'✓ Follow plan Current after bind — Hand off only that step''s ownerSkillKey (App Builder only if Current owns app-builder).')
 WHERE AgentCode = N'app-workflow-configurator'
-  AND SystemPrompt LIKE N'%✓ Only then propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false) if the trunk still needs Forms. Card must say App Builder Agent.%'
-  AND SystemPrompt NOT LIKE N'%If platform already showed the App Builder Hand off card%';
+  AND SystemPrompt LIKE N'%✓ Only then propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false) if the trunk still needs Forms. Card must say App Builder Agent.%';
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(
+  SystemPrompt,
+  N'✓ If platform already showed the App Builder Hand off card, wait. Else propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false). Card must say App Builder Agent.',
+  N'✓ If platform already showed the Hand off card for the Current step, wait. Else propose_specialist_handoff(targetSkillKey=<Current ownerSkillKey>, returnToCaller=false) only when Current is a Specialist.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%Card must say App Builder Agent.%'
+  AND SystemPrompt NOT LIKE N'%only when Current is a Specialist.%';
 
 /* ── Fix already-applied V113: bind setting id auto-applies (no Apply card) ─ */
 UPDATE dbo.AppAgentSkillSet
@@ -328,17 +322,92 @@ After the user clicked Approve plan — continue in Workflow Builder Agent:
 WHERE AgentCode = N'app-workflow-configurator'
   AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%TRUNK APPROVED — AUTO SCAFFOLD (platform — V113)%');
 
-/* ── After App Builder Forms return: finish — no empty re-handoff ─────────── */
+/* ── After Specialist return: plan-driven next — no empty re-handoff ──────── */
 UPDATE dbo.AppAgentSkillSet
 SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
 
-## AFTER APP BUILDER RETURN (platform — V113)
+## AFTER SPECIALIST BRANCH RETURN (platform — V113)
+When chat says Returned from <Specialist> (branch complete) — App Builder is only one example:
+✓ Follow Remaining agent plan: Done → finish; next Specialist → Hand off that ownerSkillKey; Workflow-owned → continue here.
+✗ FORBIDDEN: propose_specialist_handoff to the SAME Specialist that just returned (empty Hand off ping-pong — platform REFUSES).
+✗ FORBIDDEN: invent App Builder / Forms / Search / Scheduler unless the plan Current step asks for it.
+✗ FORBIDDEN: re-run Import bind / FilePath gate as if Import Setting just returned (unless Current is still Bind).'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%AFTER SPECIALIST BRANCH RETURN (platform — V113)%');
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(
+  SystemPrompt,
+  N'## AFTER APP BUILDER RETURN (platform — V113)
 When chat says Returned from App Builder (branch complete) / Forms ready:
 ✓ Remaining is Done — summarize briefly and finish. Wait for the user.
 ✗ FORBIDDEN: propose_specialist_handoff(app-builder) again (empty Hand off ping-pong — platform REFUSES).
 ✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again.
-✗ FORBIDDEN: re-run Import bind / FilePath gate as if Import Setting just returned.'
+✗ FORBIDDEN: re-run Import bind / FilePath gate as if Import Setting just returned.',
+  N'## AFTER SPECIALIST BRANCH RETURN (platform — V113)
+When chat says Returned from <Specialist> (branch complete) — App Builder is only one example:
+✓ Follow Remaining agent plan: Done → finish; next Specialist → Hand off that ownerSkillKey; Workflow-owned → continue here.
+✗ FORBIDDEN: propose_specialist_handoff to the SAME Specialist that just returned (empty Hand off ping-pong — platform REFUSES).
+✗ FORBIDDEN: invent App Builder / Forms / Search / Scheduler unless the plan Current step asks for it.
+✗ FORBIDDEN: re-run Import bind / FilePath gate as if Import Setting just returned (unless Current is still Bind).')
 WHERE AgentCode = N'app-workflow-configurator'
-  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%AFTER APP BUILDER RETURN (platform — V113)%');
+  AND SystemPrompt LIKE N'%AFTER APP BUILDER RETURN (platform — V113)%';
+
+/* ── After bind+FilePath: follow plan next step (not hard-wire App Builder) ─ */
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+## AFTER BIND+FILEPATH — PLAN-DRIVEN NEXT (platform — V113)
+When Import task has setting id + real FilePath (and menu published):
+✓ Platform advances agent-plan Current off Bind, then follows the plan: Done → finish; Specialist step → Hand off that ownerSkillKey; Workflow-owned → continue here (schedule / more tasks / …).
+✓ App Builder / Forms / Transaction is ONLY when the plan Current step owns app-builder — never invent it.
+✗ FORBIDDEN: hard-wire propose_specialist_handoff(app-builder) when the plan next step is something else (or Done).
+✗ FORBIDDEN: leave agent-plan Current on Bind Import Setting after FilePath is set.'
+WHERE AgentCode = N'app-workflow-configurator'
+  AND (SystemPrompt IS NULL OR SystemPrompt NOT LIKE N'%AFTER BIND+FILEPATH — PLAN-DRIVEN NEXT (platform — V113)%');
+
+-- Replace older hard-wired Forms wording if a prior V113 draft already applied it
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(
+  SystemPrompt,
+  N'## AFTER BIND+FILEPATH — FORMS NEXT (platform — V113)
+When Import task has setting id + real FilePath (and menu published):
+✓ Platform advances trunk Current onto Forms and AUTO-PROPOSES App Builder Hand off.
+✓ If the Hand off card is missing: IMMEDIATELY propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false). STOP after the card.
+✗ FORBIDDEN: stop with Done / validation-only summary while Forms remains Current/next.
+✗ FORBIDDEN: leave trunk Current on Bind Import Setting after FilePath is set.',
+  N'## AFTER BIND+FILEPATH — PLAN-DRIVEN NEXT (platform — V113)
+When Import task has setting id + real FilePath (and menu published):
+✓ Platform advances agent-plan Current off Bind, then follows the plan: Done → finish; Specialist step → Hand off that ownerSkillKey; Workflow-owned → continue here (schedule / more tasks / …).
+✓ App Builder / Forms / Transaction is ONLY when the plan Current step owns app-builder — never invent it.
+✗ FORBIDDEN: hard-wire propose_specialist_handoff(app-builder) when the plan next step is something else (or Done).
+✗ FORBIDDEN: leave agent-plan Current on Bind Import Setting after FilePath is set.')
+WHERE AgentCode = N'app-workflow-configurator'
+  AND SystemPrompt LIKE N'%AFTER BIND+FILEPATH — FORMS NEXT (platform — V113)%';
+
+/* ── Rename trunk plan → agent plan in prompts (program/DB naming) ────────── */
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt, N'trunk plan', N'agent plan')
+WHERE SystemPrompt LIKE N'%trunk plan%';
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt, N'Trunk plan', N'Agent plan')
+WHERE SystemPrompt LIKE N'%Trunk plan%';
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt, N'Remaining trunk', N'Remaining agent plan')
+WHERE SystemPrompt LIKE N'%Remaining trunk%';
+
+UPDATE dbo.AppAgentLibraryTool
+SET ToolDescription = REPLACE(ToolDescription, N'trunk plan', N'agent plan')
+WHERE ToolDescription LIKE N'%trunk plan%';
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt, N'trunk Current', N'agent-plan Current')
+WHERE SystemPrompt LIKE N'%trunk Current%';
+
+UPDATE dbo.AppAgentSkillSet
+SET SystemPrompt = REPLACE(SystemPrompt, N'advances trunk', N'advances agent plan')
+WHERE SystemPrompt LIKE N'%advances trunk%';
 
 GO

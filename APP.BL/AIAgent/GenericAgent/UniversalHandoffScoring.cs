@@ -493,7 +493,7 @@ namespace App.BL.AIAgent.GenericAgent
             if (list.Count == 0) return list;
 
             var hay = NormalizeWords(userMessage + " " + BuildRecentPlain(chatHistory, 4));
-            var workflowOwned = UniversalTrunkPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory);
+            var workflowOwned = AgentPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory);
             var importNext = !workflowOwned && IsImportSettingNextStep(hay);
             var apiProviderNext = IsApiProviderNextStep(hay);
             var appBuilderNext = IsAppBuilderNextStep(hay) && !importNext && !workflowOwned;
@@ -504,14 +504,14 @@ namespace App.BL.AIAgent.GenericAgent
                 foreach (var row in list)
                 {
                     var key = (row.SkillKey ?? "").Trim();
-                    if (string.Equals(key, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(key, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
                     {
                         hasWorkflow = true;
                         if (row.Score < 90) row.Score = Math.Max(row.Score, 95);
                         row.Reason = "Owns live import trunk: Workflow Import tasks; Import Setting is a branch for mapping/staging.";
                         continue;
                     }
-                    if (string.Equals(key, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                    if (string.Equals(key, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
                         || string.Equals(key, "app-builder", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(key, "app-configurator", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(key, "app-search-view-config", StringComparison.OrdinalIgnoreCase)
@@ -525,7 +525,7 @@ namespace App.BL.AIAgent.GenericAgent
                 {
                     list.Add(new SpecialistHandoffCandidate
                     {
-                        SkillKey = UniversalTrunkPlanBL.WorkflowSkillKey,
+                        SkillKey = AgentPlanBL.WorkflowSkillKey,
                         Name = WorkflowConfigConstants.DisplayName,
                         Description = "Builds Workflows and Import-type tasks for live JSON/Excel/API loads.",
                         Reason = "Owns live import trunk: Workflow Import tasks; Import Setting is a branch for mapping/staging.",
@@ -552,7 +552,7 @@ namespace App.BL.AIAgent.GenericAgent
                         || string.Equals(key, "app-configurator", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(key, "app-search-view-config", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(key, "app-api-configurator", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(key, UniversalTrunkPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                        || string.Equals(key, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
                     {
                         row.Score = Math.Min(row.Score, 20);
                         row.Reason = "Not the next step — Import Setting must be configured first; resume trunk after Import returns.";

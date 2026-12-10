@@ -33,22 +33,23 @@ const WORKFLOW_EDITOR_AUTO_CONTINUE_IMPORT_RETURN =
   'workflow_pick_live_import_source for App File/Folder OR ask_user text for path/URL/FTP → ' +
   'workflow_config_one_task filePath (+ ftp creds if needed), request_workflow_reload. ' +
   'Never invent FilePath. ✗ FORBIDDEN: propose returnToCaller or hand off Import Setting again. ' +
-  'After bind+FilePath(+publish): platform advances trunk and AUTO-PROPOSES App Builder Hand off when Forms is next — STOP and wait for Hand off; do not stop with Done without that card. ' +
+  'After bind+FilePath(+publish): platform advances agent plan and follows the plan Current step ' +
+  '(finish, or Hand off whichever Specialist that step names — App Builder/Forms is only one possible example; or Workflow-owned work like schedule). ' +
   'Otherwise if Tasks has only a root Composition (no Import-type child 66/76/71): add_task Import-type, apply, reload, then hand off Import Setting (returnToCaller).';
 
-/** After App Builder Forms Return — finish; do not empty-handoff back to App Builder. */
-const WORKFLOW_EDITOR_AUTO_CONTINUE_APP_BUILDER_RETURN =
+/** After any non-Import Specialist Return — follow remaining plan; do not empty-handoff same branch. */
+const WORKFLOW_EDITOR_AUTO_CONTINUE_SPECIALIST_RETURN =
   'The Workflow editor is open on the left. ' +
-  'This chat just received Returned from App Builder (Forms branch complete). ' +
-  '✗ FORBIDDEN: propose_specialist_handoff(app-builder) again — Forms is done (empty Hand off ping-pong). ' +
-  '✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again. ' +
-  '✗ FORBIDDEN: re-run Import Setting bind / FilePath gate as if Import just returned. ' +
-  'If remaining trunk is Done / all steps complete: briefly summarize and finish. Wait for the user.';
+  'This chat just received Returned from a Specialist (branch complete). ' +
+  'Follow the Remaining agent plan (plan-driven): Done → finish; next Specialist → Hand off that ownerSkillKey; Workflow-owned → do it here. ' +
+  '✗ FORBIDDEN: propose_specialist_handoff to the SAME Specialist that just returned (empty Hand off ping-pong). ' +
+  '✗ FORBIDDEN: invent App Builder / Forms / Search / Scheduler unless the plan Current step asks for it. ' +
+  '✗ FORBIDDEN: re-run Import Setting bind / FilePath gate as if Import just returned (unless Current is still Bind).';
 
 const WORKFLOW_EDITOR_AUTO_CONTINUE_GENERIC =
   'The Workflow editor is open on the left — keep configuring beside the task tree. ' +
   'Do not re-ask for the same trunk-plan approval. ' +
-  'Resume only the next remaining trunk step. Do not re-do completed Import Setting or App Builder branches.';
+  'Resume only the next remaining trunk step (plan-driven). Do not re-do completed Specialist branches.';
 
 function pickWorkflowEditorAutoContinue(
   messages: Array<{ role?: string; content?: unknown }> | null | undefined,
@@ -57,12 +58,12 @@ function pickWorkflowEditorAutoContinue(
     for (let i = messages.length - 1; i >= 0; i--) {
       const c = typeof messages[i]?.content === 'string' ? String(messages[i].content) : '';
       if (!c || c.toLowerCase().indexOf('returned from') < 0) continue;
-      const head = c.slice(0, 120).toLowerCase();
-      if (head.indexOf('app builder') >= 0 || head.indexOf('app-builder') >= 0) {
-        return WORKFLOW_EDITOR_AUTO_CONTINUE_APP_BUILDER_RETURN;
-      }
+      const head = c.slice(0, 160).toLowerCase();
       if (head.indexOf('import setting') >= 0 || head.indexOf('app-import-configurator') >= 0) {
         return WORKFLOW_EDITOR_AUTO_CONTINUE_IMPORT_RETURN;
+      }
+      if (head.indexOf('branch complete') >= 0 || head.indexOf('returned from') >= 0) {
+        return WORKFLOW_EDITOR_AUTO_CONTINUE_SPECIALIST_RETURN;
       }
       break;
     }

@@ -403,7 +403,7 @@ namespace App.BL.AIAgent.GenericAgent
             TryRemapWorkflowCallerToEditorSession(
                 userId, dsId, ref callerSession, callerSkill, outcomes, evidence);
 
-            TrunkPlan advancedPlan = null;
+            AgentPlan advancedPlan = null;
             try
             {
                 var callerDetail = AppGenericAgentSessionBL.LoadBySessionKey(
@@ -414,12 +414,12 @@ namespace App.BL.AIAgent.GenericAgent
                     callerDetail = AppGenericAgentSessionBL.LoadBySessionKey(
                         unboundCallerSession, callerSkill, userId, dsId);
                 }
-                var priorPlan = UniversalTrunkPlanBL.TryFindLatest(callerDetail?.Messages);
-                advancedPlan = UniversalTrunkPlanBL.AdvanceAfterBranchReturn(priorPlan, branchSkillKey);
+                var priorPlan = AgentPlanBL.TryFindLatest(callerDetail?.Messages);
+                advancedPlan = AgentPlanRuntimeBL.AdvanceAfterBranchReturn(priorPlan, branchSkillKey);
             }
             catch (Exception swallowed)
             {
-                SwallowLog.Write(swallowed, "Advance trunk plan on return must not fail handoff");
+                SwallowLog.Write(swallowed, "Advance agent plan on return must not fail handoff");
             }
 
             var wfIdForContent = TryParseWorkflowIdFromSessionKey(callerSession);
@@ -440,14 +440,14 @@ namespace App.BL.AIAgent.GenericAgent
                 content.AppendLine(originalBlock);
                 content.AppendLine();
             }
-            var remaining = UniversalTrunkPlanBL.FormatRemaining(advancedPlan);
+            var remaining = AgentPlanBL.FormatRemaining(advancedPlan);
             if (!string.IsNullOrWhiteSpace(remaining))
             {
                 content.AppendLine(remaining);
                 content.AppendLine();
             }
             if (string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(branchSkillKey, UniversalTrunkPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
+                && string.Equals(branchSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
             {
                 var bindNote = TryAutoBindImportSettingOnWorkflowReturn(
                     wfIdForContent, outcomes, evidence, out var boundSettingId, out var boundCommandId);
@@ -487,21 +487,19 @@ namespace App.BL.AIAgent.GenericAgent
                 content.AppendLine();
             }
             if (string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(branchSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(branchSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
             {
+                // Any non-Import specialist return: follow remaining plan via Runtime — never re-open same branch.
                 content.AppendLine(
-                    "Forms / App Builder branch is complete. "
-                    + "✗ FORBIDDEN: propose_specialist_handoff(app-builder) again (empty Hand off ping-pong). "
-                    + "✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again. "
-                    + "If remaining trunk is Done / all steps complete — summarize briefly and finish. "
-                    + "Only open another Specialist if the user clearly asks for new work.");
+                    AgentPlanRuntimeBL.FormatResumeAfterSpecialistReturn(advancedPlan, branchSkillKey));
                 content.AppendLine();
             }
-            else
+            else if (!(string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                       && string.Equals(branchSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)))
             {
                 content.AppendLine(
-                    "Resume the trunk plan at the next remaining node. " +
-                    "Decide the next clear branch (another Specialist) or finish if nothing remains. " +
+                    "Resume the agent plan at the next remaining node (plan-driven). " +
+                    "Hand off the Current step's Specialist, continue Workflow-owned work, or finish if Done. " +
                     "Do not re-do work this branch already completed. Never invent Form/Workflow/API unless the trunk asks.");
             }
 
@@ -544,13 +542,13 @@ namespace App.BL.AIAgent.GenericAgent
                         new JObject
                         {
                             ["role"] = "assistant",
-                            ["content"] = "Trunk plan updated after return from " + branchLabel + ".",
-                            ["trunkPlan"] = JObject.FromObject(advancedPlan)
+                            ["content"] = "Agent plan updated after return from " + branchLabel + ".",
+                            ["agentPlan"] = JObject.FromObject(advancedPlan)
                         });
                 }
                 catch (Exception swallowed)
                 {
-                    SwallowLog.Write(swallowed, "Persist advanced trunk plan on return must not fail handoff");
+                    SwallowLog.Write(swallowed, "Persist advanced agent plan on return must not fail handoff");
                 }
             }
 
@@ -1259,7 +1257,7 @@ namespace App.BL.AIAgent.GenericAgent
             sb.AppendLine(string.IsNullOrWhiteSpace(evidence.FinalAnswer)
                 ? "- Use only information already established in this handoff."
                 : "- Latest result: " + evidence.FinalAnswer);
-            sb.AppendLine("- Keep the full multi-step trunk plan; do not drop later steps or invent new branches.");
+            sb.AppendLine("- Keep the full multi-step agent plan; do not drop later steps or invent new branches.");
             return sb.ToString().Trim();
         }
 
@@ -1290,7 +1288,7 @@ namespace App.BL.AIAgent.GenericAgent
             if (lines.Count == 0) return "";
 
             var sb = new StringBuilder();
-            sb.AppendLine("Original user request / trunk plan (verbatim — keep ALL steps; do not replace with specialist description):");
+            sb.AppendLine("Original user request / agent plan (verbatim — keep ALL steps; do not replace with specialist description):");
             foreach (var line in lines)
                 sb.AppendLine(line);
             sb.AppendLine("Flow-tree: THIS Specialist is one branch. When the branch is done, propose_specialist_handoff(returnToCaller=true) so the caller resumes the trunk and picks the next branch (or finishes). Never invent the next branch on this leaf.");
@@ -2219,7 +2217,7 @@ Known inputs and constraints:
 
 Critical rules for Goal:
 - Goal MUST be the user's verbatim request from PRIMARY USER REQUEST / ALL USER REQUESTS.
-- Keep the FULL multi-step trunk plan (every step the user asked). Never drop later steps.
+- Keep the FULL multi-step agent plan (every step the user asked). Never drop later steps.
 - NEVER replace Goal with the Specialist description, skill blurb, or what the specialist generally does.
 - Specialist description is only context for what the target can do — it is not the Goal.
 - Do not invent Form/Workflow/API as Goal steps the user did not ask for.

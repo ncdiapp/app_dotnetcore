@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -208,12 +208,24 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (!ok) return ApiIntegrationConfigBL.Fail(pubErr ?? "Publish to Workflow Automation menu failed.");
 
                 await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
+
+                object trunkContinue = null;
+                var next = "Call request_workflow_reload. Sidebar should show the Workflow under Workflow Automation. ";
+                if (IsWorkflowImportFullyBound(tid))
+                {
+                    trunkContinue = await AgentPlanRuntimeBL.AdvanceAfterImportBoundAsync(context, tid).ConfigureAwait(false);
+                    next += AgentPlanRuntimeBL.FormatNextAfterContinue(trunkContinue as JObject);
+                }
+                else
+                    next += "Continue the remaining agent plan steps (whatever the plan lists next — not hard-wired).";
+
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     published = true,
                     workflowTransactionId = tid,
                     menuPath = "Workflow Automation / " + (string.IsNullOrWhiteSpace(dto?.TransactionName) ? ("Workflow " + tid) : dto.TransactionName.Trim()),
-                    NextStep = "Call request_workflow_reload. Sidebar should show the Workflow under Workflow Automation. Continue trunk (App Builder Forms if needed)."
+                    trunkContinue,
+                    NextStep = next
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
@@ -419,7 +431,48 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
 
                 if (diff.Count == 0 && peerDiff.Count == 0)
+                {
+                    // Values already saved — still advance trunk Current and follow the plan's NEXT step
+                    // (finish, App Builder, Search, Scheduler, another Workflow trunk step, …).
+                    if (IsWorkflowImportFullyBound(tid))
+                    {
+                        object publishedMenuNoChange = null;
+                        var freshDtoNoChange = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
+                        var pubOkNoChange = PublishWorkflowToMainMenuCore(
+                            tid, freshDtoNoChange?.SaasApplicationId, out var pubErrNoChange, freshDtoNoChange?.TransactionName);
+                        publishedMenuNoChange = new
+                        {
+                            attempted = true,
+                            published = pubOkNoChange,
+                            error = pubOkNoChange ? null : pubErrNoChange,
+                            menuPath = pubOkNoChange
+                                ? ("Workflow Automation / " + (string.IsNullOrWhiteSpace(freshDtoNoChange?.TransactionName)
+                                    ? ("Workflow " + tid)
+                                    : freshDtoNoChange.TransactionName.Trim()))
+                                : null
+                        };
+                        if (pubOkNoChange)
+                            await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
+
+                        var trunkContinueNoChange = await AgentPlanRuntimeBL.AdvanceAfterImportBoundAsync(context, tid).ConfigureAwait(false);
+                        var next0 = "Import bind/FilePath already set. Call request_workflow_reload. ";
+                        if (publishedMenuNoChange != null)
+                            next0 += "Platform published under Workflow Automation (Add To Main Menu). ";
+                        next0 += AgentPlanRuntimeBL.FormatNextAfterContinue(trunkContinueNoChange as JObject);
+
+                        return ApiIntegrationConfigBL.Ok(new
+                        {
+                            configured = false,
+                            message = "The command already has these values; nothing to change.",
+                            warnings,
+                            mainMenu = publishedMenuNoChange,
+                            trunkContinue = trunkContinueNoChange,
+                            NextStep = next0
+                        });
+                    }
+
                     return ApiIntegrationConfigBL.Ok(new { configured = false, message = "The command already has these values; nothing to change.", warnings });
+                }
 
                 // Import setting id + FilePath: user already confirmed via Import branch / FilePath gate
                 // (source type + picker or typed path) — auto-apply, no second Apply/Revise card.
@@ -537,8 +590,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     if (pubOk)
                         await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
 
-                    // Advance trunk off step 3 and auto-propose App Builder when Forms is next.
-                    trunkContinue = await TryAdvanceTrunkAfterImportBoundAsync(context, tid).ConfigureAwait(false);
+                    // Advance trunk off Bind; next action follows the plan (AgentPlanRuntimeBL).
+                    trunkContinue = await AgentPlanRuntimeBL.AdvanceAfterImportBoundAsync(context, tid).ConfigureAwait(false);
                 }
 
                 string next;
@@ -547,13 +600,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     next = "Import bind/FilePath applied. Call request_workflow_reload. ";
                     if (publishedMenu != null)
                         next += "Platform published under Workflow Automation (Add To Main Menu). ";
-                    var tc = trunkContinue as JObject;
-                    if (tc != null && tc.Value<bool?>("appBuilderHandoffProposed") == true)
-                        next += "REQUIRED: Hand-off card to App Builder was shown — STOP and wait for the user to click Hand off (Forms step). Do NOT invent Forms here. Do NOT stop without that card.";
-                    else if (tc != null && tc.Value<bool?>("formsStepPending") == true)
-                        next += "REQUIRED NOW: propose_specialist_handoff(targetSkillKey=app-builder, returnToCaller=false) for Transaction/Form/Search. STOP after the card.";
-                    else
-                        next += "Trunk bind step complete — finish unless the user asks for more.";
+                    next += AgentPlanRuntimeBL.FormatNextAfterContinue(trunkContinue as JObject);
                 }
                 else
                     next = "Call request_workflow_reload once, then tell the user what changed. Use workflow_validate if asked.";
@@ -781,125 +828,6 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch
             {
                 /* non-blocking — menu appears on next refresh */
-            }
-        }
-
-        /// <summary>
-        /// After bind + FilePath: advance trunk Current off step 3 and auto-propose App Builder
-        /// when the plan includes Forms — do not leave the chat stopped on bind.
-        /// </summary>
-        static async Task<object> TryAdvanceTrunkAfterImportBoundAsync(AgentToolContext context, int workflowTransactionId)
-        {
-            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
-                return null;
-
-            try
-            {
-                var skill = string.IsNullOrWhiteSpace(context.SkillKey)
-                    ? WorkflowConfigConstants.SkillKey
-                    : context.SkillKey.Trim();
-                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
-                    context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
-                var plan = UniversalTrunkPlanBL.TryFindLatest(detail?.Messages);
-                if (plan == null)
-                {
-                    // No persisted plan — still propose Forms if Import is fully ready (live-import default).
-                    var handoffNoPlan = await SpecialistHandoffPlugin.ProposeSpecialistHandoff(
-                        "app-builder",
-                        "Import Setting bound + FilePath set on Workflow " + workflowTransactionId
-                        + ". Next: Transaction / Form / Search on imported tables.",
-                        seedGoal: "Workflow Transaction ID " + workflowTransactionId
-                                  + "; build Forms for the Import staging tables; returnToCaller when done.",
-                        returnToCaller: false,
-                        context: context).ConfigureAwait(false);
-                    var proposedNoPlan = handoffNoPlan != null
-                        && handoffNoPlan.IndexOf("\"proposed\":true", StringComparison.OrdinalIgnoreCase) >= 0;
-                    return new JObject
-                    {
-                        ["formsStepPending"] = true,
-                        ["appBuilderHandoffProposed"] = proposedNoPlan,
-                        ["note"] = "No trunk plan in session — proposed App Builder handoff after bind."
-                    };
-                }
-
-                var advanced = UniversalTrunkPlanBL.AdvancePastBindFilePathStep(plan);
-                var callbacks = AgentHitlBridge.Resolve(context.ChatSessionKey);
-                if (callbacks?.OnStep != null && advanced != null)
-                {
-                    await callbacks.OnStep(new AgentStepEvent
-                    {
-                        Type = UniversalTrunkPlanBL.StepEventType,
-                        ToolName = "trunk_plan",
-                        Description = string.IsNullOrWhiteSpace(advanced.Title)
-                            ? "Trunk plan"
-                            : advanced.Title.Trim(),
-                        Details = UniversalTrunkPlanBL.ToStepEventJson(advanced),
-                        IsSuccess = true
-                    }).ConfigureAwait(false);
-                }
-
-                try
-                {
-                    AppGenericAgentSessionBL.AppendMessage(
-                        context.ChatSessionKey.Trim(),
-                        skill,
-                        context.UserId,
-                        context.DataSourceId,
-                        new JObject
-                        {
-                            ["role"] = "assistant",
-                            ["content"] = "Trunk plan advanced after Import bind + FilePath"
-                                          + (workflowTransactionId > 0 ? (" on Workflow " + workflowTransactionId) : "")
-                                          + ".",
-                            ["trunkPlan"] = JObject.FromObject(advanced)
-                        });
-                }
-                catch
-                {
-                    /* non-blocking */
-                }
-
-                if (!UniversalTrunkPlanBL.NextStepIsAppBuilderForms(advanced))
-                {
-                    return new JObject
-                    {
-                        ["trunkAdvanced"] = true,
-                        ["formsStepPending"] = false,
-                        ["appBuilderHandoffProposed"] = false,
-                        ["currentStepIndex"] = advanced?.CurrentStepIndex
-                    };
-                }
-
-                var handoffRaw = await SpecialistHandoffPlugin.ProposeSpecialistHandoff(
-                    "app-builder",
-                    "Bind + FilePath (+ menu) done on Workflow " + workflowTransactionId
-                    + ". Trunk next step is Forms — hand off App Builder for Transaction / Form / Search.",
-                    seedGoal: "Workflow Transaction ID " + workflowTransactionId
-                              + "; create Transaction/Form/Search for imported tables; returnToCaller when Forms ready.",
-                    returnToCaller: false,
-                    context: context).ConfigureAwait(false);
-
-                var proposed = !string.IsNullOrWhiteSpace(handoffRaw)
-                    && handoffRaw.IndexOf("\"proposed\":true", StringComparison.OrdinalIgnoreCase) >= 0
-                    && handoffRaw.IndexOf("\"ok\":false", StringComparison.OrdinalIgnoreCase) < 0;
-
-                return new JObject
-                {
-                    ["trunkAdvanced"] = true,
-                    ["formsStepPending"] = true,
-                    ["appBuilderHandoffProposed"] = proposed,
-                    ["currentStepIndex"] = advanced?.CurrentStepIndex,
-                    ["handoffResult"] = proposed ? "proposed" : Trunc(handoffRaw, 300)
-                };
-            }
-            catch (Exception ex)
-            {
-                return new JObject
-                {
-                    ["error"] = ex.Message,
-                    ["formsStepPending"] = true,
-                    ["appBuilderHandoffProposed"] = false
-                };
             }
         }
 
@@ -1663,7 +1591,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         /// <summary>
-        /// After the user approved the Workflow-owned live-import trunk plan, skip a second Apply card
+        /// After the user approved the Workflow-owned live-import agent plan, skip a second Apply card
         /// for scaffold-only ops: create_workflow and/or add_task Import-type (66/67/71/76/77) (+ Composition 200).
         /// Any other op still requires the normal Apply / Revise / Cancel confirm.
         /// </summary>
@@ -1706,12 +1634,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             try
             {
                 // Editor-bound key first; also try unbound list key if present in handoff history.
-                var skill = UniversalTrunkPlanBL.WorkflowSkillKey;
+                var skill = AgentPlanBL.WorkflowSkillKey;
                 var detail = AppGenericAgentSessionBL.LoadBySessionKey(
                     context.ChatSessionKey.Trim(), skill, userId, dsId);
-                var plan = UniversalTrunkPlanBL.TryFindLatest(detail?.Messages);
+                var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
                 if (plan != null
-                    && string.Equals(plan.TemplateKey, UniversalTrunkPlanBL.TemplateWorkflowOwnedLiveImport,
+                    && string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowOwnedLiveImport,
                         StringComparison.OrdinalIgnoreCase))
                     return true;
 
@@ -1723,7 +1651,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     {
                         if (m == null) continue;
                         var c = (m.Value<string>("content") ?? "").Trim();
-                        if (c.IndexOf("approve_trunk_plan", StringComparison.OrdinalIgnoreCase) >= 0
+                        if (c.IndexOf("approve_agent_plan", StringComparison.OrdinalIgnoreCase) >= 0
                             || c.IndexOf("Approve plan — continue in Workflow", StringComparison.OrdinalIgnoreCase) >= 0)
                             return true;
                     }

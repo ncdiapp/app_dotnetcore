@@ -1114,7 +1114,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     "Do NOT call apply_mapping_patch / ensure_tables in the same breath as Import — never change table structure while importing. " +
                     "If int overflow: ask_user to fix Overwrite Type=bigint (only columns with sample values > Int32) in the left editor or via apply_mapping_patch, " +
                     "THEN ensure_tables(forceDrop=true) to recreate columns, THEN retry test_import.";
-                // After import/preview: return to caller so the trunk plan continues (do NOT assume Form).
+                // After import/preview: return to caller so the agent plan continues (do NOT assume Form).
                 const string importOkNextTrunk =
                     "Import Setting branch outcomes ready (settingParameterId + staging tables). " +
                     "REQUIRED: propose_specialist_handoff(returnToCaller=true, reason=Import Setting branch complete, " +
@@ -1123,7 +1123,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     "Do NOT invent Form/Workflow/Query/API here unless you are the trunk owner — prefer returnToCaller.";
                 const string importOkNextPreview =
                     "Import succeeded. ONLY NOW optional ask_user: Open Preview Tables? " +
-                    "Yes → request_import_preview_tables(settingParameterId); Skip/Stop → resume trunk plan below. " +
+                    "Yes → request_import_preview_tables(settingParameterId); Skip/Stop → resume agent plan below. " +
                     "Never offer Preview after a failed import. " +
                     "After Preview opens OR user skips Preview: " + importOkNextTrunk;
 
@@ -1269,7 +1269,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "Requires HostContext.mode=editor AND staging tables already synchronized (after ensure_tables). " +
             "Do NOT call if user skipped Sync. Call only after user opts in via ask_user. " +
             "Pass settingParameterId to verify GeneratedTableNameList before opening. " +
-            "After Preview: resume Original trunk plan — hand off next Specialist only if trunk clearly needs it (never default to App Builder).")]
+            "After Preview: resume Original agent plan — hand off next Specialist only if trunk clearly needs it (never default to App Builder).")]
         public async Task<string> RequestImportPreviewTables(
             AgentToolContext context = null,
             [AgentParam("Import Setting SettingParameterId (recommended — verifies Sync first).")] int? settingParameterId = null)

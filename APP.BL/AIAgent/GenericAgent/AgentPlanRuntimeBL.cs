@@ -1,0 +1,315 @@
+using System;
+using System.Threading.Tasks;
+using APP.Components.EntityDto;
+using APP.Framework.Plugin;
+using Newtonsoft.Json.Linq;
+
+namespace App.BL.AIAgent.GenericAgent
+{
+    /// <summary>
+    /// Runtime orchestrator for the AI Agent plan tree:
+    /// advance Current, resolve next action (Finish / Handoff / ContinueInPlace),
+    /// emit+persist plan, and optionally auto-propose Specialist Hand off.
+    /// Plan model / templates stay in <see cref="AgentPlanBL"/>; gates stay in handoff plugins.
+    /// </summary>
+    /// <summary>Same assembly as plan model; keep internal until AgentPlan is published as a public contract.</summary>
+    internal static class AgentPlanRuntimeBL
+    {
+        public enum NextActionKind
+        {
+            Finish = 0,
+            HandoffSpecialist = 1,
+            ContinueInPlace = 2,
+            NoPlan = 3
+        }
+
+        public sealed class NextAction
+        {
+            public NextActionKind Kind { get; set; }
+            public string SkillKey { get; set; }
+            public string StepTitle { get; set; }
+            public string OwnerName { get; set; }
+            public string StepDetail { get; set; }
+            public AgentPlan Plan { get; set; }
+        }
+
+        /// <summary>Pure resolve: what should the trunk do at Current after the pointer is already advanced.</summary>
+        public static NextAction ResolveNextAction(AgentPlan plan)
+        {
+            if (plan == null)
+            {
+                return new NextAction { Kind = NextActionKind.NoPlan };
+            }
+
+            if (AgentPlanBL.IsPlanCompleteOrFinish(plan))
+            {
+                return new NextAction { Kind = NextActionKind.Finish, Plan = plan };
+            }
+
+            if (AgentPlanBL.TryGetOutgoingSpecialist(plan, out var skill, out var step))
+            {
+                return new NextAction
+                {
+                    Kind = NextActionKind.HandoffSpecialist,
+                    SkillKey = skill,
+                    StepTitle = string.IsNullOrWhiteSpace(step?.Title) ? skill : step.Title.Trim(),
+                    OwnerName = string.IsNullOrWhiteSpace(step?.OwnerName) ? skill : step.OwnerName.Trim(),
+                    StepDetail = (step?.Detail ?? "").Trim(),
+                    Plan = plan
+                };
+            }
+
+            var cur = AgentPlanBL.GetCurrentStep(plan);
+            return new NextAction
+            {
+                Kind = NextActionKind.ContinueInPlace,
+                StepTitle = cur?.Title,
+                OwnerName = cur?.OwnerName,
+                StepDetail = cur?.Detail,
+                SkillKey = cur?.OwnerSkillKey,
+                Plan = plan
+            };
+        }
+
+        /// <summary>Advance plan after a Specialist Return (Import / App Builder / …).</summary>
+        public static AgentPlan AdvanceAfterBranchReturn(AgentPlan plan, string completedBranchSkillKey) =>
+            AgentPlanBL.AdvanceAfterBranchReturn(plan, completedBranchSkillKey);
+
+        /// <summary>
+        /// After Import bind + FilePath: advance past Bind, persist/emit, then auto-propose Hand off
+        /// when Current is a Specialist — otherwise Finish or ContinueInPlace (plan-driven).
+        /// </summary>
+        public static async Task<JObject> AdvanceAfterImportBoundAsync(
+            AgentToolContext context,
+            int workflowTransactionId)
+        {
+            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
+                return null;
+
+            try
+            {
+                var skill = string.IsNullOrWhiteSpace(context.SkillKey)
+                    ? AgentPlanBL.WorkflowSkillKey
+                    : context.SkillKey.Trim();
+                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                    context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
+                var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
+                if (plan == null)
+                {
+                    return new JObject
+                    {
+                        ["agentPlanAdvanced"] = false,
+                        ["agentPlanFinished"] = false,
+                        ["specialistHandoffProposed"] = false,
+                        ["nextAction"] = NextActionKind.NoPlan.ToString(),
+                        ["note"] = "No agent plan in session — bind done. Follow the user's remaining goals "
+                                   + "(finish, another Specialist, schedule, more Workflow tasks). "
+                                   + "Do NOT invent App Builder / Forms unless the user or plan asks."
+                    };
+                }
+
+                var advanced = AgentPlanBL.AdvancePastBindFilePathStep(plan);
+                await EmitAndPersistAsync(
+                    context,
+                    skill,
+                    advanced,
+                    "Agent plan advanced after Import bind + FilePath"
+                    + (workflowTransactionId > 0 ? (" on Workflow " + workflowTransactionId) : "")
+                    + ". Follow the Current step (plan-driven).").ConfigureAwait(false);
+
+                return await ApplyNextActionAsync(
+                    context,
+                    advanced,
+                    workflowTransactionId,
+                    reasonPrefix: "Bind + FilePath (+ menu) done on Workflow " + workflowTransactionId)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                return new JObject
+                {
+                    ["error"] = ex.Message,
+                    ["agentPlanFinished"] = false,
+                    ["specialistHandoffProposed"] = false
+                };
+            }
+        }
+
+        /// <summary>
+        /// Given an already-advanced plan, resolve next action and optionally propose Specialist Hand off.
+        /// </summary>
+        public static async Task<JObject> ApplyNextActionAsync(
+            AgentToolContext context,
+            AgentPlan advanced,
+            int workflowTransactionId = 0,
+            string reasonPrefix = null)
+        {
+            var next = ResolveNextAction(advanced);
+            if (next.Kind == NextActionKind.Finish || next.Kind == NextActionKind.NoPlan)
+            {
+                return new JObject
+                {
+                    ["agentPlanAdvanced"] = true,
+                    ["agentPlanFinished"] = next.Kind == NextActionKind.Finish,
+                    ["specialistHandoffProposed"] = false,
+                    ["nextAction"] = next.Kind.ToString(),
+                    ["currentStepIndex"] = advanced?.CurrentStepIndex,
+                    ["note"] = next.Kind == NextActionKind.Finish
+                        ? "Remaining agent plan is Done — summarize and finish unless the user asks for more."
+                        : AgentPlanBL.FormatPlanDrivenNextHint(advanced)
+                };
+            }
+
+            if (next.Kind == NextActionKind.HandoffSpecialist
+                && !string.IsNullOrWhiteSpace(next.SkillKey)
+                && context != null)
+            {
+                var prefix = string.IsNullOrWhiteSpace(reasonPrefix)
+                    ? "Agent-plan Current step is ready"
+                    : reasonPrefix.Trim();
+                var seed = (workflowTransactionId > 0
+                               ? ("Workflow Transaction ID " + workflowTransactionId + "; ")
+                               : "")
+                           + "agent-plan step: " + next.StepTitle
+                           + (string.IsNullOrWhiteSpace(next.StepDetail) ? "" : (" — " + Trunc(next.StepDetail, 240)))
+                           + "; returnToCaller when this branch is done.";
+                var handoffRaw = await SpecialistHandoffPlugin.ProposeSpecialistHandoff(
+                    next.SkillKey,
+                    prefix + ". Agent-plan Current step is '" + next.StepTitle + "' — hand off " + next.OwnerName + ".",
+                    seedGoal: seed,
+                    returnToCaller: false,
+                    context: context).ConfigureAwait(false);
+
+                var proposed = !string.IsNullOrWhiteSpace(handoffRaw)
+                    && handoffRaw.IndexOf("\"proposed\":true", StringComparison.OrdinalIgnoreCase) >= 0
+                    && handoffRaw.IndexOf("\"ok\":false", StringComparison.OrdinalIgnoreCase) < 0;
+
+                return new JObject
+                {
+                    ["agentPlanAdvanced"] = true,
+                    ["agentPlanFinished"] = false,
+                    ["specialistHandoffProposed"] = proposed,
+                    ["nextAction"] = NextActionKind.HandoffSpecialist.ToString(),
+                    ["nextSkillKey"] = next.SkillKey,
+                    ["nextStepTitle"] = next.StepTitle,
+                    ["currentStepIndex"] = advanced?.CurrentStepIndex,
+                    ["handoffResult"] = proposed ? "proposed" : Trunc(handoffRaw, 300)
+                };
+            }
+
+            return new JObject
+            {
+                ["agentPlanAdvanced"] = true,
+                ["agentPlanFinished"] = false,
+                ["specialistHandoffProposed"] = false,
+                ["workflowOwnedNext"] = true,
+                ["nextAction"] = NextActionKind.ContinueInPlace.ToString(),
+                ["nextStepTitle"] = next.StepTitle,
+                ["currentStepIndex"] = advanced?.CurrentStepIndex,
+                ["note"] = "Next agent-plan step is Workflow-owned — continue it in this chat "
+                           + "(e.g. schedule, more tasks, validate). Do not invent a Specialist."
+            };
+        }
+
+        /// <summary>Emit agent_plan step event + persist assistant message with agentPlan JSON.</summary>
+        public static async Task EmitAndPersistAsync(
+            AgentToolContext context,
+            string skillKey,
+            AgentPlan plan,
+            string content)
+        {
+            if (plan == null || context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey))
+                return;
+
+            var skill = string.IsNullOrWhiteSpace(skillKey)
+                ? AgentPlanBL.WorkflowSkillKey
+                : skillKey.Trim();
+
+            var callbacks = AgentHitlBridge.Resolve(context.ChatSessionKey);
+            if (callbacks?.OnStep != null)
+            {
+                try
+                {
+                    await callbacks.OnStep(new AgentStepEvent
+                    {
+                        Type = AgentPlanBL.StepEventType,
+                        ToolName = "agent_plan",
+                        Description = string.IsNullOrWhiteSpace(plan.Title) ? "Agent plan" : plan.Title.Trim(),
+                        Details = AgentPlanBL.ToStepEventJson(plan),
+                        IsSuccess = true
+                    }).ConfigureAwait(false);
+                }
+                catch { /* non-blocking */ }
+            }
+
+            if (context.UserId <= 0) return;
+            try
+            {
+                AppGenericAgentSessionBL.AppendMessage(
+                    context.ChatSessionKey.Trim(),
+                    skill,
+                    context.UserId,
+                    context.DataSourceId,
+                    new JObject
+                    {
+                        ["role"] = "assistant",
+                        ["content"] = string.IsNullOrWhiteSpace(content) ? "Agent plan updated." : content.Trim(),
+                        ["agentPlan"] = JObject.FromObject(plan)
+                    });
+            }
+            catch { /* non-blocking */ }
+        }
+
+        /// <summary>Tool NextStep text from <see cref="AdvanceAfterImportBoundAsync"/> / <see cref="ApplyNextActionAsync"/> result.</summary>
+        public static string FormatNextAfterContinue(JObject tc)
+        {
+            if (tc == null)
+                return "Follow the remaining agent plan (plan-driven). Do not hard-wire App Builder.";
+
+            if (tc.Value<bool?>("specialistHandoffProposed") == true)
+            {
+                var name = tc.Value<string>("nextStepTitle") ?? tc.Value<string>("nextSkillKey") ?? "next Specialist";
+                return "REQUIRED: Hand-off card for '" + name + "' was shown — STOP and wait for Hand off. "
+                       + "Do NOT invent that work here. Do NOT summarize Done without that card.";
+            }
+
+            var finished = tc.Value<bool?>("agentPlanFinished") == true
+                           || tc.Value<bool?>("trunkFinished") == true;
+            if (!string.IsNullOrWhiteSpace(tc.Value<string>("nextSkillKey"))
+                && !finished)
+            {
+                var key = tc.Value<string>("nextSkillKey");
+                return "REQUIRED NOW: propose_specialist_handoff(targetSkillKey=" + key
+                       + ", returnToCaller=false) for the Current agent-plan step. STOP after the card.";
+            }
+
+            if (finished)
+                return "Remaining agent plan is Done — briefly summarize and finish unless the user asks for more.";
+
+            if (tc.Value<bool?>("workflowOwnedNext") == true)
+                return "Continue the Current Workflow-owned agent-plan step in this chat (schedule / more tasks / etc.).";
+
+            var note = tc.Value<string>("note");
+            return string.IsNullOrWhiteSpace(note)
+                ? "Follow the remaining agent plan steps."
+                : note.Trim();
+        }
+
+        /// <summary>
+        /// Resume instructions after a non-Import Specialist Return to the Workflow trunk.
+        /// </summary>
+        public static string FormatResumeAfterSpecialistReturn(AgentPlan advancedPlan, string completedBranchSkillKey)
+        {
+            var sameKey = string.IsNullOrWhiteSpace(completedBranchSkillKey)
+                ? "that Specialist"
+                : completedBranchSkillKey.Trim();
+            return "Branch complete. Follow the Remaining agent plan above (plan-driven). "
+                   + "✗ FORBIDDEN: propose_specialist_handoff(" + sameKey + ") again (empty Hand off ping-pong). "
+                   + "✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again unless the plan Current step is Import Setting. "
+                   + AgentPlanBL.FormatPlanDrivenNextHint(advancedPlan);
+        }
+
+        static string Trunc(string s, int max) =>
+            string.IsNullOrEmpty(s) || s.Length <= max ? s : s.Substring(0, max) + "…";
+    }
+}

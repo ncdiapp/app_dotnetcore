@@ -23,7 +23,7 @@ const EDITOR_AUTO_CONTINUE =
   'BRANCH — if this chat ALREADY finished mapping + Synchronize (ensure_tables ok) and optional Import/Preview: ' +
   'do NOT propose mapping plans again. Summarize Import Setting branch outcomes (settingParameterId + tables). ' +
   'REQUIRED: propose_specialist_handoff(returnToCaller=true, reason=Import Setting branch complete, seedGoal=outcomes + remaining Original trunk). STOP for Return card. ' +
-  'Caller resumes the trunk plan — do NOT invent Form/Workflow/Query/API on this branch. ' +
+  'Caller resumes the agent plan — do NOT invent Form/Workflow/Query/API on this branch. ' +
   'BRANCH — if mapping is NOT done yet: Propose 2-3 best mapping plans via ask_user. ' +
   'Use propose_mapping suggestedAskUserOptions Display as-is (multi-line: title then one table per line like "• products — Key: id"). ' +
   'Do NOT pack tables into one comma sentence. Last option: I will configure myself in the editor. Do not offer Open Import Setting Editor again. ' +
