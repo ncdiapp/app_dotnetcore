@@ -22,6 +22,7 @@ structure upgrade pipeline.
 | `PlmIntegration/` | PLM Integration library only (+ alternate single-agent orchestrator seed) |
 | `AppConfigPack/` | Platform App Config Pack BuiltIn tools + orchestrator |
 | `SampleExternalDll/` | Demo ExternalDll `sample_hello` (APP.AgentPlugins.Sample) |
+| `TenantDbUtils/` | Manual tenant DB ops (not agent seeds): copy `AppTenantSetting` between tenants; unlink a tenant DB from AppMasterDB |
 
 **New tenant Multi-Agent:** `TenantAgentSeeds/PlmIntegrationMultiAgent/README.md`  
 **PLM Interactive E2E:** `AppReact/ImportDoc/PlmAgentIntegration/Interactive-E2E-Checklist.md`

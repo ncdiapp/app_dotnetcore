@@ -417,7 +417,8 @@ namespace App.BL.AppBuilderAgent.Plugins
                             ? $"Unbound candidates: {string.Join(", ", unboundEnums)}. "
                             : "") +
                         $"2) create_search_view(transactionId={result.TransactionId}). " +
-                        "3) insert_mockup_data using TableColumns (do NOT call get_table_schema). " +
+                        "3) insert_mockup_data using TableColumns for these greenfield app tables only " +
+                        "(do NOT call get_table_schema; NEVER mock Import staging JsonImport___*). " +
                         "Do NOT call get_transaction_details, get_existing_transactions, or list_applications.";
                 }
 

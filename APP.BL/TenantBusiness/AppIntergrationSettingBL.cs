@@ -602,6 +602,8 @@ END";
                             dataSourceRegId = AppDataSourceRegisterBL.GetDefaultDataSourceRegId();
                         }
 
+                        EnsureAppBuiltInProviderExists();
+
                         AppIntergrationSettingParameterExDto newImportSettingDto = new AppIntergrationSettingParameterExDto();
                         newImportSettingDto.IntergrationSettingId = AppBuiltInProviderId;
                         newImportSettingDto.OtherSettingsDto = new AppIntergrationParameterOtherSettingsDto();
@@ -693,6 +695,7 @@ END";
                             newImportSettingDto.DataSourceId = AppDataSourceRegisterBL.GetDefaultDataSourceRegId();
                         }
 
+                        EnsureAppBuiltInProviderExists();
                         newImportSettingDto.IntergrationSettingId = AppBuiltInProviderId;
                         newImportSettingDto.OtherSettingsDto = new AppIntergrationParameterOtherSettingsDto();
                         newImportSettingDto.OtherSettingsDto.IsNeedToGenerateStagingTables = true;
@@ -1733,6 +1736,11 @@ END";
             // prepare Data
             if (aAppIntergrationSettingParameterExDto.IsNew)
             {
+                // New tenants may lack the built-in App API Provider parent row (id=1).
+                // Json/Excel import settings and App API ops hang off that FK — ensure before INSERT.
+                if (aAppIntergrationSettingParameterExDto.IntergrationSettingId == AppBuiltInProviderId)
+                    EnsureAppBuiltInProviderExists();
+
                 string actionCode = aAppIntergrationSettingParameterExDto.ActionCode;
 
                 actionCode = Regex.Replace(actionCode, @"[^0-9a-zA-Z]+", "_");

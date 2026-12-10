@@ -17,6 +17,14 @@ namespace App.BL.AIAgent.GenericAgent
         private static readonly ConcurrentDictionary<string, GenericAgentCallbacks> BySession =
             new ConcurrentDictionary<string, GenericAgentCallbacks>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// When set, the auto-function filter ends the SK tool loop after the current tool
+        /// (Hand-off / Return card shown — do not keep Reasoning forever waiting on the LLM).
+        /// </summary>
+        private static readonly AsyncLocal<bool> EndTurnLocal = new();
+        private static readonly ConcurrentDictionary<string, byte> EndTurnBySession =
+            new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+
         public static GenericAgentCallbacks Current
         {
             get => CurrentLocal.Value;
@@ -32,7 +40,9 @@ namespace App.BL.AIAgent.GenericAgent
         public static void UnbindSession(string chatSessionKey)
         {
             if (string.IsNullOrWhiteSpace(chatSessionKey)) return;
-            BySession.TryRemove(chatSessionKey.Trim(), out _);
+            var key = chatSessionKey.Trim();
+            BySession.TryRemove(key, out _);
+            EndTurnBySession.TryRemove(key, out _);
         }
 
         /// <summary>AsyncLocal first, then session fallback.</summary>
@@ -44,6 +54,25 @@ namespace App.BL.AIAgent.GenericAgent
                 && cb != null)
                 return cb;
             return null;
+        }
+
+        /// <summary>Request that the current SK auto-function loop stop after this tool returns.</summary>
+        public static void RequestEndTurn(string chatSessionKey = null)
+        {
+            EndTurnLocal.Value = true;
+            if (!string.IsNullOrWhiteSpace(chatSessionKey))
+                EndTurnBySession[chatSessionKey.Trim()] = 1;
+        }
+
+        /// <summary>True if <see cref="RequestEndTurn"/> was set for this run/session; clears the flag.</summary>
+        public static bool ConsumeEndTurn(string chatSessionKey = null)
+        {
+            var hit = EndTurnLocal.Value;
+            EndTurnLocal.Value = false;
+            if (!string.IsNullOrWhiteSpace(chatSessionKey)
+                && EndTurnBySession.TryRemove(chatSessionKey.Trim(), out _))
+                hit = true;
+            return hit;
         }
     }
 }

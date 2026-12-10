@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { setIsBusy, setIsNotBusy } from '../../redux/features/ui/feedback/busyLoaderSlice';
-import { updateCurrentTabLabel, updateActiveTabPath, getDataModelFromCache, getCurrentActiveTab } from '../../redux/features/ui/navigation/tabnavSlice';
+import { updateCurrentTabLabel, updateActiveTabPath, updateTabPath, getDataModelFromCache, getCurrentActiveTab } from '../../redux/features/ui/navigation/tabnavSlice';
 import { buildRoutePathFromParamObj, getReactPathForRouteCode } from '../../helper/navigationHelper';
 import { useTabDataAutoCache } from '../../redux/hooks/useTabNavigation';
 import { useErrorMessage } from '../../redux/hooks/useErrorMessage';
@@ -15,6 +15,12 @@ import { EmbeddedLinkedPopupFrame } from './EmbeddedLinkedPopupFrame';
 import WorkflowExecutionMonitor from '../workflow/WorkflowExecutionMonitor';
 import appHelper from '../../helper/appHelper';
 import { applyLinkTargetValueMappingToFormData } from './FormMasterDetail/MasterDetailFlexLayoutForm/FormControls/formDataBindingHelper';
+import {
+  extractRootPkFromFormCachePayload,
+  getRememberedWorkflowCreateRootPk,
+  isEmptyFormRootPk,
+  rememberWorkflowCreateRootPk,
+} from './FormMasterDetail/workflowCreateTabBootstrap';
 
 /** When provided, form runs in embedded mode (e.g. User Editor "User Detail Info" tab) without route params. */
 export type FormMasterDetailEmbeddedProps = {
@@ -124,6 +130,35 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
 
     const isEmbedded = embedded != null && embedded.embeddedTransactionId != null;
 
+    // Own the App tab that opened this form so post-save path updates still hit Create
+    // even if the user already switched to Search (updateActiveTabPath would miss).
+    const formOwnerTabKeyRef = useRef<string | null>(
+        isEmbedded ? null : (getCurrentActiveTab()?.tabKey ?? null),
+    );
+    // Sticky PK after Create auto-save — URL/param sync must not wipe it on remount.
+    const stickyRootPkRef = useRef<string | null>(null);
+    useEffect(() => {
+        if (isEmbedded) return;
+        if (!formOwnerTabKeyRef.current) {
+            formOwnerTabKeyRef.current = getCurrentActiveTab()?.tabKey ?? null;
+        }
+    }, [isEmbedded]);
+
+    const hydrateParamObjWithRememberedPk = (parsed: any): any => {
+        if (!parsed || typeof parsed !== 'object') return parsed;
+        if (!isEmptyFormRootPk(parsed.param1)) {
+            stickyRootPkRef.current = String(parsed.param1).trim();
+            return parsed;
+        }
+        const tabKey = formOwnerTabKeyRef.current || getCurrentActiveTab()?.tabKey || null;
+        const remembered =
+            stickyRootPkRef.current ||
+            (tabKey ? getRememberedWorkflowCreateRootPk(tabKey) : null);
+        if (!remembered) return parsed;
+        stickyRootPkRef.current = remembered;
+        return { ...parsed, param1: remembered };
+    };
+
     const [paramObj, setParamObj] = useState<any>(() => {
         if (isEmbedded && embedded) {
             return {
@@ -135,7 +170,7 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
         if (param) {
             try {
                 const decodedParam = decodeURIComponent(param);
-                return JSON.parse(decodedParam);
+                return hydrateParamObjWithRememberedPk(JSON.parse(decodedParam));
             } catch (error) {
                 console.error('Error parsing param JSON:', error);
                 return {};
@@ -156,7 +191,7 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
         if (param) {
             try {
                 const decodedParam = decodeURIComponent(param);
-                const parsed = JSON.parse(decodedParam);
+                const parsed = hydrateParamObjWithRememberedPk(JSON.parse(decodedParam));
                 setParamObj(parsed);
             } catch (error) {
                 console.error('Error parsing param JSON:', error);
@@ -164,7 +199,15 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
                 setParamObj({});
             }
         } else {
-            setParamObj({});
+            const tabKey = formOwnerTabKeyRef.current || getCurrentActiveTab()?.tabKey || null;
+            const remembered =
+                stickyRootPkRef.current ||
+                (tabKey ? getRememberedWorkflowCreateRootPk(tabKey) : null);
+            if (remembered) {
+                setParamObj((prev: any) => hydrateParamObjWithRememberedPk({ ...(prev || {}), param1: remembered }));
+            } else {
+                setParamObj({});
+            }
         }
     }, [param, showError, isEmbedded, embedded?.embeddedTransactionId, embedded?.embeddedRootPrimaryKeyValue, embedded?.embeddedParam2]);
 
@@ -519,7 +562,7 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
                 setDataModel((prev: any) => ({ ...prev, doing_async: true }));
             }
 
-            const isNew = rootPrimaryKeyValue == null || String(rootPrimaryKeyValue).trim() === '';
+            const isNew = isEmptyFormRootPk(rootPrimaryKeyValue);
 
             // Angular parity:
             // - New form uses GetNewFormData (or GetNewFormDataFromDataTransfer when Link Target / DT command preloads)
@@ -861,8 +904,22 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
                         ...next,
                         isNavigatedFromTab: prev.isNavigatedFromTab !== false,
                     });
-                    dispatch(updateActiveTabPath(newPath));
-                    navigate(newPath, { replace: true });
+                    const ownerTabKey =
+                        formOwnerTabKeyRef.current || getCurrentActiveTab()?.tabKey || null;
+                    stickyRootPkRef.current = String(rootPk).trim();
+                    if (ownerTabKey) {
+                        formOwnerTabKeyRef.current = ownerTabKey;
+                        rememberWorkflowCreateRootPk(ownerTabKey, rootPk);
+                        dispatch(updateTabPath({ tabKey: ownerTabKey, path: newPath }));
+                    } else {
+                        dispatch(updateActiveTabPath(newPath));
+                    }
+                    // Don't steal focus if the user already left this Create tab during auto-save.
+                    const stillOnOwnerTab =
+                        !ownerTabKey || getCurrentActiveTab()?.tabKey === ownerTabKey;
+                    if (stillOnOwnerTab) {
+                        navigate(newPath, { replace: true });
+                    }
                 }
                 return next;
             });
@@ -967,7 +1024,7 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
 
     // Load data from cache or server
     useEffect(() => {
-        const tabKey = getCurrentActiveTab()?.tabKey || null;
+        const tabKey = getCurrentActiveTab()?.tabKey || formOwnerTabKeyRef.current || null;
         const isEmbeddedForm = isEmbedded || !!param2Obj?.isEmbeddedByOtherPage;
         // Template-header role must be part of the cache key: the same transaction/pk is often
         // loaded once as main (menu visible) and once as template header (menu hidden). Sharing
@@ -982,12 +1039,54 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
         const skipCache = skipFormCacheOnceRef.current;
         if (skipCache) skipFormCacheOnceRef.current = false;
 
+        // Create tab remount after auto-save: URL may still lack param1 while cache / bootstrap
+        // already has ROOTPKID. Rehydrate param1 instead of calling GetNewFormData (Id=0).
+        if (!isEmbeddedForm && tabKey && isEmptyFormRootPk(rootPrimaryKeyValue)) {
+            const cachedForRecover = !skipCache && dataModelKey && !param2Obj?.skipFormTabCache
+                ? getDataModelFromCache(dataModelKey)
+                : null;
+            const cachedSameTx =
+                cachedForRecover?.controllerModel?.transactionId == null ||
+                Number(cachedForRecover.controllerModel.transactionId) === Number(transactionId);
+            const cachedPk = cachedSameTx ? extractRootPkFromFormCachePayload(cachedForRecover) : null;
+            const recoverPk =
+                cachedPk ||
+                stickyRootPkRef.current ||
+                getRememberedWorkflowCreateRootPk(tabKey);
+            if (recoverPk) {
+                stickyRootPkRef.current = recoverPk;
+                rememberWorkflowCreateRootPk(tabKey, recoverPk);
+                const reactPath = getReactPathForRouteCode('FormMasterDetail');
+                setParamObj((prev: any) => {
+                    if (!isEmptyFormRootPk(prev?.param1) && String(prev.param1) === recoverPk) {
+                        return prev;
+                    }
+                    const next = { ...prev, param1: recoverPk };
+                    const newPath = buildRoutePathFromParamObj(reactPath, {
+                        ...next,
+                        isNavigatedFromTab: prev?.isNavigatedFromTab !== false,
+                    });
+                    dispatch(updateTabPath({ tabKey, path: newPath }));
+                    const stillOnOwnerTab = getCurrentActiveTab()?.tabKey === tabKey;
+                    if (stillOnOwnerTab) {
+                        navigate(newPath, { replace: true });
+                    }
+                    return next;
+                });
+                return;
+            }
+        }
+
         if (!skipCache && dataModelKey && !param2Obj?.skipFormTabCache) {
             const cachedDataModel = getDataModelFromCache(dataModelKey);
             if (cachedDataModel) {
+                const cachedPk = cachedDataModel.controllerModel?.rootPrimaryKeyValue;
+                const sameTx =
+                    cachedDataModel.controllerModel?.transactionId === transactionId ||
+                    String(cachedDataModel.controllerModel?.transactionId ?? '') === String(transactionId ?? '');
+                const samePk = String(cachedPk ?? '') === String(rootPrimaryKeyValue ?? '');
                 // Only use cache if it's for the same transactionId and rootPrimaryKeyValue
-                if (cachedDataModel.controllerModel?.transactionId === transactionId &&
-                    cachedDataModel.controllerModel?.rootPrimaryKeyValue === rootPrimaryKeyValue) {
+                if (sameTx && samePk) {
                     // Always overlay live param2 role flags — never trust cached toolbar visibility.
                     setControllerModel({
                         ...cachedDataModel.controllerModel,

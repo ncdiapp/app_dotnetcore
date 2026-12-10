@@ -23,6 +23,10 @@ import { buildLinkTargetTabTitle, getDictViewColumnValue } from '../../../utils/
 import RgbColorSwatch from '../../common/RgbColorSwatch';
 import { searchSvc } from '../../../webapi/searchSvc';
 import { appTransactionService } from '../../../webapi/apptransactionsvc';
+import {
+  getSearchRowLinkTargetMenuIconClass,
+  tryExecuteSearchRowDeleteLinkTarget,
+} from './searchViewRowLinkTargetHelpers';
 
 /**
  * Search API / Immer-frozen rows make DictViewColumnIDKeyValue read-only.
@@ -548,13 +552,17 @@ const GridViewLayoutInner: React.FC<GridViewLayoutProps> = ({
     return conditionValue && conditionValue !== 'False' && conditionValue !== '0';
   };
 
-  // Execute link target - navigate to FormMasterDetail / TransactionFormGroup
+  // Execute link target - navigate to FormMasterDetail / TransactionFormGroup (Delete deletes in place)
   const executeLinkTarget = async (linkTarget: any, dataItem: any) => {
     if (!linkTarget || !dataItem) return;
 
     // Check if link target is allowed
     if (!isLinkTargetAllowed(linkTarget, dataItem)) {
       alert(`${linkTarget.NavigationActionName || 'Action'} is not available for current row.`);
+      return;
+    }
+
+    if (await tryExecuteSearchRowDeleteLinkTarget(linkTarget, dataItem, { onExecuteSearch })) {
       return;
     }
 
@@ -1192,21 +1200,18 @@ const GridViewLayoutInner: React.FC<GridViewLayoutProps> = ({
           {linkTargets.menuLinkTargets
             .filter((lt: any) => isLinkTargetAllowed(lt, rowMenu.rowItem))
             .map((lt: any, idx: number) => {
-              const actionType = Number(lt?.ActionType);
-              const isCreate = actionType === EmAppLinkTargetActionType.Create;
-              const isDelete = actionType === EmAppLinkTargetActionType.Delete;
+              const iconClass = getSearchRowLinkTargetMenuIconClass(lt);
               return (
                 <button
                   key={`lt-${lt?.Id ?? idx}`}
                   type="button"
-                  className={`w-full px-3 py-1.5 text-left text-xs ${theme.contextMenu}`}
+                  className={`w-full px-3 py-1.5 text-left text-xs ${theme.contextMenu} flex items-center`}
                   onClick={() => {
-                    executeLinkTarget(lt, rowMenu.rowItem);
+                    void executeLinkTarget(lt, rowMenu.rowItem);
                     setRowMenu((m) => ({ ...m, visible: false }));
                   }}
                 >
-                  {isCreate ? <i className="fa-solid fa-plus mr-1" aria-hidden="true" /> : null}
-                  {isDelete ? <i className="fa-solid fa-trash mr-1" aria-hidden="true" /> : null}
+                  {iconClass ? <i className={`${iconClass} mr-2 flex-shrink-0`} aria-hidden="true" /> : null}
                   {lt?.NavigationActionName || 'Menu'}
                 </button>
               );

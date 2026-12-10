@@ -14,13 +14,19 @@ import {
   shouldOpenAsFormGroup,
 } from "../../../utils/transactionFormGroupHelper";
 import { appTransactionService } from "../../../webapi/apptransactionsvc";
+import { tryExecuteSearchRowDeleteLinkTarget } from "./searchViewRowLinkTargetHelpers";
 
 const EmAppLinkTargetUsageType = {
   SearchViewLinkSystemDefinedPage: 5,
 };
 
 /** Row context actions for DayPilot event/task clicks (parity with CalendarViewLayout). */
-export function useSearchViewRowLinkExecution(viewDto: any, viewDataList: any[] = [], dataModel?: any) {
+export function useSearchViewRowLinkExecution(
+  viewDto: any,
+  viewDataList: any[] = [],
+  dataModel?: any,
+  onExecuteSearch?: () => Promise<void> | void,
+) {
   const dispatch = useDispatch();
   const { addTabAndNavigate } = useTabNavigation();
 
@@ -59,6 +65,10 @@ export function useSearchViewRowLinkExecution(viewDto: any, viewDataList: any[] 
       if (!linkTarget || !row) return;
       if (!isLinkTargetAllowed(linkTarget, row)) {
         window.alert(`${linkTarget.NavigationActionName || "Action"} is not available for current row.`);
+        return;
+      }
+
+      if (await tryExecuteSearchRowDeleteLinkTarget(linkTarget, row, { onExecuteSearch })) {
         return;
       }
 
@@ -178,7 +188,7 @@ export function useSearchViewRowLinkExecution(viewDto: any, viewDataList: any[] 
         addTabAndNavigate("FormMasterDetail", tabTitle, paramObj);
       }
     },
-    [addTabAndNavigate, dispatch, dataModel, isLinkTargetAllowed, viewDataList, viewDto],
+    [addTabAndNavigate, dispatch, dataModel, isLinkTargetAllowed, onExecuteSearch, viewDataList, viewDto],
   );
 
   return {

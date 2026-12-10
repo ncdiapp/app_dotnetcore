@@ -1000,11 +1000,8 @@ const SharedAgentChat: React.FC<Props> = ({
         if (waiter) waiter.resolve(payload);
     };
 
-    useEffect(() => {
-        const el = scrollRef.current;
-        if (!el) return;
-        el.scrollTop = el.scrollHeight;
-    }, [messages, turnActivities, pendingAskUser]);
+    const chatScrollTopRef = useRef(0);
+    const stickChatToBottomRef = useRef(true);
 
     const appendDataRender = (evt: DataRenderEvent) => {
         setMessages(prev => {
@@ -1083,6 +1080,17 @@ const SharedAgentChat: React.FC<Props> = ({
         if (!openRender) setOverlayMax(false);
     }, [openRender]);
 
+    const scrollChatToBottom = () => {
+        stickChatToBottomRef.current = true;
+        const apply = () => {
+            const node = scrollRef.current;
+            if (!node) return;
+            node.scrollTop = node.scrollHeight;
+        };
+        // Double rAF: wait for remount + message layout before scrolling.
+        requestAnimationFrame(() => requestAnimationFrame(apply));
+    };
+
     const buildSnapshot = (): GenericAgentChatUiSnapshot => ({
         skillKey: skillKeyRef.current,
         chatSessionKey: chatSessionKeyRef.current,
@@ -1110,6 +1118,7 @@ const SharedAgentChat: React.FC<Props> = ({
         skillExecutionMode: skillExecutionModeRef.current,
         chatSavedSkillName: chatSavedSkillNameRef.current,
         chatSavedSkillId: chatSavedSkillIdRef.current || null,
+        chatStickToBottom: true,
     });
 
     const persistSnapshotToTab = () => {
@@ -1767,12 +1776,29 @@ const SharedAgentChat: React.FC<Props> = ({
                     return;
                 }
             }
+            // Stale Reasoning from a turn abandoned when the user Handed off away (snapshot isRunning
+            // but polling already dead). Clear so Return → Workflow auto-continue can start;
+            // otherwise we wait forever and the dock stays on "Reasoning…".
+            if (isRunningRef.current && !genericAgentSvc.isPolling() && !pendingAskUserRef.current) {
+                isRunningRef.current = false;
+                setIsRunning(false);
+                setSessionId(null);
+                sessionIdRef.current = null;
+            }
             // List run may still be cancelling after import_cfg_open handoff — retry briefly.
             if (pendingAskUserRef.current || isRunningRef.current || genericAgentSvc.isPolling()) {
                 if (attempt < 40) {
                     window.setTimeout(() => maybeAutoContinue(attempt + 1), 250);
+                    return;
                 }
-                return;
+                // Give up waiting: force-clear leftover run so we never leave Reasoning forever.
+                const sid = sessionIdRef.current || genericAgentSvc.currentSessionId;
+                isRunningRef.current = false;
+                setIsRunning(false);
+                setPendingAskUser(null);
+                setSessionId(null);
+                sessionIdRef.current = null;
+                if (sid) void genericAgentSvc.CancelRun(sid).catch(() => {});
             }
             autoContinueFiredRef.current = true;
             queueMicrotask(() => {
@@ -1817,6 +1843,8 @@ const SharedAgentChat: React.FC<Props> = ({
             skillExecutionModeRef.current = snap.skillExecutionMode || 'Interactive';
             chatSavedSkillNameRef.current = snap.chatSavedSkillName?.trim() || null;
             chatSavedSkillIdRef.current = Number(snap.chatSavedSkillId) > 0 ? Number(snap.chatSavedSkillId) : 0;
+            // App-tab / Hand-off remount: always land at bottom (latest messages).
+            stickChatToBottomRef.current = true;
             if (snap.error) setError(snap.error);
             if (snap.sessionId && (genericAgentSvc.isPolling() || snap.isRunning || snap.pendingAskUser || snap.pendingSchema)) {
                 // Tab remount: rebind live handlers. If we only resume without reattach while
@@ -2128,10 +2156,20 @@ const SharedAgentChat: React.FC<Props> = ({
                         isRunningRef.current = true;
                         genericAgentSvc.resumePolling(runSid, buildLiveHandlers(0), chatSessionKey ?? null);
                     } else if (runSid && handoffContinue) {
-                        // List→editor handoff: do not steal the list run (CancelRun + Done).
-                        // Wait until polling stops, then autoContinue starts a fresh turn.
+                        // List→editor / Specialist Return: do not steal an old abandoned run.
+                        // Clear stale Reasoning so autoContinue can start a fresh turn.
                         setSessionId(null);
                         sessionIdRef.current = null;
+                        setIsRunning(false);
+                        isRunningRef.current = false;
+                        setPendingAskUser(null);
+                    } else if (handoffContinue && (isRunningRef.current || !!pendingAskUserRef.current)) {
+                        // Snapshot restored isRunning from pre-Hand-off turn with no live runSid.
+                        setSessionId(null);
+                        sessionIdRef.current = null;
+                        setIsRunning(false);
+                        isRunningRef.current = false;
+                        setPendingAskUser(null);
                     }
                 } else {
                     fireSessionStartIfAllowed(mode, allowFirstTurn);
@@ -2140,12 +2178,19 @@ const SharedAgentChat: React.FC<Props> = ({
                 if (!cancelled) fireSessionStartIfAllowed(mode, allowFirstTurn);
             } finally {
                 markHistoryReady();
+                // Remount / App-tab switch / Return: scroll to latest.
+                scrollChatToBottom();
                 // List→editor handoff: resume proposing mapping after history is ready.
                 queueMicrotask(() => maybeAutoContinue());
             }
         };
 
         void boot();
+
+        // Snapshot path (no LoadChat finally): still scroll to bottom after first paint.
+        if (restored) {
+            scrollChatToBottom();
+        }
 
         return () => {
             cancelled = true;
@@ -2695,6 +2740,20 @@ const SharedAgentChat: React.FC<Props> = ({
         }
         setHandoffBusyKey(proposal.targetSkillKey);
         setError(null);
+        // Stop this chat's run immediately so remount / Return does not restore forever-Reasoning
+        // from a snapshot with isRunning=true while polling is already dead.
+        const abandonSid = sessionIdRef.current || genericAgentSvc.currentSessionId;
+        setIsRunning(false);
+        isRunningRef.current = false;
+        setPendingAskUser(null);
+        setPendingPlan(null);
+        setPendingSchema(null);
+        persistSnapshotToTab();
+        if (abandonSid) {
+            window.setTimeout(() => {
+                void genericAgentSvc.CancelRun(abandonSid).catch(() => {});
+            }, 200);
+        }
         try {
             const created = await genericAgentSvc.CreateSpecialistHandoff(
                 skillKeyRef.current,
@@ -2883,7 +2942,9 @@ const SharedAgentChat: React.FC<Props> = ({
         : `relative min-h-[100px] px-3 pt-2 pb-2 rounded-[8px] border ${theme.inputBox}`;
     const dockComposerMinPx = dockCompact ? 48 : 56;
     const dockIconBtn = dockCompact ? 'w-6 h-6 rounded-[4px] text-xs' : 'w-8 h-8 rounded-[4px] text-sm';
-    const showChatColumn = !dockCompact || dockSection === 'chat';
+    // Keep Chat mounted when switching Chat↔Tools in compact dock — unmount resets scroll to top.
+    const chatColumnVisible = !dockCompact || dockSection === 'chat';
+    const showChatColumn = true;
     const showDockSectionPanel = dockCompact && dockSection !== 'chat';
     const showSideRail = !stackedLayout && ((!formDock && sidebarOpen) || (formDock && dockFullscreen));
     const showToolPanel = stackedLayout || showSideRail || showDockSectionPanel;
@@ -2892,6 +2953,22 @@ const SharedAgentChat: React.FC<Props> = ({
         /file|write|export|document/i.test(s.toolName)
         || /relativePath/.test(`${s.args || ''}${s.result || ''}`));
     const windowCard = `flex flex-col overflow-hidden min-w-0 min-h-0 ${squareChrome ? 'rounded-none' : 'rounded-[8px] shadow-sm'} ${theme.mainContentSection}`;
+
+    useEffect(() => {
+        const el = scrollRef.current;
+        if (!el) return;
+        // Don't jump while Chat is hidden behind Tools/Files (would fight restored scroll).
+        if (dockCompact && dockSection !== 'chat') return;
+        if (!stickChatToBottomRef.current) return;
+        el.scrollTop = el.scrollHeight;
+    }, [messages, turnActivities, pendingAskUser, dockCompact, dockSection]);
+
+    useEffect(() => {
+        if (!dockCompact) return;
+        if (dockSection !== 'chat') return;
+        // Chat↔Tools or remount: always show latest messages.
+        scrollChatToBottom();
+    }, [dockSection, dockCompact]);
 
     useEffect(() => {
         const ta = composerRef.current;
@@ -2970,7 +3047,7 @@ const SharedAgentChat: React.FC<Props> = ({
         >
             {/* ── Left: chat ── */}
             {showChatColumn && (
-            <div className={`${stackedLayout ? 'w-full flex-1 min-h-0' : 'w-1 flex-auto'} min-w-0 ${formDock ? '' : `border ${regionBorder}`} ${windowCard}`}>
+            <div className={`${stackedLayout ? 'w-full flex-1 min-h-0' : 'w-1 flex-auto'} min-w-0 ${formDock ? '' : `border ${regionBorder}`} ${windowCard}${!chatColumnVisible ? ' hidden' : ''}`}>
                 <div className={formDock ? formDockHeaderCls : `flex items-center gap-1 px-2 py-1.5 border-b shrink-0 ${regionBorder}`}>
                     {formDock ? (
                         <>
@@ -2984,7 +3061,11 @@ const SharedAgentChat: React.FC<Props> = ({
                             <button
                                 type="button"
                                 className={`px-2 py-1 text-xs rounded-[4px] ${dockTabCls(dockSection === 'tools' && dockCompact)}${isRunning ? ' animate-pulse' : ''}`}
-                                onClick={() => { setDockFullscreen(false); setDockSection('tools'); setRightTab('tools'); }}
+                                onClick={() => {
+                                    setDockFullscreen(false);
+                                    setDockSection('tools');
+                                    setRightTab('tools');
+                                }}
                             >
                                 Tools
                             </button>
@@ -2992,7 +3073,12 @@ const SharedAgentChat: React.FC<Props> = ({
                                 <button
                                     type="button"
                                     className={`relative px-2 py-1 text-xs rounded-[4px] ${dockTabCls(dockSection === 'files' && dockCompact)}${filesPulse ? ' animate-pulse' : ''}`}
-                                    onClick={() => { setDockFullscreen(false); setDockSection('files'); setRightTab('files'); setFilesDot(false); }}
+                                    onClick={() => {
+                                        setDockFullscreen(false);
+                                        setDockSection('files');
+                                        setRightTab('files');
+                                        setFilesDot(false);
+                                    }}
                                 >
                                     Files
                                     {filesDot && !filesPulse && (
@@ -3075,7 +3161,17 @@ const SharedAgentChat: React.FC<Props> = ({
                         </>
                     )}
                 </div>
-                <div ref={scrollRef} className={`w-full h-1 flex-auto overflow-auto flex flex-col ${dockScrollCls}`}>
+                <div
+                    ref={scrollRef}
+                    className={`w-full h-1 flex-auto overflow-auto flex flex-col ${dockScrollCls}`}
+                    onScroll={() => {
+                        const node = scrollRef.current;
+                        if (!node) return;
+                        chatScrollTopRef.current = node.scrollTop;
+                        stickChatToBottomRef.current =
+                            node.scrollHeight - node.scrollTop - node.clientHeight < 80;
+                    }}
+                >
                     {!historyReady && !hasConversation && !pendingAskUser && !pendingPlan && !pendingSchema && (
                         <div className={`w-full max-w-3xl mx-auto h-1 flex-auto flex flex-col items-center justify-center ${dockCompact ? 'gap-2 py-4' : 'gap-3 py-8'}`}>
                             <i className={`fa-solid fa-spinner fa-spin ${dockCompact ? 'text-sm' : 'text-lg'} ${theme.label}`} aria-hidden />

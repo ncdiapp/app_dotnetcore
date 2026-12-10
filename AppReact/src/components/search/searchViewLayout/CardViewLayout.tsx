@@ -15,11 +15,16 @@ import {
   filterRowContextMenuLinkedSearches,
   shouldOpenAsFormGroup,
 } from "../../../utils/transactionFormGroupHelper";
+import {
+  getSearchRowLinkTargetMenuIconClass,
+  tryExecuteSearchRowDeleteLinkTarget,
+} from "./searchViewRowLinkTargetHelpers";
 
 interface CardViewLayoutProps {
   viewDto: any;
   viewDataList: any[];
   dataModel?: any;
+  onExecuteSearch?: () => Promise<void> | void;
   onSelectionChanged?: (selectedItems: any[]) => void;
 }
 
@@ -149,7 +154,13 @@ const toEmbedYoutubeUrl = (value: any) => {
   return text;
 };
 
-export const CardViewLayout: React.FC<CardViewLayoutProps> = ({ viewDto, viewDataList, dataModel, onSelectionChanged }) => {
+export const CardViewLayout: React.FC<CardViewLayoutProps> = ({
+  viewDto,
+  viewDataList,
+  dataModel,
+  onExecuteSearch,
+  onSelectionChanged,
+}) => {
   const { theme } = useTheme();
   const dispatch = useDispatch();
   const { addTabAndNavigate } = useTabNavigation();
@@ -256,9 +267,13 @@ export const CardViewLayout: React.FC<CardViewLayoutProps> = ({ viewDto, viewDat
     return Boolean(conditionValue) && conditionValue !== "False" && conditionValue !== "0";
   };
 
-  const executeLinkTarget = (linkTarget: any, row: any) => {
+  const executeLinkTarget = async (linkTarget: any, row: any) => {
     if (!linkTarget || !row) return;
     if (!isLinkTargetAllowed(linkTarget, row)) return;
+
+    if (await tryExecuteSearchRowDeleteLinkTarget(linkTarget, row, { onExecuteSearch })) {
+      return;
+    }
 
     if (linkTarget.LinkTargetUsageType === 5 && linkTarget.LinkTargetUrlOrRouteCode) {
       let routeCode = linkTarget.LinkTargetUrlOrRouteCode;
@@ -591,18 +606,18 @@ export const CardViewLayout: React.FC<CardViewLayoutProps> = ({ viewDto, viewDat
           {linkTargets.menuLinkTargets
             .filter((lt: any) => isLinkTargetAllowed(lt, rowMenu.rowItem))
             .map((lt: any, idx: number) => {
-              const isDelete = Number(lt?.ActionType) === EmAppLinkTargetActionType.Delete;
+              const iconClass = getSearchRowLinkTargetMenuIconClass(lt);
               return (
                 <button
                   key={`lt-${lt?.Id ?? idx}`}
                   type="button"
-                  className={`w-full px-3 py-1.5 text-left text-xs ${theme.contextMenu}`}
+                  className={`w-full px-3 py-1.5 text-left text-xs ${theme.contextMenu} flex items-center`}
                   onClick={() => {
-                    executeLinkTarget(lt, rowMenu.rowItem);
+                    void executeLinkTarget(lt, rowMenu.rowItem);
                     setRowMenu((m) => ({ ...m, visible: false }));
                   }}
                 >
-                  {isDelete ? <i className="fa-solid fa-trash mr-1" aria-hidden="true" /> : null}
+                  {iconClass ? <i className={`${iconClass} mr-2 flex-shrink-0`} aria-hidden="true" /> : null}
                   {lt?.NavigationActionName || "Menu"}
                 </button>
               );

@@ -126,7 +126,8 @@ namespace App.BL.AIAgent.GenericAgent
                 && !string.IsNullOrWhiteSpace(targetSkillKey)
                 && !string.Equals(targetSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
             {
-                var gate = TryRefuseWorkflowToSpecialistWhenBranchAlreadyDone(context, targetSkillKey);
+                var gate = await TryRefuseWorkflowToSpecialistWhenBranchAlreadyDoneAsync(context, targetSkillKey)
+                    .ConfigureAwait(false);
                 if (gate != null) return gate;
             }
 
@@ -157,7 +158,14 @@ namespace App.BL.AIAgent.GenericAgent
                 ["stayAsCancel"] = stayAsCancel
             };
 
-            await EmitProposalAsync(payload, "Handoff proposed: " + name, context).ConfigureAwait(false);
+            try
+            {
+                await EmitProposalAsync(payload, "Handoff proposed: " + name, context).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                return ApiJsonFail("Could not show Hand-off card: " + ex.Message);
+            }
 
             return new JObject
             {
@@ -242,7 +250,14 @@ namespace App.BL.AIAgent.GenericAgent
                 ["hideStay"] = true
             };
 
-            await EmitProposalAsync(payload, "Return proposed: " + name, context).ConfigureAwait(false);
+            try
+            {
+                await EmitProposalAsync(payload, "Return proposed: " + name, context).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                return ApiJsonFail("Could not show Return Hand-off card: " + ex.Message);
+            }
 
             return new JObject
             {
@@ -261,7 +276,9 @@ namespace App.BL.AIAgent.GenericAgent
         private static async Task EmitProposalAsync(JObject payload, string description, AgentToolContext context)
         {
             var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
-            if (callbacks?.OnStep == null) return;
+            if (callbacks?.OnStep == null)
+                throw new InvalidOperationException(
+                    "No interactive channel to show the Hand-off card (OnStep missing).");
             await callbacks.OnStep(new AgentStepEvent
             {
                 Type = "handoff_proposal",
@@ -269,6 +286,8 @@ namespace App.BL.AIAgent.GenericAgent
                 Details = payload.ToString(Newtonsoft.Json.Formatting.None),
                 IsSuccess = true
             }).ConfigureAwait(false);
+            // Card is on screen — end the SK tool loop so chat does not stay on Reasoning forever.
+            AgentHitlBridge.RequestEndTurn(context?.ChatSessionKey);
         }
 
         /// <summary>
@@ -627,9 +646,15 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         /// <summary>
-        /// After a Specialist branch returned / trunk past that owner: refuse empty re-handoff to the same skill.
+        /// After a Specialist branch returned / trunk past that owner: stop empty re-handoff.
+        /// IMPORTANT: Import Setting Return messages often list "App Builder Agent" in Remaining plan —
+        /// only treat as App Builder return when the short window after "Returned from" names that Specialist
+        /// (not a later mention in the same message).
+        /// If plan Current still owns <paramref name="targetSkillKey"/>, always allow Hand off.
         /// </summary>
-        static string TryRefuseWorkflowToSpecialistWhenBranchAlreadyDone(AgentToolContext context, string targetSkillKey)
+        static async Task<string> TryRefuseWorkflowToSpecialistWhenBranchAlreadyDoneAsync(
+            AgentToolContext context,
+            string targetSkillKey)
         {
             if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
                 return null;
@@ -644,45 +669,103 @@ namespace App.BL.AIAgent.GenericAgent
                 var detail = AppGenericAgentSessionBL.LoadBySessionKey(
                     context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
                 var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
-                if (AgentPlanBL.SpecialistBranchAlreadyCompleted(plan, target))
-                {
-                    return ApiJsonFail(
-                        "REFUSED: trunk already advanced past '" + target + "' — do not propose_specialist_handoff("
-                        + target + ") again (empty Hand off ping-pong). "
-                        + AgentPlanBL.FormatPlanDrivenNextHint(plan));
-                }
 
-                // Recent return stamp even if plan pointer lagged.
-                if (detail?.Messages != null)
+                // Forms still Current → user never finished this branch; allow Hand off.
+                if (AgentPlanBL.TryGetOutgoingSpecialist(plan, out var currentOwner, out _)
+                    && string.Equals(currentOwner, target, StringComparison.OrdinalIgnoreCase))
+                    return null;
+
+                var returnedStamp = HasRealReturnedFromSpecialistStamp(detail?.Messages, target);
+                var alreadyPast = AgentPlanBL.SpecialistBranchAlreadyCompleted(plan, target);
+
+                // Plan pointer past the step but no real Return stamp (false advance / lag) → allow Hand off again.
+                if (alreadyPast && !returnedStamp)
+                    return null;
+
+                if (!alreadyPast && !returnedStamp)
+                    return null;
+
+                var advanced = false;
+                // Real Return stamp with lagged pointer — advance so Current leaves this Specialist.
+                if (!alreadyPast && returnedStamp)
                 {
-                    var needleA = target.Replace('-', ' ');
-                    for (var i = detail.Messages.Count - 1; i >= 0 && i >= detail.Messages.Count - 12; i--)
+                    try
                     {
-                        var m = detail.Messages[i];
-                        if (m == null) continue;
-                        var c = (m.Value<string>("content") ?? "").Trim();
-                        if (c.Length == 0) continue;
-                        var lower = c.ToLowerInvariant();
-                        if (lower.IndexOf("returned from", StringComparison.Ordinal) < 0) continue;
-                        if (lower.IndexOf(target, StringComparison.OrdinalIgnoreCase) >= 0
-                            || (!string.IsNullOrWhiteSpace(needleA)
-                                && lower.IndexOf(needleA, StringComparison.OrdinalIgnoreCase) >= 0))
-                        {
-                            return ApiJsonFail(
-                                "REFUSED: chat already has Returned from " + target
-                                + " (branch complete). Do NOT hand off to that Specialist again. "
-                                + AgentPlanBL.FormatPlanDrivenNextHint(plan));
-                        }
-                        break;
+                        plan = AgentPlanRuntimeBL.AdvanceAfterBranchReturn(plan, target);
+                        await AgentPlanRuntimeBL.EmitAndPersistAsync(
+                            context,
+                            skill,
+                            plan,
+                            "Agent plan advanced after Returned from " + target + " (lagged pointer).")
+                            .ConfigureAwait(false);
+                        advanced = true;
+                    }
+                    catch
+                    {
+                        /* non-blocking — still return coherent next hint below */
                     }
                 }
+
+                AgentHitlBridge.RequestEndTurn(context.ChatSessionKey);
+                var finished = AgentPlanBL.IsPlanCompleteOrFinish(plan);
+                string nextSkillKey = null;
+                if (!finished && AgentPlanBL.TryGetOutgoingSpecialist(plan, out var ns, out _))
+                    nextSkillKey = ns;
+
+                return new JObject
+                {
+                    ["ok"] = true,
+                    ["alreadyReturned"] = true,
+                    ["proposed"] = false,
+                    ["agentPlanAdvanced"] = advanced,
+                    ["agentPlanFinished"] = finished,
+                    ["nextSkillKey"] = nextSkillKey,
+                    ["next"] = finished
+                        ? ("Branch '" + target + "' already returned and the remaining agent plan is Done. "
+                           + "Summarize briefly and finish. Do NOT propose_specialist_handoff(" + target + ") again.")
+                        : ("Branch '" + target + "' already returned — do NOT propose_specialist_handoff("
+                           + target + ") again. " + AgentPlanBL.FormatPlanDrivenNextHint(plan))
+                }.ToString(Newtonsoft.Json.Formatting.None);
             }
             catch
             {
                 return null;
             }
+        }
 
-            return null;
+        /// <summary>
+        /// True only when a message starts/contains "Returned from &lt;this Specialist&gt;" in the
+        /// immediate window — not when Remaining plan later mentions App Builder after Import Return.
+        /// </summary>
+        static bool HasRealReturnedFromSpecialistStamp(System.Collections.Generic.IList<JObject> messages, string targetSkillKey)
+        {
+            if (messages == null || messages.Count == 0 || string.IsNullOrWhiteSpace(targetSkillKey))
+                return false;
+
+            var target = targetSkillKey.Trim();
+            var needleA = target.Replace('-', ' ');
+            for (var i = messages.Count - 1; i >= 0 && i >= messages.Count - 12; i--)
+            {
+                var m = messages[i];
+                if (m == null) continue;
+                var c = (m.Value<string>("content") ?? "").Trim();
+                if (c.Length == 0) continue;
+                var lower = c.ToLowerInvariant();
+                var idx = lower.IndexOf("returned from", StringComparison.Ordinal);
+                if (idx < 0) continue;
+
+                // Only the phrase right after "Returned from" — ~80 chars (matches SharedAgentEngine stamp helpers).
+                var window = lower.Substring(idx, Math.Min(80, lower.Length - idx));
+                if (window.IndexOf(target, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+                if (!string.IsNullOrWhiteSpace(needleA)
+                    && window.IndexOf(needleA, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+
+                // Latest "Returned from …" was a different Specialist — stop scanning.
+                return false;
+            }
+            return false;
         }
 
         /// <summary>

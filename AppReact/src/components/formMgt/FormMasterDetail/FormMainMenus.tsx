@@ -33,6 +33,11 @@ import { QRCodeCanvas } from 'qrcode.react';
 import { addTab, closeTab } from '../../../redux/features/ui/navigation/tabnavSlice';
 import { store } from '../../../redux/store';
 import TabPrintDialog from '../TabPrintDialog';
+import {
+  markWorkflowCreateAutoSaved,
+  pruneWorkflowCreateBootstrap,
+  wasWorkflowCreateAutoSaved,
+} from './workflowCreateTabBootstrap';
 
 function buildFieldErrorKey(rootUnitId: any, fieldDto: any): string {
   const unitId = fieldDto?.TransactionUnitId ?? null;
@@ -734,18 +739,26 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
   const workflowIsRunning = workflowProgressStatus === 'Started';
   const workflowIsFinished = workflowHasStarted && !workflowIsRunning;
 
-  const autoSavedNewWorkflowRef = useRef(false);
+  // Drop closed-tab keys so a later Create in a new tab can auto-save again.
   useEffect(() => {
-    if (autoSavedNewWorkflowRef.current) return;
+    pruneWorkflowCreateBootstrap((tabs || []).map((t) => t.tabKey).filter(Boolean));
+  }, [tabs]);
+
+  useEffect(() => {
     if (!isWorkflowAutomation || !isNewForm || workflowHasRootPk) return;
     if (controllerModel?.isPreview || controllerModel?.isConfigTestRun || controllerModel?.isTemplateHeader) return;
     if (dataModel.isLoading || dataModel.doing_async || !dataModel.currentFormData) return;
-    autoSavedNewWorkflowRef.current = true;
+    const tabKey = activeTabKey || tabs.find((x) => x.isActive)?.tabKey || null;
+    if (!tabKey) return;
+    if (wasWorkflowCreateAutoSaved(tabKey)) return;
+    markWorkflowCreateAutoSaved(tabKey);
     void saveRef.current();
   }, [
     isWorkflowAutomation,
     isNewForm,
     workflowHasRootPk,
+    activeTabKey,
+    tabs,
     controllerModel?.isPreview,
     controllerModel?.isConfigTestRun,
     controllerModel?.isTemplateHeader,

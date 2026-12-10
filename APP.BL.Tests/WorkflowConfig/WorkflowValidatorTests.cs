@@ -184,6 +184,36 @@ public class WorkflowValidatorTests
     }
 
     [Fact]
+    public void Json_import_without_setting_or_path_is_an_error_but_deferred_for_new_scaffold_temp_ids()
+    {
+        var root = Cmd(1, 200, root: true);
+        var imp = Cmd(-5, 66, "Import JSON Data");
+        root.ActionAttribute.ChildActionList.Add(Edge(-5, 1));
+        var issues = WorkflowValidator.Validate(new[] { root, imp });
+        Assert.Contains("IMPORT_SETTING_MISSING", Codes(issues));
+        Assert.Contains("IMPORT_FILEPATH_MISSING", Codes(issues));
+
+        var newImportIds = new HashSet<int> { -5 };
+        Assert.All(
+            issues.Where(i => i.Severity == "error"
+                && (i.Code == "IMPORT_SETTING_MISSING" || i.Code == "IMPORT_FILEPATH_MISSING")),
+            i => Assert.True(WorkflowValidator.IsDeferredImportScaffoldError(i, newImportIds)));
+
+        // Existing saved Import command (positive id) is NOT deferred — clearing bind still blocks the plan.
+        var existingIssue = issues.First(i => i.Code == "IMPORT_SETTING_MISSING");
+        Assert.False(WorkflowValidator.IsDeferredImportScaffoldError(
+            new WorkflowIssue
+            {
+                Severity = "error",
+                Code = existingIssue.Code,
+                Message = existingIssue.Message,
+                CommandId = 66,
+                OwnerTransactionId = 0
+            },
+            newImportIds));
+    }
+
+    [Fact]
     public void Orphans_are_info_only()
     {
         var root = Cmd(1, 200, root: true);

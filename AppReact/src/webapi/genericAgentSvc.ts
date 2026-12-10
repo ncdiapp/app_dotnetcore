@@ -289,6 +289,10 @@ export interface GenericAgentChatUiSnapshot {
     /** Last skill name saved from this chat (MessagesJson universalSavedSkill). */
     chatSavedSkillName?: string | null;
     chatSavedSkillId?: number | null;
+    /** Chat transcript scroll — survive App-tab / Hand-off remount (otherwise resets to top). */
+    chatScrollTop?: number;
+    /** When true, remount sticks to bottom; when false, restore chatScrollTop. */
+    chatStickToBottom?: boolean;
 }
 
 export type SchemaConfirmEventDto = {

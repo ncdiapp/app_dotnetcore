@@ -377,5 +377,29 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 CommandId = cmd,
                 ParentCommandId = parent
             };
+
+        /// <summary>
+        /// Import file tasks (66/67/76/77) may be scaffolded without setting id / FilePath;
+        /// live-import binds them after Import Setting return via workflow_config_one_task.
+        /// </summary>
+        public static bool IsLiveImportDeferredBindActionType(int actionType)
+            => actionType == WorkflowContractCatalog.JsonImportActionType
+               || actionType == WorkflowContractCatalog.ExcelImportActionType
+               || actionType == WorkflowContractCatalog.MultiJsonImportActionType
+               || actionType == WorkflowContractCatalog.MultiExcelImportActionType;
+
+        /// <summary>
+        /// Plan preview must not treat deferred Import bind gaps on NEW scaffold tasks as PLAN_WOULD_BREAK_WORKFLOW.
+        /// Clearing bind on an existing Import task still introduces a blocking error.
+        /// </summary>
+        public static bool IsDeferredImportScaffoldError(WorkflowIssue issue, ISet<int> newImportCommandIds)
+        {
+            if (issue == null || newImportCommandIds == null || newImportCommandIds.Count == 0)
+                return false;
+            if (!issue.CommandId.HasValue || !newImportCommandIds.Contains(issue.CommandId.Value))
+                return false;
+            return string.Equals(issue.Code, "IMPORT_SETTING_MISSING", StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(issue.Code, "IMPORT_FILEPATH_MISSING", StringComparison.OrdinalIgnoreCase);
+        }
     }
 }

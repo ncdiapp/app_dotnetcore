@@ -576,6 +576,19 @@ class AppTransactionService {
   }
 
   /**
+   * Search / form Delete action: remove one transaction root row by primary key.
+   * WebAPI: GET /webapi/AppTransaction/DeleteTransactionData
+   */
+  async DeleteTransactionData(transactionId: number | string, rootPrimaryKeyValue: string | number): Promise<any> {
+    const response = await fetch(
+      `${endpoints.BASE_URL}/webapi/AppTransaction/DeleteTransactionData?transactionId=${transactionId ?? ''}&rootPrimaryKeyValue=${encodeURIComponent(String(rootPrimaryKeyValue ?? ''))}`,
+      { headers: getHeaders() },
+    );
+    if (!response.ok) throw new Error('Failed to delete transaction data');
+    return response.json();
+  }
+
+  /**
    * Master-detail runtime: Save As (duplicate) current row.
    * Angular: appTransactionSvc.saveAsMasterDetailTransactionData(currentFormData)
    * WebAPI: POST /webapi/AppTransaction/SaveAsMasterDetailTransactionData

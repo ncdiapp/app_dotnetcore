@@ -1,6 +1,10 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import { store } from '../../../store';
-import { canUpdateTabPath, isTransactionFormGroupPath } from '../../../../helper/navigationHelper';
+import {
+  canUpdateTabPath,
+  isTransactionFormGroupPath,
+  isTransactionFormInstancePath,
+} from '../../../../helper/navigationHelper';
 
 function repairAllTabPaths(tabs: Tab[]) {
   tabs.forEach((tab) => {
@@ -216,6 +220,11 @@ const tabnavSlice = createSlice({
       const activeTab = state.tabs.find(tab => tab.isActive);
       if (activeTab && canUpdateTabPath(activeTab.path, newPath)) {
         activeTab.path = newPath;
+        // Form Create→first Save upgrades param1 in the JSON route; keep initialPath in sync
+        // so tab reactivation never snaps back to the pre-save Create URL (Id=0 remount).
+        if (isTransactionFormInstancePath(newPath)) {
+          activeTab.initialPath = newPath;
+        }
       }
     },
 
@@ -226,6 +235,9 @@ const tabnavSlice = createSlice({
       const tab = state.tabs.find((t) => t.tabKey === tabKey);
       if (tab && canUpdateTabPath(tab.path, path)) {
         tab.path = path;
+        if (isTransactionFormInstancePath(path)) {
+          tab.initialPath = path;
+        }
       }
     },
 

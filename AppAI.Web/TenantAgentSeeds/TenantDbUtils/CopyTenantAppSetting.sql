@@ -1,6 +1,7 @@
 -- =============================================================================
 -- CopyTenantAppSetting.sql
--- TENANT utility — NOT a Flyway migration.
+-- Folder: AppAI.Web/TenantAgentSeeds/TenantDbUtils/
+-- TENANT utility — NOT a Flyway migration / NOT an agent seed.
 --
 -- Run against the TARGET tenant DB. Copies ALL rows from dbo.AppTenantSetting
 -- in the SOURCE tenant DB into the current DB (upsert by SetupCode).

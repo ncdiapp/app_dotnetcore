@@ -408,6 +408,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
             viewDto={viewDto}
             viewDataList={viewDataList}
             dataModel={dataModel}
+            onExecuteSearch={onExecuteSearch}
             onSelectionChanged={onSelectionChanged}
           />
         );
@@ -417,6 +418,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
             viewDto={viewDto}
             viewDataList={viewDataList}
             dataModel={dataModel}
+            onExecuteSearch={onExecuteSearch}
             onSelectionChanged={onSelectionChanged}
           />
         );

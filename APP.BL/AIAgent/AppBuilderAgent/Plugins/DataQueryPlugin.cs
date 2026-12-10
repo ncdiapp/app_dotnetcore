@@ -275,12 +275,14 @@ namespace App.BL.AppBuilderAgent.Plugins
 
         // Legacy: Generic Agent reads tool description from AppAgentToolRegister DB; this attribute is used by AppBuilderAgentBL only.
         [AgentTool("insert_mockup_data",
-            "Insert realistic sample/demo rows into a database table so the app has data to show. " +
-            "Call this AFTER create_application and create_search_view succeed. " +
+            "Insert realistic sample/demo rows into greenfield app tables so the UI has data to show. " +
+            "Call AFTER create_application / execute_approved_schema and create_search_view succeed. " +
             "Only INSERT statements are allowed. " +
             "Generate enough rows to demonstrate every dropdown, relationship, and field (typically 5-15 rows per table). " +
             "Start with lookup/reference tables (no FK dependencies), then master rows, then child rows. " +
             "Do NOT wrap in a transaction — execute each INSERT individually so partial success is preserved. " +
+            "FORBIDDEN on Import staging tables (JsonImport___* / JsonImportT*___* / similar): tool refuses; " +
+            "staging rows come from Import Setting sample/test import or Workflow Import tasks — never fabricated mock data. " +
             "Returns a count of rows inserted and any errors.")]
         public string InsertMockupData(
             [AgentParam("Table name being populated (for labelling only)", isRequired: true)] string tableName,
@@ -290,6 +292,19 @@ namespace App.BL.AppBuilderAgent.Plugins
             {
                 if (!_dataSourceId.HasValue)
                     return JsonConvert.SerializeObject(new { IsSuccess = false, Error = "No data source configured." });
+
+                if (IsImportStagingTableName(tableName))
+                {
+                    return JsonConvert.SerializeObject(new
+                    {
+                        IsSuccess = false,
+                        Error =
+                            "insert_mockup_data is forbidden on Import staging tables " +
+                            "(JsonImport___* / JsonImportT*___* / similar). " +
+                            "Staging rows come from Import Setting sample/test import or Workflow Import-type tasks — " +
+                            "do not invent demo INSERT rows. Proceed with Form/TX/Search only."
+                    }, Formatting.Indented);
+                }
 
                 // Only allow INSERT statements
                 var statements = insertSql
@@ -310,6 +325,16 @@ namespace App.BL.AppBuilderAgent.Plugins
                         errors.Add($"Skipped non-INSERT statement: {stmt.Substring(0, Math.Min(80, stmt.Length))}");
                         continue;
                     }
+
+                    var targetTable = TryExtractInsertTargetTable(stmt);
+                    if (IsImportStagingTableName(targetTable))
+                    {
+                        errors.Add(
+                            $"Refused INSERT into Import staging table '{targetTable}'. " +
+                            "Use Import Setting / Workflow Import for staging data — not mockup INSERT.");
+                        continue;
+                    }
+
                     try
                     {
                         fixture.ExecuteNonQueryResult(stmt, new System.Collections.Generic.List<System.Data.Common.DbParameter>());
@@ -486,6 +511,86 @@ namespace App.BL.AppBuilderAgent.Plugins
                 sb.Append(c);
             }
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// Import staging physical tables use prefix JsonImport (+ optional Tn) and MappingNameSpliter ___.
+        /// </summary>
+        internal static bool IsImportStagingTableName(string tableName)
+        {
+            if (string.IsNullOrWhiteSpace(tableName)) return false;
+            var n = tableName.Trim().Trim('[', ']');
+            var dot = n.LastIndexOf('.');
+            if (dot >= 0)
+                n = n.Substring(dot + 1).Trim('[', ']');
+            if (n.IndexOf("___", StringComparison.Ordinal) < 0) return false;
+            return n.StartsWith("JsonImport", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Best-effort parse of INSERT INTO [schema.]table … for staging-table guards.
+        /// </summary>
+        internal static string TryExtractInsertTargetTable(string insertSql)
+        {
+            if (string.IsNullOrWhiteSpace(insertSql)) return null;
+            var s = insertSql.TrimStart();
+            if (!s.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)) return null;
+            var intoIdx = s.IndexOf("INTO", StringComparison.OrdinalIgnoreCase);
+            if (intoIdx < 0) return null;
+            var rest = s.Substring(intoIdx + 4).TrimStart();
+            if (rest.Length == 0) return null;
+
+            // [schema].[table] or schema.table or [table] or table
+            if (rest[0] == '[')
+            {
+                var close = rest.IndexOf(']');
+                if (close <= 1) return null;
+                var first = rest.Substring(1, close - 1);
+                var after = rest.Substring(close + 1).TrimStart();
+                if (after.StartsWith(".", StringComparison.Ordinal))
+                {
+                    after = after.Substring(1).TrimStart();
+                    if (after.StartsWith("[", StringComparison.Ordinal))
+                    {
+                        var c2 = after.IndexOf(']');
+                        if (c2 > 1) return after.Substring(1, c2 - 1);
+                    }
+                    return TakeSqlIdent(after);
+                }
+                return first;
+            }
+
+            var ident = TakeSqlIdent(rest);
+            if (string.IsNullOrEmpty(ident)) return null;
+            var afterIdent = rest.Substring(ident.Length).TrimStart();
+            if (afterIdent.StartsWith(".", StringComparison.Ordinal))
+            {
+                afterIdent = afterIdent.Substring(1).TrimStart();
+                if (afterIdent.StartsWith("[", StringComparison.Ordinal))
+                {
+                    var c2 = afterIdent.IndexOf(']');
+                    if (c2 > 1) return afterIdent.Substring(1, c2 - 1);
+                }
+                return TakeSqlIdent(afterIdent) ?? ident;
+            }
+            return ident;
+        }
+
+        private static string TakeSqlIdent(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return null;
+            var i = 0;
+            while (i < s.Length)
+            {
+                var c = s[i];
+                if (char.IsLetterOrDigit(c) || c == '_' || c == '@' || c == '#')
+                {
+                    i++;
+                    continue;
+                }
+                break;
+            }
+            return i == 0 ? null : s.Substring(0, i);
         }
     }
 }

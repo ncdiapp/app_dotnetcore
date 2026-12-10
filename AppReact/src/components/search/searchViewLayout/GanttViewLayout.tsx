@@ -7,6 +7,7 @@ import {
   buildGanttTaskList,
 } from "./searchGanttSchedulerHelper";
 import { useSearchViewRowLinkExecution } from "./useSearchViewRowLinkExecution";
+import { getSearchRowLinkTargetMenuIconClass } from "./searchViewRowLinkTargetHelpers";
 
 declare const DayPilot: any;
 
@@ -47,7 +48,7 @@ export const GanttViewLayout: React.FC<GanttViewLayoutProps> = ({
     dataItem: null,
   });
 
-  const rowLinks = useSearchViewRowLinkExecution(viewDto, viewDataList, dataModel);
+  const rowLinks = useSearchViewRowLinkExecution(viewDto, viewDataList, dataModel, onExecuteSearch);
 
   const { tasks, minDate, maxDate } = useMemo(() => buildGanttTaskList(viewDataList), [viewDataList]);
 
@@ -306,19 +307,23 @@ export const GanttViewLayout: React.FC<GanttViewLayoutProps> = ({
         >
           {rowLinks.eventMenuLinkTargets
             .filter((lt: any) => rowLinks.isLinkTargetAllowed(lt, eventMenu.dataItem))
-            .map((lt: any, idx: number) => (
-              <button
-                key={`ge-${lt?.Id ?? idx}`}
-                type="button"
-                className={`w-full px-3 py-1.5 text-left text-xs ${theme.contextMenu}`}
-                onClick={() => {
-                  rowLinks.executeLinkTarget(lt, eventMenu.dataItem);
-                  setEventMenu((m) => ({ ...m, visible: false }));
-                }}
-              >
-                {lt?.NavigationActionName || "Action"}
-              </button>
-            ))}
+            .map((lt: any, idx: number) => {
+              const iconClass = getSearchRowLinkTargetMenuIconClass(lt);
+              return (
+                <button
+                  key={`ge-${lt?.Id ?? idx}`}
+                  type="button"
+                  className={`w-full px-3 py-1.5 text-left text-xs ${theme.contextMenu} flex items-center`}
+                  onClick={() => {
+                    void rowLinks.executeLinkTarget(lt, eventMenu.dataItem);
+                    setEventMenu((m) => ({ ...m, visible: false }));
+                  }}
+                >
+                  {iconClass ? <i className={`${iconClass} mr-2 flex-shrink-0`} aria-hidden="true" /> : null}
+                  {lt?.NavigationActionName || "Action"}
+                </button>
+              );
+            })}
           {rowLinks.linkedSearchList.map((ls: any, idx: number) => (
             <button
               key={`gls-${ls?.Id ?? idx}`}

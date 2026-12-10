@@ -51,9 +51,32 @@ const WORKFLOW_EDITOR_AUTO_CONTINUE_GENERIC =
   'Do not re-ask for the same trunk-plan approval. ' +
   'Resume only the next remaining trunk step (plan-driven). Do not re-do completed Specialist branches.';
 
+function latestAgentPlanIsDone(
+  messages: Array<{ role?: string; content?: unknown; agentPlan?: any; AgentPlan?: any }> | null | undefined,
+): boolean {
+  if (!messages || messages.length === 0) return false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const plan = messages[i]?.agentPlan ?? messages[i]?.AgentPlan;
+    if (!plan || typeof plan !== 'object') continue;
+    const steps = Array.isArray(plan.steps) ? plan.steps
+      : Array.isArray(plan.Steps) ? plan.Steps : null;
+    if (!steps || steps.length === 0) return true;
+    const cur = Math.max(0, Number(plan.currentStepIndex ?? plan.CurrentStepIndex ?? 0));
+    if (cur >= steps.length) return true;
+    const s = steps[cur] || {};
+    const kind = String(s.kind ?? s.Kind ?? '').toLowerCase();
+    const title = String(s.title ?? s.Title ?? '');
+    const owner = String(s.ownerSkillKey ?? s.OwnerSkillKey ?? '').trim();
+    if (kind === 'finish' || kind === 'done') return true;
+    if (!owner && /done/i.test(title)) return true;
+    return false;
+  }
+  return false;
+}
+
 function pickWorkflowEditorAutoContinue(
-  messages: Array<{ role?: string; content?: unknown }> | null | undefined,
-): string {
+  messages: Array<{ role?: string; content?: unknown; agentPlan?: any; AgentPlan?: any }> | null | undefined,
+): string | null {
   if (messages && messages.length > 0) {
     for (let i = messages.length - 1; i >= 0; i--) {
       const c = typeof messages[i]?.content === 'string' ? String(messages[i].content) : '';
@@ -62,6 +85,9 @@ function pickWorkflowEditorAutoContinue(
       if (head.indexOf('import setting') >= 0 || head.indexOf('app-import-configurator') >= 0) {
         return WORKFLOW_EDITOR_AUTO_CONTINUE_IMPORT_RETURN;
       }
+      // App Builder / other Specialist return with plan already Done — skip auto-continue
+      // (platform already advanced; starting another turn caused forever-Reasoning).
+      if (latestAgentPlanIsDone(messages)) return null;
       if (head.indexOf('branch complete') >= 0 || head.indexOf('returned from') >= 0) {
         return WORKFLOW_EDITOR_AUTO_CONTINUE_SPECIALIST_RETURN;
       }
@@ -374,19 +400,9 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
         return;
       }
 
-      const ok = await showConfirm(
-        props.kind === 'search'
-          ? 'Configuration has been changed. Reload the current Search to apply it?'
-          : props.kind === 'workflow'
-            ? 'The Workflow has been changed by the Configurator. Reload it from the database to show the change?'
-            : 'Configuration has been changed. Reload the editor from the database to apply it?',
-        {
-          title: props.kind === 'search' ? 'Reload Search' : props.kind === 'workflow' ? 'Reload Workflow' : 'Reload Editor',
-          confirmLabel: 'Reload',
-          cancelLabel: 'Later',
-        },
-      );
-      if (ok) await reload();
+      // Clean editor: reload immediately — no RELOAD confirm popup that steals focus
+      // from the App Builder Hand-off card after Import bind + FilePath.
+      await reload();
     })();
   }, [props.kind, showConfirm, showAlert, isDirty]);
 
@@ -454,10 +470,11 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
           </div>
         </div>
       )}
-      <div className={`h-1 flex-auto min-h-0 overflow-hidden relative ${chatBlocked ? 'opacity-40 pointer-events-none' : ''}`}>
+      <div className={`h-1 flex-auto min-h-0 overflow-hidden relative ${chatBlocked ? 'opacity-60' : ''}`}>
         {error && <div className={`p-3 text-xs ${theme.label}`}>{error}</div>}
         {!error && !chatKey && <div className={`p-3 text-xs ${theme.label}`}>Opening Configurator…</div>}
         {!error && chatKey && (
+          // Dirty editor: skip auto-continue (avoids forever-Reasoning). Keep events so Stop works.
           <AgentUiChatHost
             skillKey={skillKey}
             chatSessionKey={chatKey}
@@ -467,7 +484,7 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
             getHostContext={() => hostContextJson}
             onHostTool={handleHostTool}
             onRunComplete={handleRunComplete}
-            autoContinueMessage={autoContinueMessage}
+            autoContinueMessage={chatBlocked ? null : autoContinueMessage}
             autoContinueOnlyIfEmpty={false}
           />
         )}

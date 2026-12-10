@@ -23,6 +23,10 @@ import {
   weekHeaderDateFormatForViewport,
   type CalendarCellParam,
 } from "./searchCalendarHelper";
+import {
+  getSearchRowLinkTargetMenuIconClass,
+  tryExecuteSearchRowDeleteLinkTarget,
+} from "./searchViewRowLinkTargetHelpers";
 
 declare const DayPilot: any;
 
@@ -183,10 +187,14 @@ export const CalendarViewLayout: React.FC<CalendarViewLayoutProps> = ({
   };
 
   const executeLinkTarget = useCallback(
-    (linkTarget: any, row: any) => {
+    async (linkTarget: any, row: any) => {
       if (!linkTarget || !row) return;
       if (!isLinkTargetAllowed(linkTarget, row)) {
         window.alert(`${linkTarget.NavigationActionName || "Action"} is not available for current row.`);
+        return;
+      }
+
+      if (await tryExecuteSearchRowDeleteLinkTarget(linkTarget, row, { onExecuteSearch })) {
         return;
       }
 
@@ -246,7 +254,7 @@ export const CalendarViewLayout: React.FC<CalendarViewLayoutProps> = ({
         return;
       }
     },
-    [addTabAndNavigate],
+    [addTabAndNavigate, onExecuteSearch],
   );
 
   const openCreateFormFromCell = useCallback(
@@ -822,19 +830,23 @@ export const CalendarViewLayout: React.FC<CalendarViewLayoutProps> = ({
         >
           {eventMenuLinkTargets
             .filter((lt: any) => isLinkTargetAllowed(lt, eventMenu.dataItem))
-            .map((lt: any, idx: number) => (
-              <button
-                key={`ce-${lt?.Id ?? idx}`}
-                type="button"
-                className={`w-full px-3 py-1.5 text-left text-xs ${theme.contextMenu}`}
-                onClick={() => {
-                  executeLinkTarget(lt, eventMenu.dataItem);
-                  setEventMenu((m) => ({ ...m, visible: false }));
-                }}
-              >
-                {lt?.NavigationActionName || "Action"}
-              </button>
-            ))}
+            .map((lt: any, idx: number) => {
+              const iconClass = getSearchRowLinkTargetMenuIconClass(lt);
+              return (
+                <button
+                  key={`ce-${lt?.Id ?? idx}`}
+                  type="button"
+                  className={`w-full px-3 py-1.5 text-left text-xs ${theme.contextMenu} flex items-center`}
+                  onClick={() => {
+                    void executeLinkTarget(lt, eventMenu.dataItem);
+                    setEventMenu((m) => ({ ...m, visible: false }));
+                  }}
+                >
+                  {iconClass ? <i className={`${iconClass} mr-2 flex-shrink-0`} aria-hidden="true" /> : null}
+                  {lt?.NavigationActionName || "Action"}
+                </button>
+              );
+            })}
           {linkedSearchList.map((ls: any, idx: number) => (
             <button
               key={`cls-${ls?.Id ?? idx}`}

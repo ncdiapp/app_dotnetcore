@@ -445,7 +445,8 @@ A render button click arrives as a user message. If the user picked a row or a f
                 // Build SK kernel from tenant Application Settings default provider
                 var kernel = KernelFactory.Build(identity);
                 kernel.FunctionInvocationFilters.Add(new AgentStepFilter(callbacks, enableThinkMode));
-                kernel.AutoFunctionInvocationFilters.Add(new GenericAgentPruneFilter(skillSet.MaxIterations, skillSet.MaxHistoryTokens));
+                kernel.AutoFunctionInvocationFilters.Add(
+                    new GenericAgentPruneFilter(skillSet.MaxIterations, skillSet.MaxHistoryTokens, resolvedChatKey));
                 if (!string.IsNullOrWhiteSpace(resolvedChatKey) && !hasFormHost)
                 {
                     try
@@ -493,6 +494,45 @@ A render button click arrives as a user message. If the user picked a row or a f
                 }
                 else if (isWorkflowSkill && LooksLikeNonImportSpecialistBranchReturn(userMessage, chatHistory))
                 {
+                    // Forms/App Builder (or other Specialist) returned — force-advance if pointer lagged,
+                    // then finish without LLM when plan is Done (avoids forever-Reasoning on auto-continue).
+                    try
+                    {
+                        var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                            resolvedChatKey, skillKey, userId, dsId);
+                        var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
+                        var returnedSkill = InferReturnedSpecialistSkillKey(
+                            LatestReturnedFromStamp(userMessage, chatHistory));
+                        if (!string.IsNullOrWhiteSpace(returnedSkill)
+                            && !AgentPlanBL.SpecialistBranchAlreadyCompleted(plan, returnedSkill))
+                        {
+                            plan = AgentPlanRuntimeBL.AdvanceAfterBranchReturn(plan, returnedSkill);
+                            await AgentPlanRuntimeBL.EmitAndPersistAsync(
+                                context,
+                                skillKey,
+                                plan,
+                                "Agent plan advanced after return from " + returnedSkill + ".")
+                                .ConfigureAwait(false);
+                        }
+
+                        if (AgentPlanBL.IsPlanCompleteOrFinish(plan))
+                        {
+                            var doneMsg =
+                                "Specialist branch returned and the remaining agent plan is Done. "
+                                + "Workflow live-import trunk is complete unless you ask for more "
+                                + "(schedule, extra tasks, etc.).";
+                            await Safe(callbacks?.OnToken, doneMsg).ConfigureAwait(false);
+                            runSw.Stop();
+                            AgentLoopLog.Write("RUN_DONE",
+                                "ms=" + runSw.ElapsedMilliseconds + " reason=specialist-return-plan-done");
+                            await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
+                            return;
+                        }
+                    }
+                    catch (Exception swallowed)
+                    {
+                        SwallowLog.Write(swallowed, "specialist-return plan-done short-circuit must not fail the run");
+                    }
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterSpecialistBranchReturnHardRule;
                 }
                 else if (isWorkflowSkill && LooksLikeImportSettingBranchReturn(userMessage, chatHistory))
@@ -520,7 +560,33 @@ A render button click arrives as a user message. If the user picked a row or a f
                     // Any Workflow session that may touch Import JSON/Excel file tasks.
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
                 }
-                else if (workflowOwnedLive && !isWorkflowSkill)
+
+                // Plan Current already on Forms/App Builder (or another Specialist) but Hand-off card missing:
+                // platform re-proposes and STOPs — do not leave the LLM to invent Done while Current stays on Forms.
+                if (isWorkflowSkill
+                    && !LooksLikeAppBuilderBranchReturn(userMessage, chatHistory)
+                    && !LooksLikeNonImportSpecialistBranchReturn(userMessage, chatHistory))
+                {
+                    try
+                    {
+                        var recovered = await AgentPlanRuntimeBL.TryRecoverOutgoingSpecialistHandoffAsync(context)
+                            .ConfigureAwait(false);
+                        if (recovered)
+                        {
+                            runSw.Stop();
+                            AgentLoopLog.Write("RUN_DONE",
+                                "ms=" + runSw.ElapsedMilliseconds + " reason=plan-specialist-handoff-recover");
+                            await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
+                            return;
+                        }
+                    }
+                    catch (Exception swallowed)
+                    {
+                        SwallowLog.Write(swallowed, "plan specialist handoff recover must not fail the run");
+                    }
+                }
+
+                if (workflowOwnedLive && !isWorkflowSkill)
                 {
                     // Workflow already handed Import/App Builder this branch — do leaf work; do not bounce back.
                     if (AgentPlanBL.IsLiveImportSpecialistBranch(skillKey, userMessage, chatHistory))
@@ -1397,6 +1463,24 @@ A render button click arrives as a user message. If the user picked a row or a f
             var window = lower.Substring(idx, Math.Min(80, lower.Length - idx));
             return window.IndexOf("app builder", StringComparison.Ordinal) >= 0
                 || window.IndexOf("app-builder", StringComparison.Ordinal) >= 0;
+        }
+
+        /// <summary>Map "Returned from … (branch complete)" stamp to Specialist SkillKey.</summary>
+        private static string InferReturnedSpecialistSkillKey(string stamp)
+        {
+            if (string.IsNullOrWhiteSpace(stamp)) return null;
+            if (StampIsAppBuilderReturn(stamp)) return "app-builder";
+            if (StampIsImportSettingReturn(stamp)) return AgentPlanBL.ImportSkillKey;
+            var lower = stamp.ToLowerInvariant();
+            var idx = lower.IndexOf("returned from", StringComparison.Ordinal);
+            if (idx < 0) return null;
+            var window = lower.Substring(idx, Math.Min(120, lower.Length - idx));
+            if (window.IndexOf("search", StringComparison.Ordinal) >= 0)
+                return "app-search-view-config";
+            if (window.IndexOf("api provider", StringComparison.Ordinal) >= 0
+                || window.IndexOf("app-api-configurator", StringComparison.Ordinal) >= 0)
+                return "app-api-configurator";
+            return null;
         }
 
         private static bool StampIsImportSettingReturn(string text)
@@ -2318,11 +2402,13 @@ A render button click arrives as a user message. If the user picked a row or a f
         {
             private readonly int _tokenBudget;
             private readonly int _maxIterations;
+            private readonly string _chatSessionKey;
 
-            public GenericAgentPruneFilter(int maxIterations, int tokenBudget = 0)
+            public GenericAgentPruneFilter(int maxIterations, int tokenBudget = 0, string chatSessionKey = null)
             {
                 _maxIterations = maxIterations > 0 ? maxIterations : 40;
                 _tokenBudget   = tokenBudget   > 0 ? tokenBudget   : 120_000;
+                _chatSessionKey = (chatSessionKey ?? "").Trim();
             }
 
             public async Task OnAutoFunctionInvocationAsync(AutoFunctionInvocationContext ctx, Func<AutoFunctionInvocationContext, Task> next)
@@ -2338,6 +2424,43 @@ A render button click arrives as a user message. If the user picked a row or a f
                     "next=TOOL name=" + toolName
                     + " args=" + ToolIoFormatter.ArgsAsOneLine(ctx.Arguments));
                 await next(ctx).ConfigureAwait(false);
+
+                // Hand-off / Return card (or bind that already proposed one): stop the loop —
+                // otherwise the LLM may keep "Reasoning…" forever after the card is on screen.
+                if (AgentHitlBridge.ConsumeEndTurn(_chatSessionKey) || LooksLikeStopAfterTool(toolName, ctx.Result))
+                {
+                    ctx.Terminate = true;
+                    AgentLoopLog.Write("LLM_OUT", "terminate=true after=" + toolName);
+                }
+            }
+
+            static bool LooksLikeStopAfterTool(string toolName, FunctionResult result)
+            {
+                var name = (toolName ?? "").Trim();
+                if (string.Equals(name, "propose_specialist_handoff", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(name, "ProposeSpecialistHandoff", StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                string text = null;
+                try { text = result?.GetValue<string>(); } catch { /* ignore */ }
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    try { text = result?.ToString(); } catch { /* ignore */ }
+                }
+                if (string.IsNullOrWhiteSpace(text)) return false;
+
+                if (text.IndexOf("\"specialistHandoffProposed\":true", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+                if (text.IndexOf("\"alreadyReturned\":true", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+                if (text.IndexOf("\"proposed\":true", StringComparison.OrdinalIgnoreCase) >= 0
+                    && (text.IndexOf("Hand-off card", StringComparison.OrdinalIgnoreCase) >= 0
+                        || text.IndexOf("Return-to-caller", StringComparison.OrdinalIgnoreCase) >= 0
+                        || text.IndexOf("STOP this turn", StringComparison.OrdinalIgnoreCase) >= 0))
+                    return true;
+                if (text.IndexOf("REQUIRED: Hand-off card", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+                return false;
             }
 
             private static void PruneHistory(ChatHistory? history, int tokenBudget)

@@ -515,4 +515,29 @@ public class WorkflowChangeSetTests
         Assert.False(bad.Ok);
         Assert.Contains("ApiTableImportSetting", bad.Error);
     }
+
+    [Fact]
+    public void Add_task_66_allows_scaffold_without_jsonImportSettingId_or_filePath()
+    {
+        var r = WorkflowChangeApplier.Apply(Sample(), Ops(
+            @"[{""op"":""add_task"",""key"":""import_json_task"",""name"":""Import JSON Data"",""actionType"":66}]"));
+        Assert.True(r.Ok, r.Error);
+        var cmd = r.Commands.First(c => WorkflowChangeApplier.IdOf(c) == r.KeyToId["import_json_task"]);
+        Assert.Equal(66, cmd.ActionType);
+        Assert.Null(cmd.ActionAttribute.JsonImportSettingId);
+        Assert.True(string.IsNullOrWhiteSpace(cmd.ActionAttribute.FilePath));
+        Assert.Contains(r.NewTasks, t => t.Key == "import_json_task" && t.ActionType == 66);
+    }
+
+    [Fact]
+    public void Add_task_66_binds_jsonImportSettingId_and_filePath_when_provided()
+    {
+        var opts = new WorkflowChangeOptions { JsonFileTableImportSettingExists = id => id == 12 };
+        var r = WorkflowChangeApplier.Apply(Sample(), Ops(
+            @"[{""op"":""add_task"",""key"":""imp"",""name"":""Import"",""actionType"":66,""jsonImportSettingId"":12,""filePath"":""C:\\data\\a.json""}]"), opts);
+        Assert.True(r.Ok, r.Error);
+        var cmd = r.Commands.First(c => WorkflowChangeApplier.IdOf(c) == r.KeyToId["imp"]);
+        Assert.Equal(12, cmd.ActionAttribute.JsonImportSettingId);
+        Assert.Equal(@"C:\data\a.json", cmd.ActionAttribute.FilePath);
+    }
 }

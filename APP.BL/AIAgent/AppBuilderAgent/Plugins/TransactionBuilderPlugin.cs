@@ -160,6 +160,7 @@ namespace App.BL.AppBuilderAgent.Plugins
             "(lookups, or Import staging managed as List — not Master-Detail Form). " +
             "Unit PK: SQL PK, else InternalKeyId when present. " +
             "If the user/plan needs Master-Detail Form (parent+children), use create_hierarchy_from_tables instead — do not mismatch. " +
+            "On Import staging (JsonImport___*): after List Edit + search, do NOT insert_mockup_data — rows come from Import/Workflow. " +
             "EntityInfo_* browse/nav; FORBIDDEN as Path A Call API peer. " +
             "ONLY for pre-existing tables. NEVER after create_application for the same tables.")]
         public string CreateTransactionFromTable(
@@ -217,6 +218,7 @@ namespace App.BL.AppBuilderAgent.Plugins
             "Create a Master-Detail AppTransaction from existing tables when the user/plan wants Form / parent+children. " +
             "Import staging keys (if present): unit PK=InternalKeyId; child Link=InternalForeginKeyId→parent InternalKeyId (SQL FK optional). " +
             "If the user wants List Edit instead, use create_transaction_from_table — do not mismatch types. " +
+            "On Import staging (JsonImport___*): after TX + search views, do NOT insert_mockup_data — rows come from Import/Workflow. " +
             "Provide master table, childTableNames, optional grandChildMapJson.")]
         public string CreateHierarchyFromTables(
             [AgentParam("Name of the root/master table (the top-level parent)", isRequired: true)]

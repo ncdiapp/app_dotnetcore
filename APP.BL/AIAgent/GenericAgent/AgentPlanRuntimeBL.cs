@@ -260,6 +260,58 @@ namespace App.BL.AIAgent.GenericAgent
             catch { /* non-blocking */ }
         }
 
+        /// <summary>
+        /// Turn-start recovery: plan Current is already a Specialist (e.g. Forms / App Builder)
+        /// but the Hand-off card was never shown or was lost after bind. Re-propose and return true
+        /// so the engine can STOP (do not rely on the LLM to call propose_specialist_handoff).
+        /// </summary>
+        public static async Task<bool> TryRecoverOutgoingSpecialistHandoffAsync(AgentToolContext context)
+        {
+            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
+                return false;
+
+            try
+            {
+                var skill = string.IsNullOrWhiteSpace(context.SkillKey)
+                    ? AgentPlanBL.WorkflowSkillKey
+                    : context.SkillKey.Trim();
+                if (!string.Equals(skill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                    context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
+                var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
+                if (plan == null || !AgentPlanBL.TryGetOutgoingSpecialist(plan, out var nextSkill, out var step))
+                    return false;
+
+                // Import Setting Current is opened by the live-import trunk itself — don't steal that turn.
+                if (string.Equals(nextSkill, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                    || ImportConfigConstants.IsImportConfigKey(nextSkill))
+                    return false;
+
+                int tid = 0;
+                try
+                {
+                    Plugins.WorkflowConfigPlugin.TryResolveWorkflow(context, null, out tid, out _, out _);
+                }
+                catch { /* host may not have a Workflow yet */ }
+
+                var result = await ApplyNextActionAsync(
+                    context,
+                    plan,
+                    tid,
+                    reasonPrefix: "Plan Current is already '"
+                                  + (string.IsNullOrWhiteSpace(step?.Title) ? nextSkill : step.Title.Trim())
+                                  + "' — recovering Hand-off card").ConfigureAwait(false);
+
+                return result != null && result.Value<bool?>("specialistHandoffProposed") == true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         /// <summary>Tool NextStep text from <see cref="AdvanceAfterImportBoundAsync"/> / <see cref="ApplyNextActionAsync"/> result.</summary>
         public static string FormatNextAfterContinue(JObject tc)
         {

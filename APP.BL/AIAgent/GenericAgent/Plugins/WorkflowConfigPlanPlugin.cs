@@ -35,7 +35,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "To CREATE a new Workflow make the FIRST operation create_workflow {name,applicationId?} and omit workflowTransactionId: the new Workflow gets the " +
             "default parameters and a root Composition, and the following operations (add_task with parent omitted = root, ...) configure it in the same plan. " +
             "Tasks are referenced by command id or by the key of an earlier add_task. Operations: " +
-            "create_workflow {name,applicationId?} (first op only) | attach_external {transaction,task,parent?,position?,skip?,continueOnError?,predictValue?} (run a command of ANOTHER Transaction; task = its command id) | detach_external {transaction,task,parent?} | add_task {key,name,actionType(200|42|49|50|205|44|45|43|59|71),parent?,position?,sql?(42),dataTransferSettingId?(required for 43/59),restApiDbImportSettingId?(required for 71),queryParamMappingsJson?/pathParamMappingsJson? (71; {\"referenceid\":-1}=Iteration KEY),skip?,continueOnError?,predictValue?,description?} | " +
+            "create_workflow {name,applicationId?} (first op only) | attach_external {transaction,task,parent?,position?,skip?,continueOnError?,predictValue?} (run a command of ANOTHER Transaction; task = its command id) | detach_external {transaction,task,parent?} | add_task {key,name,actionType(200|42|49|50|205|44|45|43|59|71|66|76),parent?,position?,sql?(42),dataTransferSettingId?(required for 43/59),restApiDbImportSettingId?(required for 71),jsonImportSettingId?/filePath? (optional for 66/76 — scaffold first, bind after Import Setting return),queryParamMappingsJson?/pathParamMappingsJson? (71; {\"referenceid\":-1}=Iteration KEY),skip?,continueOnError?,predictValue?,description?} | " +
             "attach_task {task,parent?,position?,skip?,continueOnError?,predictValue?} (re-attach an existing/orphan command) | " +
             "detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | " +
             "set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name} | " +
@@ -96,7 +96,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 var before = WorkflowValidator.Validate(commands, WorkflowConfigPlugin.ResolveExternalCommands);
                 var after = WorkflowValidator.Validate(simulated, WorkflowConfigPlugin.ResolveExternalCommands);
-                var introduced = IntroducedErrors(before, after);
+                var introduced = IntroducedErrors(before, after, change);
                 if (introduced.Count > 0)
                     return ApiIntegrationConfigBL.Fail("PLAN_WOULD_BREAK_WORKFLOW: after these changes the Workflow would have new validation errors: " +
                         string.Join(" | ", introduced.Take(5).Select(i => $"[{i.Code}] {i.Message}")) + ". Fix the operations (for example give every Execute SQL task its SQL) and plan again.");
@@ -208,16 +208,19 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (!ok) return ApiIntegrationConfigBL.Fail(pubErr ?? "Publish to Workflow Automation menu failed.");
 
                 await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
+                await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
 
                 object trunkContinue = null;
-                var next = "Call request_workflow_reload. Sidebar should show the Workflow under Workflow Automation. ";
+                string next;
                 if (IsWorkflowImportFullyBound(tid))
                 {
                     trunkContinue = await AgentPlanRuntimeBL.AdvanceAfterImportBoundAsync(context, tid).ConfigureAwait(false);
-                    next += AgentPlanRuntimeBL.FormatNextAfterContinue(trunkContinue as JObject);
+                    next = "Sidebar should show the Workflow under Workflow Automation. "
+                           + BuildNextAfterImportBind(trunkContinue as JObject, publishedMenu: true);
                 }
                 else
-                    next += "Continue the remaining agent plan steps (whatever the plan lists next — not hard-wired).";
+                    next = "Sidebar should show the Workflow under Workflow Automation. "
+                           + "Continue the remaining agent plan steps (whatever the plan lists next — not hard-wired).";
 
                 return ApiIntegrationConfigBL.Ok(new
                 {
@@ -455,10 +458,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                             await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
 
                         var trunkContinueNoChange = await AgentPlanRuntimeBL.AdvanceAfterImportBoundAsync(context, tid).ConfigureAwait(false);
-                        var next0 = "Import bind/FilePath already set. Call request_workflow_reload. ";
-                        if (publishedMenuNoChange != null)
-                            next0 += "Platform published under Workflow Automation (Add To Main Menu). ";
-                        next0 += AgentPlanRuntimeBL.FormatNextAfterContinue(trunkContinueNoChange as JObject);
+                        await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
+                        var next0 = BuildNextAfterImportBind(trunkContinueNoChange as JObject, publishedMenuNoChange != null);
 
                         return ApiIntegrationConfigBL.Ok(new
                         {
@@ -592,18 +593,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                     // Advance trunk off Bind; next action follows the plan (AgentPlanRuntimeBL).
                     trunkContinue = await AgentPlanRuntimeBL.AdvanceAfterImportBoundAsync(context, tid).ConfigureAwait(false);
+                    await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
                 }
 
                 string next;
                 if (autoBindImportSetting || trunkContinue != null)
-                {
-                    next = "Import bind/FilePath applied. Call request_workflow_reload. ";
-                    if (publishedMenu != null)
-                        next += "Platform published under Workflow Automation (Add To Main Menu). ";
-                    next += AgentPlanRuntimeBL.FormatNextAfterContinue(trunkContinue as JObject);
-                }
+                    next = BuildNextAfterImportBind(trunkContinue as JObject, publishedMenu != null);
                 else
-                    next = "Call request_workflow_reload once, then tell the user what changed. Use workflow_validate if asked.";
+                {
+                    await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
+                    next = "Editor reload requested. Tell the user what changed. Use workflow_validate if asked.";
+                }
 
                 return ApiIntegrationConfigBL.Ok(new
                 {
@@ -829,6 +829,47 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             {
                 /* non-blocking — menu appears on next refresh */
             }
+        }
+
+        /// <summary>
+        /// Host reload without telling the LLM to call request_workflow_reload (that popup
+        /// steals focus from the App Builder Hand-off card after Import bind).
+        /// </summary>
+        static async Task TryRequestWorkflowReloadAsync(AgentToolContext context)
+        {
+            var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
+            if (callbacks?.OnHostTool == null) return;
+            try
+            {
+                await callbacks.OnHostTool(new FormHostToolEvent
+                {
+                    RequestId = Guid.NewGuid().ToString("N"),
+                    ToolName = "request_workflow_reload",
+                    ArgsJson = "{}"
+                }).ConfigureAwait(false);
+            }
+            catch
+            {
+                /* non-blocking — editor may still be stale until next manual reload */
+            }
+        }
+
+        /// <summary>
+        /// After Import bind: Hand-off / plan next first. Do NOT instruct the model to call
+        /// request_workflow_reload — platform already requested host reload.
+        /// </summary>
+        static string BuildNextAfterImportBind(JObject trunkContinue, bool publishedMenu)
+        {
+            var next = AgentPlanRuntimeBL.FormatNextAfterContinue(trunkContinue);
+            if (string.IsNullOrWhiteSpace(next))
+                next = "Follow the remaining agent plan steps.";
+            if (publishedMenu)
+                next = "Platform published under Workflow Automation (Add To Main Menu). " + next;
+            // When Hand-off was shown, do not also ask for reload — that popup buries the card.
+            if (trunkContinue?.Value<bool?>("specialistHandoffProposed") == true
+                || !string.IsNullOrWhiteSpace(trunkContinue?.Value<string>("nextSkillKey")))
+                return next.Trim();
+            return ("Editor reload requested. " + next).Trim();
         }
 
         /// <summary>
@@ -1851,10 +1892,26 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             return row;
         }
 
-        private static List<WorkflowIssue> IntroducedErrors(IList<WorkflowIssue> before, IList<WorkflowIssue> after)
+        private static List<WorkflowIssue> IntroducedErrors(
+            IList<WorkflowIssue> before,
+            IList<WorkflowIssue> after,
+            WorkflowChangeResult change = null)
         {
             var known = new HashSet<string>(before.Where(i => i.Severity == "error").Select(Key));
-            return after.Where(i => i.Severity == "error" && !known.Contains(Key(i))).ToList();
+            var newImportIds = new HashSet<int>();
+            if (change?.NewTasks != null)
+            {
+                foreach (var t in change.NewTasks)
+                {
+                    if (t != null && WorkflowValidator.IsLiveImportDeferredBindActionType(t.ActionType))
+                        newImportIds.Add(t.TempId);
+                }
+            }
+            return after
+                .Where(i => i.Severity == "error"
+                            && !known.Contains(Key(i))
+                            && !WorkflowValidator.IsDeferredImportScaffoldError(i, newImportIds))
+                .ToList();
         }
 
         private static string Key(WorkflowIssue i) => i.Code + "#" + i.CommandId + "#" + i.OwnerTransactionId;
@@ -1877,6 +1934,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 n.Add($"{change.NewParams.Count} new temp parameter(s) will be created (text, no database column); they exist only while the Workflow runs and do not add a table column.");
             if (change.RemovedParamIds.Count > 0)
                 n.Add($"{change.RemovedParamIds.Count} parameter(s) will be permanently deleted. References in this Workflow's own commands were checked and none exist; use in OTHER Workflows, Data Transfer / API mappings and Windows Scheduler settings is NOT checked.");
+            if (change.NewTasks != null
+                && change.NewTasks.Any(t => t != null
+                    && WorkflowValidator.IsLiveImportDeferredBindActionType(t.ActionType)
+                    && (!t.JsonImportSettingId.HasValue || t.JsonImportSettingId.Value <= 0
+                        || string.IsNullOrWhiteSpace(t.FilePath))))
+            {
+                n.Add("Import task(s) are scaffolded without JsonImportSettingId and/or FilePath — that is OK for live-import. "
+                      + "After Import Setting returns, bind with workflow_config_one_task (jsonImportSettingId / filePath); do not invent paths.");
+            }
             n.Add("Applying changes the saved Workflow definition only. It does not run the Workflow.");
             return n;
         }
