@@ -13,6 +13,7 @@ import { useAlertConfirm } from '../common/AlertConfirmProvider';
 import { genericAgentSvc } from '../../webapi/genericAgentSvc';
 import { FORM_CONFIG_SKILL_KEY, buildFormConfigContext } from '../formMgt/FormAgent/formConfigHost';
 import AgentUiChatHost from './AgentUiChatHost';
+import { clearCallerStash, consumeOpenFromCaller } from './agentUiOpenHandoff';
 import {
   consumeWorkflowConfigChatHandoff,
   peekWorkflowConfigChatHandoff,
@@ -260,17 +261,38 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
         }
 
         // Fresh dock (no continue handoff): clear then Ensure empty/new session.
+        // Cross-agent open stamps caller when agentUiOpenHandoff was set by the opener.
         if (!cancelled) {
           setChatKey(null);
           setAutoContinueMessage(null);
         }
+        const open = consumeOpenFromCaller();
+        const callerOpts = open.caller?.sessionKey
+          ? {
+              callerSessionKey: open.caller.sessionKey,
+              callerSkillKey: open.caller.skillKey,
+            }
+          : undefined;
         const key =
           props.kind === 'search'
-            ? await genericAgentSvc.EnsureSearchViewConfigChat(props.searchId, props.scope)
+            ? await genericAgentSvc.EnsureSearchViewConfigChat(props.searchId, props.scope, callerOpts)
             : props.kind === 'workflow'
-              ? await genericAgentSvc.EnsureWorkflowConfigChat(props.workflowTransactionId, props.scope)
-              : await genericAgentSvc.EnsureFormConfigChat(props.transactionId, props.scope);
-        if (!cancelled) setChatKey(key);
+              ? await genericAgentSvc.EnsureWorkflowConfigChat(
+                  props.workflowTransactionId,
+                  props.scope,
+                  undefined,
+                  callerOpts,
+                )
+              : await genericAgentSvc.EnsureFormConfigChat(props.transactionId, props.scope, callerOpts);
+        if (!cancelled) {
+          clearCallerStash();
+          setChatKey(key);
+          if (open.fromOtherAgent && open.autoContinue) {
+            setAutoContinueMessage(
+              'Editor opened from caller Agent. Finish this branch, then propose_specialist_handoff(returnToCaller=true). STOP for the Return card.',
+            );
+          }
+        }
       } catch (e: any) {
         if (!cancelled) setError(e?.message || 'Could not open Configurator chat.');
       }

@@ -8,6 +8,7 @@ import { useApiServerRoot } from '../../redux/hooks/useApiServerRoot';
 import { useAlertConfirm } from '../common/AlertConfirmProvider';
 import { genericAgentSvc } from '../../webapi/genericAgentSvc';
 import AgentUiChatHost from './AgentUiChatHost';
+import { clearCallerStash, consumeOpenFromCaller } from './agentUiOpenHandoff';
 
 export const API_PROVIDER_CONFIG_SKILL_KEY = 'app-api-configurator';
 
@@ -64,8 +65,20 @@ const ApiProviderConfiguratorDock: React.FC<ApiProviderConfiguratorDockProps> = 
     setError(null);
     (async () => {
       try {
-        const key = await genericAgentSvc.EnsureApiProviderConfigChat(props.scope);
-        if (!cancelled) setChatKey(key);
+        const open = consumeOpenFromCaller();
+        const key = await genericAgentSvc.EnsureApiProviderConfigChat(
+          props.scope,
+          open.caller?.sessionKey
+            ? {
+                callerSessionKey: open.caller.sessionKey,
+                callerSkillKey: open.caller.skillKey,
+              }
+            : undefined,
+        );
+        if (!cancelled) {
+          clearCallerStash();
+          setChatKey(key);
+        }
       } catch (e: any) {
         if (!cancelled) setError(e?.message || 'Could not open API Provider Configurator chat.');
       }

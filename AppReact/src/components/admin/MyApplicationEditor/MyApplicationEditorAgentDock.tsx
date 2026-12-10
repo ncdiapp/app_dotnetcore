@@ -8,6 +8,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTheme } from '../../../redux/hooks/useTheme';
 import AgentUiChatHost from '../../aiskill/AgentUiChatHost';
+import { clearCallerStash, consumeOpenFromCaller } from '../../aiskill/agentUiOpenHandoff';
 import { genericAgentSvc } from '../../../webapi/genericAgentSvc';
 
 export type EditorAgentFocus =
@@ -90,18 +91,37 @@ const MyApplicationEditorAgentDock: React.FC<MyApplicationEditorAgentDockProps> 
 
     (async () => {
       try {
+        const open = consumeOpenFromCaller();
+        const callerOpts = open.caller?.sessionKey
+          ? {
+              callerSessionKey: open.caller.sessionKey,
+              callerSkillKey: open.caller.skillKey,
+            }
+          : undefined;
         let key = '';
         if (route.skillKey === SKILL.configurator && (focus?.kind === 'transaction' || focus?.kind === 'template')) {
-          key = await genericAgentSvc.EnsureFormConfigChat(focus.transactionId, `editor:app:${saasApplicationId}`);
+          key = await genericAgentSvc.EnsureFormConfigChat(
+            focus.transactionId,
+            `editor:app:${saasApplicationId}`,
+            callerOpts,
+          );
         } else if (route.skillKey === SKILL.searchViewConfig && focus?.kind === 'search') {
-          key = await genericAgentSvc.EnsureSearchViewConfigChat(focus.searchId, `editor:app:${saasApplicationId}`);
+          key = await genericAgentSvc.EnsureSearchViewConfigChat(
+            focus.searchId,
+            `editor:app:${saasApplicationId}`,
+            callerOpts,
+          );
         } else {
           key = await genericAgentSvc.EnsureAppBuilderEditorChat(
             saasApplicationId,
-            `editor:app:${saasApplicationId}`
+            `editor:app:${saasApplicationId}`,
+            callerOpts,
           );
         }
-        if (!cancelled) setChatKey(key);
+        if (!cancelled) {
+          clearCallerStash();
+          setChatKey(key);
+        }
       } catch (e: any) {
         if (!cancelled) setError(e?.message || 'Could not open editor agent chat.');
       }

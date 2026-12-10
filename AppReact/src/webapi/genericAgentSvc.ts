@@ -333,6 +333,24 @@ export interface GenericAgentEventHandlers {
 
 const BASE = `${endpoints.BASE_URL}/webapi/GenericAgent`;
 
+/** Cross-agent editor open: stamp caller so leaf can returnToCaller. */
+export type EnsureChatCallerOpts = {
+    callerSessionKey?: string | null;
+    callerSkillKey?: string | null;
+    sessionKeyToStamp?: string | null;
+};
+
+function callerLinkBody(opts?: EnsureChatCallerOpts): Record<string, string> {
+    const body: Record<string, string> = {};
+    const session = (opts?.callerSessionKey || '').trim();
+    const skill = (opts?.callerSkillKey || '').trim();
+    const stamp = (opts?.sessionKeyToStamp || '').trim();
+    if (session) body.CallerSessionKey = session;
+    if (skill) body.CallerSkillKey = skill;
+    if (stamp) body.SessionKeyToStamp = stamp;
+    return body;
+}
+
 class GenericAgentService {
     private pollTimer: ReturnType<typeof setInterval> | null = null;
     private activeHandlers: GenericAgentEventHandlers | null = null;
@@ -424,11 +442,19 @@ class GenericAgentService {
         return String(data?.Object || '');
     }
 
-    async EnsureFormConfigChat(transactionId: number, scope: string): Promise<string> {
+    async EnsureFormConfigChat(
+        transactionId: number,
+        scope: string,
+        opts?: EnsureChatCallerOpts,
+    ): Promise<string> {
         const res = await fetch(`${BASE}/EnsureFormConfigChat`, {
             method: 'POST',
             headers: getHeaders(),
-            body: JSON.stringify({ TransactionId: transactionId, Scope: scope }),
+            body: JSON.stringify({
+                TransactionId: transactionId,
+                Scope: scope,
+                ...callerLinkBody(opts),
+            }),
         });
         const data = await res.json();
         if (!res.ok || data?.ValidationResult?.IsValid === false) {
@@ -442,6 +468,7 @@ class GenericAgentService {
         workflowTransactionId: number,
         scope: string,
         sourceSessionKey?: string | null,
+        opts?: EnsureChatCallerOpts,
     ): Promise<string> {
         const res = await fetch(`${BASE}/EnsureWorkflowConfigChat`, {
             method: 'POST',
@@ -450,6 +477,7 @@ class GenericAgentService {
                 TransactionId: workflowTransactionId,
                 Scope: scope,
                 SourceSessionKey: (sourceSessionKey || '').trim() || undefined,
+                ...callerLinkBody(opts),
             }),
         });
         const data = await res.json();
@@ -459,11 +487,19 @@ class GenericAgentService {
         }
         return String(data?.Object || '');
     }
-    async EnsureSearchViewConfigChat(searchId: number, scope: string): Promise<string> {
+    async EnsureSearchViewConfigChat(
+        searchId: number,
+        scope: string,
+        opts?: EnsureChatCallerOpts,
+    ): Promise<string> {
         const res = await fetch(`${BASE}/EnsureSearchViewConfigChat`, {
             method: 'POST',
             headers: getHeaders(),
-            body: JSON.stringify({ SearchId: searchId, Scope: scope }),
+            body: JSON.stringify({
+                SearchId: searchId,
+                Scope: scope,
+                ...callerLinkBody(opts),
+            }),
         });
         const data = await res.json();
         if (!res.ok || data?.ValidationResult?.IsValid === false) {
@@ -473,11 +509,17 @@ class GenericAgentService {
         return String(data?.Object || '');
     }
 
-    async EnsureApiProviderConfigChat(scope: string): Promise<string> {
+    async EnsureApiProviderConfigChat(
+        scope: string,
+        opts?: EnsureChatCallerOpts,
+    ): Promise<string> {
         const res = await fetch(`${BASE}/EnsureApiProviderConfigChat`, {
             method: 'POST',
             headers: getHeaders(),
-            body: JSON.stringify({ Scope: scope }),
+            body: JSON.stringify({
+                Scope: scope,
+                ...callerLinkBody(opts),
+            }),
         });
         const data = await res.json();
         if (!res.ok || data?.ValidationResult?.IsValid === false) {
@@ -487,11 +529,17 @@ class GenericAgentService {
         return String(data?.Object || '');
     }
 
-    async EnsureImportConfigChat(scope: string): Promise<string> {
+    async EnsureImportConfigChat(
+        scope: string,
+        opts?: EnsureChatCallerOpts,
+    ): Promise<string> {
         const res = await fetch(`${BASE}/EnsureImportConfigChat`, {
             method: 'POST',
             headers: getHeaders(),
-            body: JSON.stringify({ Scope: scope }),
+            body: JSON.stringify({
+                Scope: scope,
+                ...callerLinkBody(opts),
+            }),
         });
         const data = await res.json();
         if (!res.ok || data?.ValidationResult?.IsValid === false) {
@@ -501,11 +549,19 @@ class GenericAgentService {
         return String(data?.Object || '');
     }
 
-    async EnsureAppBuilderEditorChat(saasApplicationId: number, scope: string): Promise<string> {
+    async EnsureAppBuilderEditorChat(
+        saasApplicationId: number,
+        scope: string,
+        opts?: EnsureChatCallerOpts,
+    ): Promise<string> {
         const res = await fetch(`${BASE}/EnsureAppBuilderEditorChat`, {
             method: 'POST',
             headers: getHeaders(),
-            body: JSON.stringify({ SaasApplicationId: saasApplicationId, Scope: scope }),
+            body: JSON.stringify({
+                SaasApplicationId: saasApplicationId,
+                Scope: scope,
+                ...callerLinkBody(opts),
+            }),
         });
         const data = await res.json();
         if (!res.ok || data?.ValidationResult?.IsValid === false) {

@@ -291,9 +291,129 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         /// <summary>
-        /// Caller identity is stamped on the first Hand-off seed message (sourceAgent / sourceSessionKey).
-        /// Skips branch-return stamps (Returned from Import Setting …) so a completed leaf is never
-        /// mistaken for the trunk caller — otherwise Workflow → App Builder can show Import Setting.
+        /// Any agent opened another agent's editor UI without a full Specialist Hand-off —
+        /// stamp caller so <see cref="TryResolveCaller"/> / returnToCaller works.
+        /// No-op when a real (non-branchReturn) sourceSessionKey is already present.
+        /// </summary>
+        public static bool StampChatOpenedFromCaller(
+            string targetSessionKey,
+            string targetSkillKey,
+            int userId,
+            int dataSourceId,
+            string callerSessionKey,
+            string callerSkillKey,
+            string seedHint = null)
+        {
+            var targetKey = (targetSessionKey ?? "").Trim();
+            var targetSkill = (targetSkillKey ?? "").Trim();
+            var callerKey = (callerSessionKey ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(targetKey)
+                || string.IsNullOrWhiteSpace(targetSkill)
+                || string.IsNullOrWhiteSpace(callerKey))
+                return false;
+            if (userId <= 0 || dataSourceId <= 0)
+                return false;
+
+            try
+            {
+                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                    targetKey, targetSkill, userId, dataSourceId);
+                if (TryFindCallerInMessages(detail?.Messages, out _, out _, out _))
+                    return false; // already linked to a trunk caller
+
+                var skill = NormalizeCallerSkillKey(callerSkillKey);
+                if (string.IsNullOrWhiteSpace(skill))
+                    skill = AgentPlanBL.WorkflowSkillKey;
+                var label = ResolveCallerLabel(dataSourceId, skill, callerSkillKey);
+                var sourceAgentCode = GeneralAgentConstants.IsGeneralAgentKey(skill)
+                    ? "UniversalAgent"
+                    : skill;
+                var hint = (seedHint ?? "").Trim();
+                var content =
+                    "Opened from " + label + " via editor UI.\n"
+                    + (string.IsNullOrWhiteSpace(hint) ? "" : hint + "\n")
+                    + "This chat is a caller branch (sourceSessionKey stamped). "
+                    + "When THIS branch is done: REQUIRED propose_specialist_handoff(returnToCaller=true, "
+                    + "reason=branch complete, seedGoal=outcomes + remaining Original trunk). "
+                    + "STOP for the Return card. Do not invent unrelated Specialists on this leaf.";
+
+                AppGenericAgentSessionBL.AppendMessage(
+                    targetKey,
+                    targetSkill,
+                    userId,
+                    dataSourceId,
+                    new JObject
+                    {
+                        ["role"] = "user",
+                        ["content"] = content,
+                        ["sourceAgent"] = sourceAgentCode,
+                        ["sourceSessionKey"] = callerKey,
+                        ["openedFromEditor"] = true
+                    });
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Import Setting editor open — thin wrapper over <see cref="StampChatOpenedFromCaller"/>.</summary>
+        public static bool StampImportChatOpenedFromCaller(
+            string importSessionKey,
+            int userId,
+            int dataSourceId,
+            string callerSessionKey,
+            string callerSkillKey)
+        {
+            return StampChatOpenedFromCaller(
+                importSessionKey,
+                ImportConfigConstants.SkillKey,
+                userId,
+                dataSourceId,
+                callerSessionKey,
+                callerSkillKey,
+                "Finish mapping → import_cfg_ensure_tables (optional Import/Preview) before Return.");
+        }
+
+        /// <summary>
+        /// Earliest non-branchReturn sourceSessionKey in messages (hand-off or editor-open stamp).
+        /// Skips branch-return stamps so a completed leaf is never mistaken for the trunk caller.
+        /// </summary>
+        internal static bool TryFindCallerInMessages(
+            System.Collections.Generic.IList<JObject> messages,
+            out string sourceSkillKey,
+            out string sourceSessionKey,
+            out string rawAgent)
+        {
+            sourceSkillKey = "";
+            sourceSessionKey = "";
+            rawAgent = "";
+            if (messages == null || messages.Count == 0)
+                return false;
+
+            foreach (var m in messages)
+            {
+                if (m == null) continue;
+                var sess = (m.Value<string>("sourceSessionKey") ?? m.Value<string>("SourceSessionKey") ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(sess)) continue;
+                var isBranchReturn = m.Value<bool?>("branchReturn") == true
+                    || m.Value<bool?>("BranchReturn") == true;
+                if (isBranchReturn) continue;
+
+                // openedFromEditor is a real caller stamp — never treat as branchReturn.
+                var agent = (m.Value<string>("sourceAgent") ?? m.Value<string>("SourceAgent") ?? "").Trim();
+                sourceSessionKey = sess;
+                rawAgent = agent;
+                sourceSkillKey = NormalizeCallerSkillKey(agent);
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Caller identity is stamped on the first Hand-off / editor-open seed message
+        /// (sourceAgent / sourceSessionKey).
         /// </summary>
         internal static bool TryResolveCaller(
             AgentToolContext context,
@@ -315,29 +435,10 @@ namespace App.BL.AIAgent.GenericAgent
 
             var detail = AppGenericAgentSessionBL.LoadBySessionKey(
                 context.ChatSessionKey.Trim(), skill, userId, dsId);
-            var messages = detail?.Messages;
-            if (messages == null || messages.Count == 0)
+            if (!TryFindCallerInMessages(detail?.Messages, out sourceSkillKey, out sourceSessionKey, out var rawAgent))
                 return false;
-
-            // Prefer the earliest real hand-off opener; NEVER use branchReturn stamps as caller.
-            // After Import Setting returns, those stamps point at Import — treating them as caller
-            // makes Workflow show "Return to Import Setting" instead of binding the Import task.
-            foreach (var m in messages)
-            {
-                if (m == null) continue;
-                var sess = (m.Value<string>("sourceSessionKey") ?? m.Value<string>("SourceSessionKey") ?? "").Trim();
-                if (string.IsNullOrWhiteSpace(sess)) continue;
-                var isBranchReturn = m.Value<bool?>("branchReturn") == true
-                    || m.Value<bool?>("BranchReturn") == true;
-                if (isBranchReturn) continue;
-
-                var agent = (m.Value<string>("sourceAgent") ?? m.Value<string>("SourceAgent") ?? "").Trim();
-                sourceSessionKey = sess;
-                sourceSkillKey = NormalizeCallerSkillKey(agent);
-                sourceLabel = ResolveCallerLabel(dsId, sourceSkillKey, agent);
-                return true;
-            }
-            return false;
+            sourceLabel = ResolveCallerLabel(dsId, sourceSkillKey, rawAgent);
+            return true;
         }
 
         internal static string NormalizeCallerSkillKey(string sourceAgent)

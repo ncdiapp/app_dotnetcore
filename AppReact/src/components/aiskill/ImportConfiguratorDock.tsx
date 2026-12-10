@@ -12,9 +12,12 @@ import { genericAgentSvc } from '../../webapi/genericAgentSvc';
 import AppFilePickOrUploadDialog from '../common/AppFilePickOrUploadDialog';
 import AgentUiChatHost from './AgentUiChatHost';
 import {
-  consumeImportConfigChatHandoff,
-  stashImportConfigChatHandoff,
-} from './importConfigChatHandoff';
+  clearCallerStash,
+  consumeOpenFromCaller,
+  stashOpenFromCaller,
+  type AgentUiCaller,
+} from './agentUiOpenHandoff';
+import { stashImportConfigChatHandoff } from './importConfigChatHandoff';
 
 export const IMPORT_CONFIG_SKILL_KEY = 'app-import-configurator';
 
@@ -114,37 +117,70 @@ const ImportConfiguratorDock: React.FC<ImportConfiguratorDockProps> = (props) =>
 
   useEffect(() => {
     let cancelled = false;
+    /** If Strict Mode / dep re-run cancels before apply, put cross-agent open back. */
+    let consumedFreshOpen = false;
+    let appliedFreshOpen = false;
+    let pendingCaller: AgentUiCaller | null = null;
     setChatKey(null);
     setError(null);
     setAutoContinueMessage(null);
     setAutoContinueOnlyIfEmpty(false);
     (async () => {
       try {
-        // Inherit prior list chat: route param first, then sessionStorage handoff from import_cfg_open.
         const fromProp = (props.continueChatKey || '').trim();
-        const handoff = consumeImportConfigChatHandoff();
-        const continued = fromProp || (handoff.chatKey || '').trim();
+        const open = consumeOpenFromCaller();
+        if (open.fromOtherAgent && open.autoContinue) consumedFreshOpen = true;
+        pendingCaller = open.caller;
+
+        const continued = fromProp || (open.continueChatKey || '').trim();
         if (continued) {
+          if (pendingCaller?.sessionKey) {
+            try {
+              await genericAgentSvc.EnsureImportConfigChat(props.scope, {
+                callerSessionKey: pendingCaller.sessionKey,
+                callerSkillKey: pendingCaller.skillKey,
+                sessionKeyToStamp: continued,
+              });
+            } catch {
+              /* stamp best-effort */
+            }
+          }
           if (!cancelled) {
+            clearCallerStash();
+            pendingCaller = null;
             setChatKey(continued);
-            // Agent-opened editor: keep proposing mapping plans in this dock.
-            if (fromProp || handoff.autoContinue) {
+            if (fromProp || open.autoContinue) {
               setAutoContinueMessage(EDITOR_AUTO_CONTINUE);
               setAutoContinueOnlyIfEmpty(false);
             }
+            if (open.fromOtherAgent && open.autoContinue) appliedFreshOpen = true;
           }
           return;
         }
-        const key = await genericAgentSvc.EnsureImportConfigChat(props.scope);
-        // Do NOT auto-open File MGT upload on mere page open — wait for user
-        // ("+ New from JSON sample" / chat request / Workflow handoff create).
-        if (!cancelled) setChatKey(key);
+        // Cross-agent open — new Import chat + caller stamp for Return.
+        const key = await genericAgentSvc.EnsureImportConfigChat(props.scope, {
+          callerSessionKey: pendingCaller?.sessionKey,
+          callerSkillKey: pendingCaller?.skillKey,
+        });
+        if (!cancelled) {
+          clearCallerStash();
+          pendingCaller = null;
+          setChatKey(key);
+          if (open.fromOtherAgent && open.autoContinue) {
+            setAutoContinueMessage(EDITOR_AUTO_CONTINUE);
+            setAutoContinueOnlyIfEmpty(false);
+            appliedFreshOpen = true;
+          }
+        }
       } catch (e: any) {
         if (!cancelled) setError(e?.message || 'Could not open Import Setting Configurator chat.');
       }
     })();
     return () => {
       cancelled = true;
+      if (consumedFreshOpen && !appliedFreshOpen) {
+        stashOpenFromCaller(true, pendingCaller);
+      }
     };
   }, [
     props.scope,

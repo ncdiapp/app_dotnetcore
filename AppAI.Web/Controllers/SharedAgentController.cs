@@ -600,6 +600,9 @@ public class SharedAgentController : SecureBaseController
             try { GenericAgentFileBL.EnsureRoot(key, companyId, FormConfigConstants.SkillKey); }
             catch { /* seed sync must not block opening Configurator */ }
         }
+        TryStampCallerAfterEnsure(
+            key, FormConfigConstants.SkillKey, userId, ai.DataSourceId,
+            request.CallerSessionKey, request.CallerSkillKey, request.SessionKeyToStamp);
         result.Object = key;
         return result;
     }
@@ -646,6 +649,9 @@ public class SharedAgentController : SecureBaseController
             SessionBL.CopyMessagesIfTargetShorter(
                 sourceKey, key, WorkflowConfigConstants.SkillKey, userId, ai.DataSourceId);
         }
+        TryStampCallerAfterEnsure(
+            key, WorkflowConfigConstants.SkillKey, userId, ai.DataSourceId,
+            request.CallerSessionKey, request.CallerSkillKey, request.SessionKeyToStamp);
         result.Object = key;
         return result;
     }
@@ -683,6 +689,9 @@ public class SharedAgentController : SecureBaseController
             try { GenericAgentFileBL.EnsureRoot(key, companyId, SearchViewConfigConstants.SkillKey); }
             catch { /* seed sync must not block opening Configurator */ }
         }
+        TryStampCallerAfterEnsure(
+            key, SearchViewConfigConstants.SkillKey, userId, ai.DataSourceId,
+            request.CallerSessionKey, request.CallerSkillKey, request.SessionKeyToStamp);
         result.Object = key;
         return result;
     }
@@ -720,6 +729,9 @@ public class SharedAgentController : SecureBaseController
             try { GenericAgentFileBL.EnsureRoot(key, companyId, ApiProviderConfigConstants.SkillKey); }
             catch { /* seed sync must not block opening Configurator */ }
         }
+        TryStampCallerAfterEnsure(
+            key, ApiProviderConfigConstants.SkillKey, userId, ai.DataSourceId,
+            request.CallerSessionKey, request.CallerSkillKey, request.SessionKeyToStamp);
         result.Object = key;
         return result;
     }
@@ -757,6 +769,10 @@ public class SharedAgentController : SecureBaseController
             try { GenericAgentFileBL.EnsureRoot(key, companyId, ImportConfigConstants.SkillKey); }
             catch { /* seed sync must not block opening Configurator */ }
         }
+        TryStampCallerAfterEnsure(
+            key, ImportConfigConstants.SkillKey, userId, ai.DataSourceId,
+            request.CallerSessionKey, request.CallerSkillKey, request.SessionKeyToStamp,
+            "Finish mapping → import_cfg_ensure_tables (optional Import/Preview) before Return.");
         result.Object = key;
         return result;
     }
@@ -794,6 +810,9 @@ public class SharedAgentController : SecureBaseController
             try { GenericAgentFileBL.EnsureRoot(key, companyId, AppBuilderEditorConstants.SkillKey); }
             catch { /* seed sync must not block opening editor agent */ }
         }
+        TryStampCallerAfterEnsure(
+            key, AppBuilderEditorConstants.SkillKey, userId, ai.DataSourceId,
+            request.CallerSessionKey, request.CallerSkillKey, request.SessionKeyToStamp);
         result.Object = key;
         return result;
     }
@@ -1986,6 +2005,42 @@ public class SharedAgentController : SecureBaseController
             return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// Cross-agent editor open: stamp caller on the target Ensure*Chat session so returnToCaller works.
+    /// </summary>
+    private static void TryStampCallerAfterEnsure(
+        string ensuredKey,
+        string targetSkillKey,
+        int userId,
+        int dataSourceId,
+        string callerSessionKey,
+        string callerSkillKey,
+        string sessionKeyToStamp,
+        string seedHint = null)
+    {
+        var callerSession = (callerSessionKey ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(callerSession))
+            return;
+        try
+        {
+            var stampKey = (sessionKeyToStamp ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(stampKey))
+                stampKey = ensuredKey;
+            SpecialistHandoffPlugin.StampChatOpenedFromCaller(
+                stampKey,
+                targetSkillKey,
+                userId,
+                dataSourceId,
+                callerSession,
+                callerSkillKey,
+                seedHint);
+        }
+        catch
+        {
+            /* stamp must not block opening Configurator */
+        }
     }
 }
 

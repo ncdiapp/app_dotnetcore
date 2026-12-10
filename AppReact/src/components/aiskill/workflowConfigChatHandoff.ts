@@ -8,6 +8,8 @@ const AT = 'workflowConfig.continueAt';
 const AUTO = 'workflowConfig.autoContinue';
 const TTL_MS = 5 * 60 * 1000;
 
+export const WORKFLOW_CONFIG_HANDOFF_EVENT = 'workflowConfigHandoff';
+
 export function stashWorkflowConfigChatHandoff(chatSessionKey: string, autoContinue = true): void {
   const key = (chatSessionKey || '').trim();
   if (!key) return;
@@ -15,6 +17,11 @@ export function stashWorkflowConfigChatHandoff(chatSessionKey: string, autoConti
     sessionStorage.setItem(KEY, key);
     sessionStorage.setItem(AT, String(Date.now()));
     sessionStorage.setItem(AUTO, autoContinue ? '1' : '0');
+    try {
+      window.dispatchEvent(new CustomEvent(WORKFLOW_CONFIG_HANDOFF_EVENT));
+    } catch {
+      /* ignore */
+    }
   } catch {
     /* private mode / quota */
   }

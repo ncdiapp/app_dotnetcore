@@ -30,7 +30,7 @@ import { GENERAL_AGENT_KEY, HANDOFF_CONFIRM_CONTEXT_KEY, isGeneralAgentKey, STAY
 import { FormAgentResultSlotContext, FormGroupDockSlotContext, formGroupDockShowsNav } from '../formMgt/FormAgent/formGroupDock';
 import { MicButton } from '../common/MicButton';
 import AppFilePickOrUploadDialog from '../common/AppFilePickOrUploadDialog';
-import { stashImportConfigChatHandoff } from './importConfigChatHandoff';
+import { stashBeforeOpenTargetUi } from './agentUiOpenHandoff';
 import { stashWorkflowConfigChatHandoff } from './workflowConfigChatHandoff';
 import { refreshUserTreeMenu } from '../../helper/userMenuHelper';
 import { store } from '../../redux/store';
@@ -892,9 +892,26 @@ const SharedAgentChat: React.FC<Props> = ({
     const autoContinueOnlyIfEmptyRef = useRef(!!autoContinueOnlyIfEmpty);
     autoContinueOnlyIfEmptyRef.current = !!autoContinueOnlyIfEmpty;
     const autoContinueFiredRef = useRef(false);
+    const lastAutoContinueMsgRef = useRef('');
     const onAutoRunStartedRef = useRef(onAutoRunStarted);
     onAutoRunStartedRef.current = onAutoRunStarted;
     const isGeneralAgent = isGeneralAgentKey(skillKey);
+
+    // Late-arriving autoContinue (e.g. Return stash while Workflow list dock already mounted).
+    useEffect(() => {
+        const msg = (autoContinueMessage || '').trim();
+        if (!msg || msg === lastAutoContinueMsgRef.current) return;
+        if (!historyReadyRef.current) return;
+        if (isRunningRef.current || pendingAskUserRef.current || genericAgentSvc.isPolling()) return;
+        lastAutoContinueMsgRef.current = msg;
+        autoContinueFiredRef.current = true;
+        queueMicrotask(() => {
+            void runAgentTurnRef.current({
+                userMessage: msg,
+                hideUserBubble: true,
+            });
+        });
+    }, [autoContinueMessage]);
 
     const historyRenderKeys = useRef<Set<string>>(new Set());
 
@@ -1314,6 +1331,94 @@ const SharedAgentChat: React.FC<Props> = ({
                 try { return evt.ArgsJson ? JSON.parse(evt.ArgsJson) : {}; } catch { return {}; }
             })();
             const toolNameEarly = String(evt.ToolName || '');
+            // Import Setting editor open — handle even when Workflow/Form dock supplies onHostTool
+            // (WorkflowConfiguratorDock previously returned "not a Workflow host tool" and never opened UI).
+            if (toolNameEarly === 'import_cfg_open') {
+                const kind = String(args?.kind || 'json').toLowerCase();
+                const id = Number(args?.settingParameterId ?? args?.dataSetId ?? 0);
+                if (!id || Number.isNaN(id)) {
+                    return { ok: false, error: 'settingParameterId / dataSetId required.' };
+                }
+                const isImportSkill =
+                    skillKey === IMPORT_CONFIG_SKILL_KEY || skillKey.indexOf('import') >= 0;
+                const continueChatKey =
+                    (chatSessionKey || '').trim()
+                    || (genericAgentSvc.currentChatSessionKey || '').trim()
+                    || undefined;
+                try {
+                    // Same skill → continue chat; cross-skill → stamp caller for returnToCaller.
+                    const openMeta = stashBeforeOpenTargetUi({
+                        isSameSkill: isImportSkill,
+                        continueChatKey,
+                        callerSessionKey: continueChatKey,
+                        callerSkillKey: skillKey,
+                    });
+                    if (kind === 'excel') {
+                        addTabAndNavigate(
+                            'excel-table-import-editor',
+                            `Excel Import ${id}`,
+                            {
+                                id,
+                                ...(openMeta.continuedChat && continueChatKey
+                                    ? { continueChatKey }
+                                    : {}),
+                            },
+                            true,
+                        );
+                    } else {
+                        const jsonFileImport = kind === 'json';
+                        addTabAndNavigate(
+                            'rest-api-import-editor',
+                            jsonFileImport ? `JSON Import ${id}` : `API Import ${id}`,
+                            {
+                                id,
+                                jsonFileImport,
+                                ...(openMeta.continuedChat && continueChatKey
+                                    ? { continueChatKey }
+                                    : {}),
+                            },
+                            true,
+                        );
+                    }
+                    const openResult = {
+                        ok: true,
+                        opened: true,
+                        handedOff: true,
+                        endListRun: true,
+                        kind,
+                        id,
+                        fromWorkflowOrOtherAgent: openMeta.fromOtherAgent,
+                        continuedChat: openMeta.continuedChat,
+                        note: openMeta.continuedChat
+                            ? 'Editor opened; this Import chat must stop. Editor Configurator continues mapping.'
+                            : 'Import Setting Editor opened from caller Agent. STOP this turn — continue mapping in the Import Setting tab; Return when branch is done.',
+                    };
+                    const sid = sessionIdRef.current || genericAgentSvc.currentSessionId;
+                    setPendingAskUser(null);
+                    setPendingPlan(null);
+                    setPendingSchema(null);
+                    setIsRunning(false);
+                    isRunningRef.current = false;
+                    setMessages(prev => {
+                        const last = prev[prev.length - 1];
+                        if (last?.role === 'assistant' && last.isStreaming) {
+                            return [...prev.slice(0, -1), {
+                                ...last,
+                                isStreaming: false,
+                                content: (last.content || '').trim()
+                                    || 'Opened Import Setting Editor — continue mapping in that tab.',
+                            }];
+                        }
+                        return prev;
+                    });
+                    window.setTimeout(() => {
+                        void genericAgentSvc.CancelRun(sid).catch(() => {});
+                    }, 300);
+                    return openResult;
+                } catch (e: any) {
+                    return { ok: false, error: e?.message || 'Could not open Import Setting editor.' };
+                }
+            }
             // Workflow live Import FilePath — handle here even when Configurator dock supplies onHostTool.
             if (
                 toolNameEarly === 'workflow_pick_live_import_source'
@@ -1385,19 +1490,29 @@ const SharedAgentChat: React.FC<Props> = ({
                     if (!id || Number.isNaN(id)) {
                         return { ok: false, error: 'settingParameterId / dataSetId required.' };
                     }
+                    const isImportSkill =
+                        skillKey === IMPORT_CONFIG_SKILL_KEY || skillKey.indexOf('import') >= 0;
                     const continueChatKey =
                         (chatSessionKey || '').trim()
                         || (genericAgentSvc.currentChatSessionKey || '').trim()
                         || undefined;
-                    if (continueChatKey) {
-                        stashImportConfigChatHandoff(continueChatKey, true);
-                    }
+                    const openMeta = stashBeforeOpenTargetUi({
+                        isSameSkill: isImportSkill,
+                        continueChatKey,
+                        callerSessionKey: continueChatKey,
+                        callerSkillKey: skillKey,
+                    });
                     try {
                         if (kind === 'excel') {
                             addTabAndNavigate(
                                 'excel-table-import-editor',
                                 `Excel Import ${id}`,
-                                { id, continueChatKey: continueChatKey || undefined },
+                                {
+                                    id,
+                                    ...(openMeta.continuedChat && continueChatKey
+                                        ? { continueChatKey }
+                                        : {}),
+                                },
                                 true,
                             );
                         } else {
@@ -1405,7 +1520,13 @@ const SharedAgentChat: React.FC<Props> = ({
                             addTabAndNavigate(
                                 'rest-api-import-editor',
                                 jsonFileImport ? `JSON Import ${id}` : `API Import ${id}`,
-                                { id, jsonFileImport, continueChatKey: continueChatKey || undefined },
+                                {
+                                    id,
+                                    jsonFileImport,
+                                    ...(openMeta.continuedChat && continueChatKey
+                                        ? { continueChatKey }
+                                        : {}),
+                                },
                                 true,
                             );
                         }
@@ -1416,10 +1537,11 @@ const SharedAgentChat: React.FC<Props> = ({
                             endListRun: true,
                             kind,
                             id,
-                            continuedChat: !!continueChatKey,
-                            note: continueChatKey
+                            fromWorkflowOrOtherAgent: openMeta.fromOtherAgent,
+                            continuedChat: openMeta.continuedChat,
+                            note: openMeta.continuedChat
                                 ? 'Editor opened; this chat must stop. Editor Configurator will auto-continue with mapping plans.'
-                                : 'Editor opened; conversation may start fresh if no prior chat key.',
+                                : 'Import Setting Editor opened from caller Agent. STOP this turn — continue in the Import tab; Return when branch is done.',
                         };
                         // Same handedOff cleanup as dock path below.
                         const sid = sessionIdRef.current || genericAgentSvc.currentSessionId;
@@ -1755,6 +1877,7 @@ const SharedAgentChat: React.FC<Props> = ({
         setHistoryReady(false);
         historyReadyRef.current = false;
         autoContinueFiredRef.current = false;
+        lastAutoContinueMsgRef.current = '';
 
         const markHistoryReady = () => {
             if (cancelled) return;
@@ -1801,6 +1924,7 @@ const SharedAgentChat: React.FC<Props> = ({
                 if (sid) void genericAgentSvc.CancelRun(sid).catch(() => {});
             }
             autoContinueFiredRef.current = true;
+            lastAutoContinueMsgRef.current = msg;
             queueMicrotask(() => {
                 if (cancelled) return;
                 void runAgentTurnRef.current({
@@ -2116,18 +2240,34 @@ const SharedAgentChat: React.FC<Props> = ({
                     setTurnActivities(restoredActs);
                     setCurrentTurnIndex(userTurns);
                     currentTurnIndexRef.current = userTurns;
-                    const lastRestored = restoredMsgs[restoredMsgs.length - 1];
-                    const lastIsHandoffSeed = lastRestored?.role === 'user'
-                        && !!(lastRestored.sourceAgent || '').trim()
-                        && (lastRestored.content || '').trim().length > 0;
-                    const shouldAutoRun = (autoRunPendingUserRef.current || lastIsHandoffSeed)
+                    // Return-to-caller appends user(branchReturn) then assistant("Agent plan updated…").
+                    // Auto-run must skip that trailing plan assistant or the trunk never resumes.
+                    let handoffSeedIdx = -1;
+                    for (let i = restoredMsgs.length - 1; i >= 0; i--) {
+                        const row = restoredMsgs[i];
+                        if (!row) continue;
+                        if (row.role === 'assistant') {
+                            const ac = (row.content || '').trim();
+                            if (!ac || /agent plan updated after return/i.test(ac)) continue;
+                            break;
+                        }
+                        if (row.role === 'user'
+                            && !row.askUserAnswer
+                            && !!(row.sourceAgent || '').trim()
+                            && (row.content || '').trim()) {
+                            handoffSeedIdx = i;
+                        }
+                        break;
+                    }
+                    const handoffSeed = handoffSeedIdx >= 0 ? restoredMsgs[handoffSeedIdx] : null;
+                    const shouldAutoRun = (autoRunPendingUserRef.current || !!handoffSeed)
                         && !pendingFromStore
                         && !runSid
-                        && lastRestored?.role === 'user'
-                        && (lastRestored.content || '').trim();
-                    if (shouldAutoRun) {
-                        const historyBase = restoredMsgs.slice(0, -1);
-                        const userMessage = lastRestored.content;
+                        && !!handoffSeed
+                        && !!(handoffSeed.content || '').trim();
+                    if (shouldAutoRun && handoffSeed) {
+                        const historyBase = restoredMsgs.slice(0, handoffSeedIdx);
+                        const userMessage = handoffSeed.content;
                         queueMicrotask(() => {
                             if (cancelled) return;
                             autoRunPendingUserRef.current = false;
@@ -2774,6 +2914,8 @@ const SharedAgentChat: React.FC<Props> = ({
             if (created.ReturnToCaller && isWorkflowTarget) {
                 const wfId = parseWorkflowIdFromHandoff(created, proposal);
                 let continueKey = String(created.TargetSessionKey || '').trim();
+                // Always stash so Workflow dock remount / list resume can auto-continue after Return.
+                    if (continueKey) stashWorkflowConfigChatHandoff(continueKey, true);
                 if (wfId > 0) {
                     // Prefer editor-bound key when return still points at list chat (:0:).
                     const m = /^workflow-config:\d+:(\d+):(.+)$/i.exec(continueKey);
@@ -2786,11 +2928,11 @@ const SharedAgentChat: React.FC<Props> = ({
                                 scope,
                                 continueKey || undefined,
                             );
+                            if (continueKey) stashWorkflowConfigChatHandoff(continueKey, true);
                         } catch {
                             // keep original continueKey; ConfiguratorAgentDock will adopt on open
                         }
                     }
-                    if (continueKey) stashWorkflowConfigChatHandoff(continueKey, true);
                     addTabAndNavigate(
                         'workflow-automation-editor',
                         created.TargetName || `Workflow ${wfId}`,
@@ -2805,6 +2947,14 @@ const SharedAgentChat: React.FC<Props> = ({
                     );
                     return;
                 }
+                // List-bound Workflow caller (:0:): resume Management dock Configurator (event + stash).
+                addTabAndNavigate(
+                    'workflow-automation-management',
+                    created.TargetName || 'Workflow Automation',
+                    { openConfigurator: true, resumeAt: Date.now() },
+                    true,
+                );
+                return;
             }
 
             const q = new URLSearchParams({

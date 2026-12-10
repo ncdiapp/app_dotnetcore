@@ -51,4 +51,21 @@ public class ImportMappingUiGateTests
         ApiLiveSampleGateBL.MarkCaptured(key, 11);
         Assert.Null(ApiLiveSampleGateBL.RefuseCreateWithoutLiveSample(key, 11, hasJsonSampleData: true));
     }
+
+    [Fact]
+    public void Gate_prompt_names_action_code_and_parent_api_not_just_id()
+    {
+        var dto = new AppIntergrationSettingParameterExDto
+        {
+            Id = 3,
+            ActionCode = "PLM_Material_GetAllR_ImportSetting",
+            ParentOperationName = "PLM_Material_GetAllR",
+            MappingInternalCode = "ApiTableImportSetting"
+        };
+        var prompt = ImportMappingUiGateBL.BuildGatePrompt(3, dto, "API Import Setting");
+        Assert.Contains("PLM_Material_GetAllR_ImportSetting", prompt);
+        Assert.Contains("PLM_Material_GetAllR", prompt);
+        Assert.Contains("#3", prompt);
+        Assert.DoesNotContain("(API Import Setting #3)", prompt); // old bare-id form
+    }
 }

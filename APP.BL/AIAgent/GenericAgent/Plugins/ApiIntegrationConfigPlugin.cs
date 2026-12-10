@@ -259,13 +259,16 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "apiConfig{apiUrl|baseUrl+url, method, headers:{\"Key\":\"Val\"}, queryParams:{\"k\":\"v\"}, pathParams:{\"k\":\"v\"}} (use {{Env.VarName}} for provider env vars), jsonSampleData. " +
             "3rd-party HTTP REQUIRES providerId (>1) AND absolute apiUrl (or baseUrl+url) AND httpMethod — " +
             "empty shells are rejected. Prefer typed create_* for Data Model/Search/SP/Excel. " +
+            "On CREATE: if an API with the same URL or ActionCode already exists, PLATFORM asks Reuse vs Create new (do not invent duplicates). " +
             "Preview → ask_user → confirmed=true.")]
-        public string UpsertApi(
+        public async Task<string> UpsertApi(
             AgentToolContext context = null,
             [AgentParam("Existing settingParameterId for update; omit to create.")] int? settingParameterId = null,
             [AgentParam("JSON patch / create fields", isRequired: true)] string dtoJson = null,
             [AgentParam("true after ask_user")] bool? confirmed = null,
-            [AgentParam("true = preview only")] bool? dryRun = null)
+            [AgentParam("true = preview only")] bool? dryRun = null,
+            [AgentParam("After duplicate gate: reuse | create_new (normally set by platform ask_user).")] string duplicateDecision = null,
+            [AgentParam("When reusing an existing API: its settingParameterId.")] int? reuseSettingParameterId = null)
         {
             try
             {
@@ -371,6 +374,89 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     return ApiIntegrationConfigBL.Fail("actionCode is required.");
                 if (!target.IntergrationSettingId.HasValue || target.IntergrationSettingId.Value <= 0)
                     return ApiIntegrationConfigBL.Fail("providerId (IntergrationSettingId) is required.");
+
+                // CREATE: same URL / ActionCode already exists → ask Reuse vs Create new (platform HITL).
+                if (isCreate)
+                {
+                    var createUrl = ApiIntegrationConfigBL.JoinApiUrl(
+                        target.APIConfigParameters?.BaseUrl, target.APIConfigParameters?.Url);
+                    var existing = ApiIntegrationConfigBL.FindExistingApiOperations(
+                        target.IntergrationSettingId.Value, createUrl, target.ActionCode, target.HttpMethd);
+
+                    var decision = (duplicateDecision ?? "").Trim();
+                    if (reuseSettingParameterId > 0
+                        || decision.StartsWith("reuse", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var reuseId = reuseSettingParameterId > 0
+                            ? reuseSettingParameterId.Value
+                            : TryParseReuseId(decision);
+                        if (reuseId <= 0 && existing.Count == 1)
+                            reuseId = Convert.ToInt32(existing[0].Id);
+                        if (reuseId <= 0)
+                            return ApiIntegrationConfigBL.Fail(
+                                "duplicateDecision=reuse requires reuseSettingParameterId (or a single match).");
+                        var reused = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(
+                            reuseId, true);
+                        if (reused == null)
+                            return ApiIntegrationConfigBL.Fail("reuseSettingParameterId " + reuseId + " not found.");
+                        return ApiIntegrationConfigBL.Ok(new
+                        {
+                            saved = false,
+                            reused = true,
+                            settingParameterId = Convert.ToInt32(reused.Id),
+                            providerId = reused.IntergrationSettingId,
+                            api = ApiIntegrationConfigBL.SummarizeApiDetail(reused),
+                            next = "Reused existing API #" + reused.Id + " (" + (reused.ActionCode ?? "") + "). "
+                                   + "Do NOT create another with the same URL. "
+                                   + "If JsonSampleData empty: api_cfg_capture_sample then import_cfg_create_from_api."
+                        });
+                    }
+
+                    if (existing.Count > 0
+                        && !decision.Equals("create_new", StringComparison.OrdinalIgnoreCase)
+                        && !decision.Equals("create", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var pick = await OfferReuseOrCreateApiAsync(context, existing, createUrl, target.ActionCode)
+                            .ConfigureAwait(false);
+                        if (pick != null
+                            && pick.StartsWith("reuse_", StringComparison.OrdinalIgnoreCase)
+                            && int.TryParse(pick.Substring("reuse_".Length), out var pickedId)
+                            && pickedId > 0)
+                        {
+                            var reused = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(
+                                pickedId, true);
+                            if (reused != null)
+                            {
+                                return ApiIntegrationConfigBL.Ok(new
+                                {
+                                    saved = false,
+                                    reused = true,
+                                    settingParameterId = Convert.ToInt32(reused.Id),
+                                    providerId = reused.IntergrationSettingId,
+                                    api = ApiIntegrationConfigBL.SummarizeApiDetail(reused),
+                                    next = "Reused existing API #" + reused.Id + " (" + (reused.ActionCode ?? "") + "). "
+                                           + "Do NOT create another with the same URL. "
+                                           + "Continue capture_sample / import_cfg_create_from_api as needed."
+                                });
+                            }
+                        }
+                        if (pick == null
+                            || (!pick.Equals("create_new", StringComparison.OrdinalIgnoreCase)
+                                && !pick.Equals("create", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            return ApiIntegrationConfigBL.Fail(
+                                "DUPLICATE_API_EXISTS: " + existing.Count
+                                + " API(s) already match this URL/ActionCode. "
+                                + "Ask the user Reuse vs Create new, then retry api_cfg_upsert_api with "
+                                + "duplicateDecision=reuse + reuseSettingParameterId=<id>, or duplicateDecision=create_new. "
+                                + "Matches: "
+                                + string.Join("; ", existing.Take(5).Select(a =>
+                                    "#" + a.Id + " " + (a.ActionCode ?? "") + " "
+                                    + ApiIntegrationConfigBL.ApiUrlOf(a))));
+                        }
+                        // create_new chosen — fall through to insert
+                    }
+                }
 
                 var result = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(target);
                 if (result?.ValidationResult?.HasErrors == true)
@@ -731,7 +817,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "Create or update a SQL JSON Query API (IsSimpleQuery) on App API Provider. " +
             "dtoJson: actionCode, actionDescription, jsonQuery, dataSourceId, whereClauseFormat, httpMethod. " +
             "Optional settingParameterId to update. Preview → ask_user → confirmed=true.")]
-        public string CreateSqlQuery(
+        public async Task<string> CreateSqlQuery(
             AgentToolContext context = null,
             [AgentParam("JSON fields", isRequired: true)] string dtoJson = null,
             [AgentParam("Update existing id")] int? settingParameterId = null,
@@ -750,7 +836,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (patch["providerId"] == null && patch["IntergrationSettingId"] == null)
                     patch["providerId"] = AppIntergrationSettingBL.AppBuiltInProviderId;
 
-                return UpsertApi(context, settingParameterId, patch.ToString(Formatting.None), confirmed, dryRun);
+                return await UpsertApi(context, settingParameterId, patch.ToString(Formatting.None), confirmed, dryRun)
+                    .ConfigureAwait(false);
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
@@ -864,7 +951,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         [AgentTool("api_cfg_create_excel_import",
             "Create or update Excel Import Update Data API. dtoJson must include actionCode and " +
             "apiConfig.excelDataImportDataSetId (plus optional mapping fields). Preview → ask_user → confirmed=true.")]
-        public string CreateExcelImport(
+        public async Task<string> CreateExcelImport(
             AgentToolContext context = null,
             [AgentParam("JSON fields", isRequired: true)] string dtoJson = null,
             [AgentParam("Update existing id")] int? settingParameterId = null,
@@ -891,7 +978,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (cfg["excelDataImportDataSetId"] == null && cfg["ExcelDataImportDataSetId"] == null)
                     return ApiIntegrationConfigBL.Fail("apiConfig.excelDataImportDataSetId is required.");
 
-                return UpsertApi(context, settingParameterId, patch.ToString(Formatting.None), confirmed, dryRun);
+                return await UpsertApi(context, settingParameterId, patch.ToString(Formatting.None), confirmed, dryRun)
+                    .ConfigureAwait(false);
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
@@ -1487,6 +1575,95 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         continue;
                 }
                 yield return ApiIntegrationConfigBL.SummarizeApiBrief(a);
+            }
+        }
+
+        static int TryParseReuseId(string decision)
+        {
+            if (string.IsNullOrWhiteSpace(decision)) return 0;
+            var t = decision.Trim();
+            if (t.StartsWith("reuse_", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(t.Substring("reuse_".Length), out var id))
+                return id;
+            if (int.TryParse(t, out var bare)) return bare;
+            return 0;
+        }
+
+        /// <summary>Platform ask: reuse existing API(s) vs create another with the same URL/ActionCode.</summary>
+        static async Task<string> OfferReuseOrCreateApiAsync(
+            AgentToolContext context,
+            List<AppIntergrationSettingParameterExDto> existing,
+            string apiUrl,
+            string actionCode)
+        {
+            if (context == null || context.IsDeterministic || existing == null || existing.Count == 0)
+                return null;
+            var onAsk = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnAskUser;
+            if (onAsk == null) return null;
+
+            var lines = existing.Take(5).Select(a =>
+                "• #" + a.Id + " " + (a.ActionCode ?? "")
+                + " [" + (a.HttpMethd ?? "") + "] "
+                + ApiIntegrationConfigBL.ApiUrlOf(a)).ToList();
+            var prompt =
+                "An API with this URL or ActionCode already exists.\n"
+                + "URL: " + (apiUrl ?? "") + "\n"
+                + "ActionCode: " + (actionCode ?? "") + "\n\n"
+                + "Existing:\n" + string.Join("\n", lines)
+                + "\n\nReuse an existing API, or create a new duplicate?";
+
+            var options = new List<LookupItemDto>();
+            foreach (var a in existing.Take(5))
+            {
+                var id = Convert.ToInt32(a.Id);
+                var label = (a.ActionCode ?? ("API #" + id)).Trim();
+                if (label.Length > 42) label = label.Substring(0, 39) + "…";
+                options.Add(new LookupItemDto
+                {
+                    Id = "reuse_" + id,
+                    Display = "Reuse existing #" + id + " — " + label
+                });
+            }
+            options.Add(new LookupItemDto
+            {
+                Id = "create_new",
+                Display = "Create new API anyway (duplicate URL/name)"
+            });
+
+            try
+            {
+                var response = await onAsk(new AgentAskUserEvent
+                {
+                    Prompt = prompt,
+                    Mode = "single_choice",
+                    Ui = "button_group",
+                    Layout = "vertical",
+                    ContextKey = "api_reuse_or_create",
+                    Options = options
+                }).ConfigureAwait(false);
+
+                if (response?.SelectedIds != null)
+                {
+                    foreach (var sid in response.SelectedIds)
+                    {
+                        if (string.IsNullOrWhiteSpace(sid)) continue;
+                        var t = sid.Trim();
+                        if (t.Equals("create_new", StringComparison.OrdinalIgnoreCase)
+                            || t.Equals("create", StringComparison.OrdinalIgnoreCase))
+                            return "create_new";
+                        if (t.StartsWith("reuse_", StringComparison.OrdinalIgnoreCase))
+                            return t;
+                        if (t.IndexOf("reuse", StringComparison.OrdinalIgnoreCase) >= 0
+                            && existing.Count == 1)
+                            return "reuse_" + Convert.ToInt32(existing[0].Id);
+                    }
+                }
+                return null;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch
+            {
+                return null;
             }
         }
 

@@ -59,6 +59,36 @@ public class AgentPlanApiListLoopDetailTests
         var plan = AgentPlanBL.BuildWorkflowApiListLoopDetailPlan(includeForms: false);
         plan.CurrentStepIndex = 2; // stuck on "Prepare the detail API import"
 
+        var cmds = BuildCompleteListLoopCommands();
+        var suggested = AgentPlanBL.SuggestApiListLoopDetailCurrentIndex(plan, cmds);
+        Assert.NotNull(suggested);
+        Assert.True(suggested.Value > plan.CurrentStepIndex);
+        var advanced = AgentPlanBL.AdvanceToStepIndex(plan, suggested.Value);
+        Assert.True(AgentPlanBL.IsPlanCompleteOrFinish(advanced));
+    }
+
+    [Fact]
+    public void Suggests_Done_when_already_on_Automate_and_tree_complete()
+    {
+        var plan = AgentPlanBL.BuildWorkflowApiListLoopDetailPlan(includeForms: false);
+        plan.CurrentStepIndex = 3; // stuck on Automate with tree already complete
+        var suggested = AgentPlanBL.SuggestApiListLoopDetailCurrentIndex(plan, BuildCompleteListLoopCommands());
+        Assert.NotNull(suggested);
+        var advanced = AgentPlanBL.AdvanceToStepIndex(plan, suggested.Value);
+        Assert.True(AgentPlanBL.IsPlanCompleteOrFinish(advanced));
+    }
+
+    [Fact]
+    public void AdvancePastBindFilePath_does_not_bump_list_loop_Automate()
+    {
+        var plan = AgentPlanBL.BuildWorkflowApiListLoopDetailPlan(includeForms: false);
+        plan.CurrentStepIndex = 3;
+        var after = AgentPlanBL.AdvancePastBindFilePathStep(plan);
+        Assert.Equal(3, after.CurrentStepIndex);
+    }
+
+    static AppProjectWorkFlowActionExDto[] BuildCompleteListLoopCommands()
+    {
         var list = new AppProjectWorkFlowActionExDto
         {
             Id = 10,
@@ -91,12 +121,6 @@ public class AgentPlanApiListLoopDetailTests
                 }
             }
         };
-
-        var suggested = AgentPlanBL.SuggestApiListLoopDetailCurrentIndex(
-            plan, new[] { list, loop, detail });
-        Assert.NotNull(suggested);
-        Assert.True(suggested.Value > plan.CurrentStepIndex);
-        var advanced = AgentPlanBL.AdvanceToStepIndex(plan, suggested.Value);
-        Assert.True(AgentPlanBL.IsPlanCompleteOrFinish(advanced));
+        return new[] { list, loop, detail };
     }
 }

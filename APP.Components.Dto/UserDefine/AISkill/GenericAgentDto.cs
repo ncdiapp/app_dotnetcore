@@ -37,6 +37,25 @@ namespace APP.Components.Dto
         public string HostContextJson { get; set; }
     }
 
+    /// <summary>
+    /// Cross-agent editor open: stamp caller so the leaf can propose returnToCaller.
+    /// Shared by Ensure*Chat request DTOs.
+    /// </summary>
+    public class AgentCallerLinkDto
+    {
+        /// <summary>Caller chat SessionKey (Workflow / other agent that opened this UI).</summary>
+        public string CallerSessionKey { get; set; }
+
+        /// <summary>Caller skill, e.g. app-workflow-configurator.</summary>
+        public string CallerSkillKey { get; set; }
+
+        /// <summary>
+        /// Optional: stamp onto this existing SessionKey (continue chat).
+        /// When empty, stamps the Ensure*Chat scope key just created/opened.
+        /// </summary>
+        public string SessionKeyToStamp { get; set; }
+    }
+
     public class FormHostChatRequestDto
     {
         public int TransactionId { get; set; }
@@ -47,6 +66,10 @@ namespace APP.Components.Dto
         /// session into the editor-bound key so Return hand-offs resume beside the tree.
         /// </summary>
         public string SourceSessionKey { get; set; }
+
+        public string CallerSessionKey { get; set; }
+        public string CallerSkillKey { get; set; }
+        public string SessionKeyToStamp { get; set; }
     }
 
     public class SearchViewConfigChatRequestDto
@@ -54,18 +77,30 @@ namespace APP.Components.Dto
         public int SearchId { get; set; }
         /// <summary>Editor/runtime scope token, e.g. config:runtime or config:editor.</summary>
         public string Scope { get; set; }
+
+        public string CallerSessionKey { get; set; }
+        public string CallerSkillKey { get; set; }
+        public string SessionKeyToStamp { get; set; }
     }
 
     public class ApiProviderConfigChatRequestDto
     {
         /// <summary>Host scope token, e.g. provider:1, api:4401, openapi:3, list:app-api.</summary>
         public string Scope { get; set; }
+
+        public string CallerSessionKey { get; set; }
+        public string CallerSkillKey { get; set; }
+        public string SessionKeyToStamp { get; set; }
     }
 
     public class ImportConfigChatRequestDto
     {
         /// <summary>Host scope token, e.g. import:json:58, import:api:123, import:list:json, import:new:json.</summary>
         public string Scope { get; set; }
+
+        public string CallerSessionKey { get; set; }
+        public string CallerSkillKey { get; set; }
+        public string SessionKeyToStamp { get; set; }
     }
 
     public class AppBuilderEditorChatRequestDto
@@ -73,6 +108,10 @@ namespace APP.Components.Dto
         public int SaasApplicationId { get; set; }
         /// <summary>App-level scope, e.g. app or section:DataModelDesign.</summary>
         public string Scope { get; set; }
+
+        public string CallerSessionKey { get; set; }
+        public string CallerSkillKey { get; set; }
+        public string SessionKeyToStamp { get; set; }
     }
 
     /// <summary>Open or resume Instruction Designer chat for one Agent Management edit target.</summary>

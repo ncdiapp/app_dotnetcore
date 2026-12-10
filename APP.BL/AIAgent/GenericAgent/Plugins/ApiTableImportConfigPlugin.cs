@@ -251,7 +251,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 string tablesNote = null;
                 var settingId = Convert.ToInt32(dto.Id);
                 // Platform GATE (not model ask_user): same as JSON — Open Editor vs Auto-suggest before mapping/tables.
-                var gate = await ImportMappingUiGateBL.OfferAsync(context, settingId, "API Import Setting")
+                var gate = await ImportMappingUiGateBL.OfferAsync(
+                        context, settingId, "API Import Setting", dto)
                     .ConfigureAwait(false);
                 object opened = null;
                 string next;
@@ -602,7 +603,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 // Hard GATE: never silent-apply mapping until user chose Open Editor vs Auto-suggest.
                 var gate = await ImportMappingUiGateBL.EnsureBeforeChatAutoApplyAsync(
-                    context, settingId, kind + " Import Setting").ConfigureAwait(false);
+                    context, settingId, kind + " Import Setting", dto).ConfigureAwait(false);
 
                 if (ImportMappingUiGateBL.IsOpenEditor(gate) || editorOpen)
                 {
@@ -630,7 +631,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     }
 
                     // Platform asks mapping plan (do not rely on model ask_user / silent apply).
-                    var planPick = await OfferOpenEditorMappingPlanAsync(context, settingId, proposalObj)
+                    var planPick = await OfferOpenEditorMappingPlanAsync(context, settingId, proposalObj, dto)
                         .ConfigureAwait(false);
                     if (planPick == null)
                     {
@@ -1657,7 +1658,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         static async Task<string> OfferOpenEditorMappingPlanAsync(
             AgentToolContext context,
             int settingParameterId,
-            object proposalObj)
+            object proposalObj,
+            AppIntergrationSettingParameterExDto settingDto = null)
         {
             if (context == null || context.IsDeterministic) return null;
             var onAsk = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnAskUser;
@@ -1675,12 +1677,18 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             }
             catch { /* ignore */ }
 
-            var prompt = "Confirm mapping for Import Setting #" + settingParameterId
-                + " (tables / columns / Logical Keys)."
+            var identity = ImportMappingUiGateBL.FormatSettingIdentity(
+                settingParameterId, settingDto, "API Import Setting");
+            var prompt = "Confirm mapping for this Import Setting (tables / columns / Logical Keys):\n• "
+                + identity
                 + (string.IsNullOrWhiteSpace(summary) ? "" : "\n\n" + summary)
-                + "\nPick a plan, or configure yourself in the left editor.";
+                + "\nPick a plan for THIS setting only, or configure yourself in the left editor.";
             try
             {
+                var shortName = !string.IsNullOrWhiteSpace(settingDto?.ActionCode)
+                    ? settingDto.ActionCode.Trim()
+                    : ("Setting #" + settingParameterId);
+                if (shortName.Length > 40) shortName = shortName.Substring(0, 37) + "…";
                 var response = await onAsk(new AgentAskUserEvent
                 {
                     Prompt = prompt,
@@ -1693,17 +1701,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         new LookupItemDto
                         {
                             Id = "plan_full",
-                            Display = "Apply recommended mapping (full tables / Logical Keys)"
+                            Display = "Apply recommended mapping for " + shortName
                         },
                         new LookupItemDto
                         {
                             Id = "plan_core",
-                            Display = "Apply lean mapping (core tables only)"
+                            Display = "Apply lean mapping for " + shortName
                         },
                         new LookupItemDto
                         {
                             Id = "configure_myself",
-                            Display = "I will adjust tables/columns in the left editor — wait for me"
+                            Display = "I will adjust " + shortName + " in the left editor — wait for me"
                         }
                     }
                 }).ConfigureAwait(false);

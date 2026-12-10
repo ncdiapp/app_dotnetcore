@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using APP.Components.Dto;
 using APP.Components.EntityDto;
@@ -20,6 +21,71 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
 
         public const string PromptText =
             "Choose how to configure schema mapping for tables and columns:";
+
+        /// <summary>
+        /// Human-readable identity so multi-API Import Settings are not just "#3".
+        /// Example: "API Import Setting #3 — PLM_Material_GetAllR_ImportSetting (API: PLM_Material_GetAllR)".
+        /// </summary>
+        public static string FormatSettingIdentity(
+            int settingParameterId,
+            AppIntergrationSettingParameterExDto dto = null,
+            string kindLabel = null)
+        {
+            try
+            {
+                dto ??= App.BL.AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(
+                    settingParameterId);
+            }
+            catch { /* identity best-effort */ }
+
+            var kind = string.IsNullOrWhiteSpace(kindLabel)
+                ? (ImportSettingConfigBL.KindOf(dto) == ImportSettingConfigBL.KindApi
+                    ? "API Import Setting"
+                    : ImportSettingConfigBL.KindOf(dto) == ImportSettingConfigBL.KindJson
+                        ? "JSON Import Setting"
+                        : "Import Setting")
+                : kindLabel.Trim();
+
+            var action = (dto?.ActionCode ?? "").Trim();
+            var parentApi = (dto?.ParentOperationName ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(parentApi)
+                && dto?.OtherSettingsDto?.ParentOperationId > 0)
+            {
+                try
+                {
+                    var parent = App.BL.AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(
+                        dto.OtherSettingsDto.ParentOperationId.Value);
+                    parentApi = (parent?.ActionCode ?? "").Trim();
+                }
+                catch { /* ignore */ }
+            }
+
+            var tables = dto?.SchemaDataSetMappingDto?.GeneratedTableNameList;
+            var tableBit = tables != null && tables.Count > 0
+                ? "tables: " + string.Join(", ", tables.Where(t => !string.IsNullOrWhiteSpace(t)).Take(4))
+                  + (tables.Count > 4 ? "…" : "")
+                : null;
+
+            var title = kind + " #" + settingParameterId;
+            if (!string.IsNullOrWhiteSpace(action))
+                title += " — " + action;
+            if (!string.IsNullOrWhiteSpace(parentApi))
+                title += " (API: " + parentApi + ")";
+            if (!string.IsNullOrWhiteSpace(tableBit))
+                title += " [" + tableBit + "]";
+            return title;
+        }
+
+        public static string BuildGatePrompt(
+            int settingParameterId,
+            AppIntergrationSettingParameterExDto dto = null,
+            string kindLabel = null)
+        {
+            var idLine = FormatSettingIdentity(settingParameterId, dto, kindLabel);
+            return PromptText
+                + "\n\nWhich Import Setting this is:\n• " + idLine
+                + "\n\nWhen you have several APIs (list + detail, etc.), confirm the name above before choosing.";
+        }
 
         static readonly ConcurrentDictionary<string, string> Choices =
             new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -132,7 +198,8 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
         public static async Task<string> OfferAsync(
             AgentToolContext context,
             int settingParameterId,
-            string kindLabel = null)
+            string kindLabel = null,
+            AppIntergrationSettingParameterExDto settingDto = null)
         {
             if (context == null || settingParameterId <= 0) return null;
 
@@ -154,12 +221,13 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             var onAsk = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnAskUser;
             if (onAsk == null) return null;
 
-            var kind = string.IsNullOrWhiteSpace(kindLabel) ? "Import Setting" : kindLabel.Trim();
+            var identity = FormatSettingIdentity(settingParameterId, settingDto, kindLabel);
+            var shortName = ShortSettingName(settingDto, settingParameterId);
             try
             {
                 var response = await onAsk(new AgentAskUserEvent
                 {
-                    Prompt = PromptText + " (" + kind + " #" + settingParameterId + ")",
+                    Prompt = BuildGatePrompt(settingParameterId, settingDto, kindLabel),
                     Mode = "single_choice",
                     Ui = "button_group",
                     Layout = "vertical",
@@ -169,12 +237,12 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                         new LookupItemDto
                         {
                             Id = OpenEditorId,
-                            Display = "Open Import Setting Editor — visual mapping UI (tables / columns)"
+                            Display = "Open Editor for " + shortName + " — visual mapping UI (tables / columns)"
                         },
                         new LookupItemDto
                         {
                             Id = AutoSuggestId,
-                            Display = "Auto-suggest mapping here — stay in chat, apply agent recommendations"
+                            Display = "Auto-suggest mapping for " + shortName + " — stay in chat"
                         }
                     }
                 }).ConfigureAwait(false);
@@ -197,7 +265,8 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
         public static async Task<string> EnsureBeforeChatAutoApplyAsync(
             AgentToolContext context,
             int settingParameterId,
-            string kindLabel = null)
+            string kindLabel = null,
+            AppIntergrationSettingParameterExDto settingDto = null)
         {
             if (ImportSettingConfigBL.IsImportSettingEditorHost(
                     FormHostContextStore.Get(context?.ChatSessionKey)))
@@ -210,7 +279,18 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             if (IsOpenEditor(choice) || IsAutoSuggest(choice))
                 return choice;
 
-            return await OfferAsync(context, settingParameterId, kindLabel).ConfigureAwait(false);
+            return await OfferAsync(context, settingParameterId, kindLabel, settingDto).ConfigureAwait(false);
+        }
+
+        static string ShortSettingName(AppIntergrationSettingParameterExDto dto, int settingParameterId)
+        {
+            var action = (dto?.ActionCode ?? "").Trim();
+            if (!string.IsNullOrWhiteSpace(action))
+                return action.Length > 48 ? action.Substring(0, 45) + "…" : action;
+            var parent = (dto?.ParentOperationName ?? "").Trim();
+            if (!string.IsNullOrWhiteSpace(parent))
+                return parent + " Import";
+            return "Setting #" + settingParameterId;
         }
     }
 }

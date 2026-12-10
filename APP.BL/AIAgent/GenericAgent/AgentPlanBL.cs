@@ -624,13 +624,20 @@ namespace App.BL.AIAgent.GenericAgent
             return clone;
         }
 
+        public static bool IsApiListLoopDetailPlan(AgentPlan plan) =>
+            plan != null
+            && string.Equals(plan.TemplateKey, TemplateWorkflowApiListLoopDetail, StringComparison.OrdinalIgnoreCase);
+
         /// <summary>
         /// After Workflow bind + FilePath (+ publish): advance past the trunk bind step
         /// onto Forms (app-builder) or Done so the UI Current marker moves and handoff can fire.
+        /// No-op for list→loop→detail plans — those advance via <see cref="SuggestApiListLoopDetailCurrentIndex"/>.
         /// </summary>
         public static AgentPlan AdvancePastBindFilePathStep(AgentPlan plan)
         {
             if (plan?.Steps == null || plan.Steps.Count == 0) return plan;
+            // List→loop→detail: do NOT bump Current past Automate just because Rest API settings are bound.
+            if (IsApiListLoopDetailPlan(plan)) return plan;
             var clone = Clone(plan);
             var cur = Math.Max(0, clone.CurrentStepIndex);
             var match = -1;

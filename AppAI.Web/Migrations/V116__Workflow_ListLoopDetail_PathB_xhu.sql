@@ -284,5 +284,16 @@ After Agent Plan Steps Approve for list→loop→detail:
 '
     WHERE AgentCode IN (N'app-workflow-configurator', N'app-import-configurator')
       AND SystemPrompt NOT LIKE N'%LIVE API SAMPLE + NO STYLE RE-ASK (platform — V116)%';
+
+    UPDATE dbo.AppAgentSkillSet
+    SET SystemPrompt = ISNULL(SystemPrompt, N'') + N'
+
+## REUSE EXISTING API (platform — V116)
+Before api_cfg_upsert_api CREATE: list existing APIs (same provider / URL / ActionCode).
+✓ Platform asks Reuse vs Create new when a match exists — prefer Reuse; do not invent duplicates.
+✗ FORBIDDEN: create another ApiOperation with the same http(s) URL when one already exists unless the user chose Create new.
+'
+    WHERE AgentCode IN (N'app-workflow-configurator', N'app-api-configurator', N'app-import-configurator')
+      AND SystemPrompt NOT LIKE N'%REUSE EXISTING API (platform — V116)%';
 END
 GO

@@ -567,8 +567,17 @@ A render button click arrives as a user message. If the user picked a row or a f
                         return;
                     }
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + AgentPlanAlreadyApprovedHardRule;
+                }
+                else if (isWorkflowSkill)
+                {
+                    // Any Workflow session that may touch Import JSON/Excel file tasks.
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
+                }
 
-                    // Workflow tree may already be ahead of Steps UI (e.g. stuck on "Prepare detail").
+                // List→loop→detail: Workflow tree may already be complete while Steps stuck on Automate.
+                // Always reconcile for Workflow skill (not only when the latest user text still looks "live").
+                if (isWorkflowSkill)
+                {
                     try
                     {
                         var reconciled = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, 0)
@@ -601,11 +610,6 @@ A render button click arrives as a user message. If the user picked a row or a f
                     {
                         SwallowLog.Write(swallowed, "list-loop plan reconcile must not fail the run");
                     }
-                }
-                else if (isWorkflowSkill)
-                {
-                    // Any Workflow session that may touch Import JSON/Excel file tasks.
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
                 }
 
                 // Plan Current already on Forms/App Builder (or another Specialist) but Hand-off card missing:

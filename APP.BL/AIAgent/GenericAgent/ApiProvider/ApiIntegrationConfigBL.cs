@@ -501,6 +501,77 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             return b + "/" + u;
         }
 
+        /// <summary>Normalize for duplicate URL compare (ignore trailing slash + query string; case-insensitive).</summary>
+        public static string NormalizeApiUrlForCompare(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return "";
+            var u = url.Trim().TrimEnd('/').ToLowerInvariant();
+            var q = u.IndexOf('?');
+            if (q >= 0) u = u.Substring(0, q);
+            var h = u.IndexOf('#');
+            if (h >= 0) u = u.Substring(0, h);
+            return u;
+        }
+
+        public static string ApiUrlOf(AppIntergrationSettingParameterExDto a) =>
+            JoinApiUrl(a?.APIConfigParameters?.BaseUrl, a?.APIConfigParameters?.Url);
+
+        /// <summary>
+        /// Existing ApiOperation rows that match URL (preferred) and/or ActionCode under the same provider.
+        /// Used to ask reuse vs create-new before inserting duplicates.
+        /// </summary>
+        public static List<AppIntergrationSettingParameterExDto> FindExistingApiOperations(
+            int providerId,
+            string apiUrl,
+            string actionCode,
+            string httpMethod = null)
+        {
+            var found = new List<AppIntergrationSettingParameterExDto>();
+            if (providerId <= 0) return found;
+            try
+            {
+                var provider = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingExDto(providerId);
+                var list = provider?.AppIntergrationSettingParameterList;
+                if (list == null || list.Count == 0) return found;
+
+                var wantUrl = NormalizeApiUrlForCompare(apiUrl);
+                var wantCode = (actionCode ?? "").Trim();
+                var wantMethod = (httpMethod ?? "").Trim();
+                var opCode = EmAppIntergrationSettingParameterUsageType.ApiOperation.ToString();
+
+                foreach (var a in list)
+                {
+                    if (a?.Id == null) continue;
+                    if (!string.IsNullOrWhiteSpace(a.MappingInternalCode)
+                        && !string.Equals(a.MappingInternalCode, opCode, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var sameUrl = !string.IsNullOrEmpty(wantUrl)
+                        && string.Equals(
+                            NormalizeApiUrlForCompare(ApiUrlOf(a)),
+                            wantUrl,
+                            StringComparison.Ordinal);
+                    var sameCode = !string.IsNullOrEmpty(wantCode)
+                        && string.Equals((a.ActionCode ?? "").Trim(), wantCode, StringComparison.OrdinalIgnoreCase);
+                    if (!sameUrl && !sameCode) continue;
+
+                    if (!string.IsNullOrEmpty(wantMethod)
+                        && !string.IsNullOrWhiteSpace(a.HttpMethd)
+                        && !string.Equals(a.HttpMethd.Trim(), wantMethod, StringComparison.OrdinalIgnoreCase)
+                        && sameUrl
+                        && !sameCode)
+                        continue; // same URL path but different HTTP method (Get vs Post) — allow both
+
+                    found.Add(a);
+                }
+            }
+            catch
+            {
+                /* best-effort */
+            }
+            return found;
+        }
+
         public static void SplitAbsoluteApiUrl(string apiUrl, APIConfigParameterDTO cfg)
         {
             if (cfg == null || string.IsNullOrWhiteSpace(apiUrl)) return;

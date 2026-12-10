@@ -9,7 +9,20 @@ import { useTabNavigation } from '../../redux/hooks/useTabNavigation';
 import { genericAgentSvc } from '../../webapi/genericAgentSvc';
 import AgentUiChatHost from './AgentUiChatHost';
 import { WORKFLOW_CONFIG_SKILL_KEY } from './ConfiguratorAgentDock';
-import { stashWorkflowConfigChatHandoff } from './workflowConfigChatHandoff';
+import { stashBeforeOpenTargetUi } from './agentUiOpenHandoff';
+import {
+  consumeWorkflowConfigChatHandoff,
+  peekWorkflowConfigChatHandoff,
+  stashWorkflowConfigChatHandoff,
+  WORKFLOW_CONFIG_HANDOFF_EVENT,
+} from './workflowConfigChatHandoff';
+
+const LIST_RETURN_AUTO_CONTINUE =
+  'Returned from a Specialist branch (Import Setting or other). ' +
+  'Resume the Workflow trunk now: bind Import Setting if needed, FilePath gate, publish menu. ' +
+  '✗ FORBIDDEN: hand off Import Setting again or propose returnToCaller. ' +
+  'Follow the Returned-from message and Remaining agent plan.';
+
 
 export type WorkflowHostContext = {
   surface?: string;
@@ -34,6 +47,8 @@ const WorkflowConfiguratorDock: React.FC<WorkflowConfiguratorDockProps> = (props
   const { addTabAndNavigate } = useTabNavigation();
   const [chatKey, setChatKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [autoContinueMessage, setAutoContinueMessage] = useState<string | null>(null);
+  const [handoffTick, setHandoffTick] = useState(0);
   const chatKeyRef = useRef<string | null>(null);
   chatKeyRef.current = chatKey;
   const onReloadRef = useRef(props.onReload);
@@ -42,14 +57,27 @@ const WorkflowConfiguratorDock: React.FC<WorkflowConfiguratorDockProps> = (props
   const banner = props.banner || props.hostContext.workflowName || props.scope;
 
   useEffect(() => {
+    const onHandoff = () => setHandoffTick((n) => n + 1);
+    window.addEventListener(WORKFLOW_CONFIG_HANDOFF_EVENT, onHandoff);
+    return () => window.removeEventListener(WORKFLOW_CONFIG_HANDOFF_EVENT, onHandoff);
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
-    setChatKey(null);
     setError(null);
     (async () => {
       try {
+        const peeked = peekWorkflowConfigChatHandoff();
+        const wantAuto = peeked.autoContinue;
+        const continued = (peeked.chatKey || '').trim();
         // TransactionId 0 = unbound list chat (EnsureWorkflowConfigChat allows >= 0).
-        const key = await genericAgentSvc.EnsureWorkflowConfigChat(0, props.scope);
-        if (!cancelled) setChatKey(key);
+        const key = continued
+          || (await genericAgentSvc.EnsureWorkflowConfigChat(0, props.scope));
+        if (continued) consumeWorkflowConfigChatHandoff();
+        if (!cancelled) {
+          setChatKey(key);
+          setAutoContinueMessage(wantAuto ? LIST_RETURN_AUTO_CONTINUE : null);
+        }
       } catch (e: any) {
         if (!cancelled) setError(e?.message || 'Could not open Workflow Configurator chat.');
       }
@@ -57,7 +85,7 @@ const WorkflowConfiguratorDock: React.FC<WorkflowConfiguratorDockProps> = (props
     return () => {
       cancelled = true;
     };
-  }, [props.scope]);
+  }, [props.scope, handoffTick]);
 
   const hostContextJson = useMemo(() => {
     const h = props.hostContext || {};
@@ -92,6 +120,54 @@ const WorkflowConfiguratorDock: React.FC<WorkflowConfiguratorDockProps> = (props
           };
         } catch (e: any) {
           return { ok: false, error: e?.message || 'Reload failed.' };
+        }
+      }
+      // Open API/JSON Import Setting editor from Workflow chat (GATE: Open Editor).
+      // Do not reuse Workflow chatSessionKey — Import editor starts its own Import Setting chat.
+      if (toolName === 'import_cfg_open') {
+        const kind = String(args?.kind || 'api').toLowerCase();
+        const id = Number(args?.settingParameterId ?? args?.dataSetId ?? 0);
+        if (!id || Number.isNaN(id)) {
+          return { ok: false, error: 'settingParameterId / dataSetId required.' };
+        }
+        const callerSession =
+          (chatKeyRef.current || '').trim()
+          || (genericAgentSvc.currentChatSessionKey || '').trim();
+        stashBeforeOpenTargetUi({
+          isSameSkill: false,
+          callerSessionKey: callerSession,
+          callerSkillKey: WORKFLOW_CONFIG_SKILL_KEY,
+        });
+        try {
+          if (kind === 'excel') {
+            addTabAndNavigate(
+              'excel-table-import-editor',
+              `Excel Import ${id}`,
+              { id },
+              true,
+            );
+          } else {
+            const jsonFileImport = kind === 'json';
+            addTabAndNavigate(
+              'rest-api-import-editor',
+              jsonFileImport ? `JSON Import ${id}` : `API Import ${id}`,
+              { id, jsonFileImport },
+              true,
+            );
+          }
+          return {
+            ok: true,
+            opened: true,
+            handedOff: true,
+            endListRun: true,
+            kind,
+            id,
+            fromWorkflow: true,
+            note:
+              'Import Setting Editor opened. STOP this Workflow turn — continue mapping in the Import Setting tab.',
+          };
+        } catch (e: any) {
+          return { ok: false, error: e?.message || 'Could not open Import Setting editor.' };
         }
       }
       if (toolName === 'workflow_open') {
@@ -186,6 +262,8 @@ const WorkflowConfiguratorDock: React.FC<WorkflowConfiguratorDockProps> = (props
             onHidePanel={props.onHidePanel}
             getHostContext={() => hostContextJson}
             onHostTool={handleHostTool}
+            autoContinueMessage={autoContinueMessage}
+            autoContinueOnlyIfEmpty={false}
           />
         )}
       </div>

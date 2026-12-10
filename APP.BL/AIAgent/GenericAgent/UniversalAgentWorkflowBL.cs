@@ -1292,6 +1292,7 @@ namespace App.BL.AIAgent.GenericAgent
             foreach (var line in lines)
                 sb.AppendLine(line);
             sb.AppendLine("Flow-tree: THIS Specialist is one branch. When the branch is done, propose_specialist_handoff(returnToCaller=true) so the caller resumes the trunk and picks the next branch (or finishes). Never invent the next branch on this leaf.");
+            sb.AppendLine("If this chat has sourceSessionKey (Hand-off or editor-open stamp): REQUIRED returnToCaller when the branch is done — do not open an unrelated Specialist.");
             return sb.ToString().Trim();
         }
 

@@ -210,9 +210,21 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
                 await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
 
+                // List→loop→detail: reconcile first — Rest API "fully bound" must not skip Done.
+                object listLoopContinue = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, tid)
+                    .ConfigureAwait(false);
                 object trunkContinue = null;
                 string next;
-                if (IsWorkflowImportFullyBound(tid))
+                if (listLoopContinue != null)
+                {
+                    var finished = (listLoopContinue as JObject)?.Value<bool?>("agentPlanFinished") == true;
+                    next = "Sidebar should show the Workflow under Workflow Automation. "
+                           + (finished
+                               ? ("List→loop→detail is complete. Steps Current is Done. "
+                                  + "REQUIRED: briefly summarize and finish — do NOT stay on Automate.")
+                               : AgentPlanRuntimeBL.FormatNextAfterContinue(listLoopContinue as JObject));
+                }
+                else if (IsWorkflowImportFullyBound(tid))
                 {
                     trunkContinue = await AgentPlanRuntimeBL.AdvanceAfterImportBoundAsync(context, tid).ConfigureAwait(false);
                     next = "Sidebar should show the Workflow under Workflow Automation. "
@@ -227,6 +239,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     published = true,
                     workflowTransactionId = tid,
                     menuPath = "Workflow Automation / " + (string.IsNullOrWhiteSpace(dto?.TransactionName) ? ("Workflow " + tid) : dto.TransactionName.Trim()),
+                    listLoopContinue,
                     trunkContinue,
                     NextStep = next
                 });
@@ -435,8 +448,26 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 if (diff.Count == 0 && peerDiff.Count == 0)
                 {
-                    // Values already saved — still advance trunk Current and follow the plan's NEXT step
-                    // (finish, App Builder, Search, Scheduler, another Workflow trunk step, …).
+                    // Values already saved — still sync Steps (list→loop→detail) or live-import bind advance.
+                    var listLoopNoChange = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, tid)
+                        .ConfigureAwait(false);
+                    if (listLoopNoChange != null)
+                    {
+                        await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
+                        var finishedNoChange = listLoopNoChange.Value<bool?>("agentPlanFinished") == true;
+                        return ApiIntegrationConfigBL.Ok(new
+                        {
+                            configured = false,
+                            message = "The command already has these values; nothing to change.",
+                            warnings,
+                            listLoopContinue = listLoopNoChange,
+                            NextStep = finishedNoChange
+                                ? ("List→loop→detail is complete. Steps Current is Done. "
+                                   + "REQUIRED: briefly summarize and finish — do NOT stay on Automate.")
+                                : AgentPlanRuntimeBL.FormatNextAfterContinue(listLoopNoChange)
+                        });
+                    }
+
                     if (IsWorkflowImportFullyBound(tid))
                     {
                         object publishedMenuNoChange = null;
@@ -572,7 +603,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 // After Import bind + FilePath are ready: same as editor Add To Main Menu (Workflow Automation submenu).
                 object publishedMenu = null;
                 object trunkContinue = null;
-                if (IsWorkflowImportFullyBound(tid))
+                // Prefer list→loop→detail reconcile FIRST — Rest API "fully bound" must not skip it
+                // (AdvanceAfterImportBound previously left Steps stuck on Automate with no Done summary).
+                object listLoopContinue = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, tid)
+                    .ConfigureAwait(false);
+
+                if (listLoopContinue == null && IsWorkflowImportFullyBound(tid))
                 {
                     var freshDto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
                     var pubOk = PublishWorkflowToMainMenuCore(
@@ -591,27 +627,25 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     if (pubOk)
                         await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
 
-                    // Advance trunk off Bind; next action follows the plan (AgentPlanRuntimeBL).
+                    // Live-import trunk (non list-loop): advance past Bind + FilePath.
                     trunkContinue = await AgentPlanRuntimeBL.AdvanceAfterImportBoundAsync(context, tid).ConfigureAwait(false);
                     await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
                 }
 
-                object listLoopContinue = null;
-                if (trunkContinue == null)
-                {
-                    listLoopContinue = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, tid)
-                        .ConfigureAwait(false);
-                }
-
                 string next;
-                if (autoBindImportSetting || trunkContinue != null)
-                    next = BuildNextAfterImportBind(trunkContinue as JObject, publishedMenu != null);
-                else if (listLoopContinue != null)
+                if (listLoopContinue != null)
                 {
                     await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
-                    next = "Editor reload requested. Tell the user what changed. "
-                           + AgentPlanRuntimeBL.FormatNextAfterContinue(listLoopContinue as JObject);
+                    var finished = (listLoopContinue as JObject)?.Value<bool?>("agentPlanFinished") == true;
+                    next = finished
+                        ? ("List→loop→detail is complete. Steps Current is Done. "
+                           + "REQUIRED: briefly summarize what was built (list import → Iteration → detail KEY map) "
+                           + "and that the user can run/schedule the Workflow. Do NOT stay on Automate.")
+                        : ("Editor reload requested. Tell the user what changed. "
+                           + AgentPlanRuntimeBL.FormatNextAfterContinue(listLoopContinue as JObject));
                 }
+                else if (autoBindImportSetting || trunkContinue != null)
+                    next = BuildNextAfterImportBind(trunkContinue as JObject, publishedMenu != null);
                 else
                 {
                     await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
