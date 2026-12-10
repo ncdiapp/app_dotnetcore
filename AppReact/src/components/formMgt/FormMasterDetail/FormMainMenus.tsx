@@ -9,7 +9,18 @@ import { useNavigate } from 'react-router-dom';
 import { setIsBusy, setIsNotBusy } from '../../../redux/features/ui/feedback/busyLoaderSlice';
 import { appTransactionService } from '../../../webapi/apptransactionsvc';
 import { appMessageService } from '../../../webapi/appmessagesvc';
-import { buildRoutePathFromParamObj, getReactPathForRouteCode } from '../../../helper/navigationHelper';
+import {
+  buildFormInstancePathWithRootPk,
+  buildRoutePathFromParamObj,
+  extractJsonRouteParams,
+  getReactPathForRouteCode,
+  isTransactionFormGroupPath,
+  isTransactionFormInstancePath,
+} from '../../../helper/navigationHelper';
+import {
+  cacheFormGroupSession,
+  resolveFormGroupSession,
+} from '../../../utils/transactionFormGroupHelper';
 import { useErrorMessage } from '../../../redux/hooks/useErrorMessage';
 import { useTabNavigation } from '../../../redux/hooks/useTabNavigation';
 import ApplicationFormBuilder from '../../transaction/ApplicationFormBuilder';
@@ -30,12 +41,21 @@ import {
 import type { FormMasterDetailRuntimeConfigApi } from './formMasterDetailRuntimeConfig';
 import RuntimeFieldSettingDrawer from './RuntimeFieldSettingDrawer';
 import { QRCodeCanvas } from 'qrcode.react';
-import { addTab, closeTab } from '../../../redux/features/ui/navigation/tabnavSlice';
+import {
+  addTab,
+  closeTab,
+  getCurrentActiveTab,
+  updateTabLabel,
+  updateTabPath,
+} from '../../../redux/features/ui/navigation/tabnavSlice';
 import { store } from '../../../redux/store';
 import TabPrintDialog from '../TabPrintDialog';
 import {
+  extractRootPkFromSavedFormData,
+  isEmptyFormRootPk,
   markWorkflowCreateAutoSaved,
   pruneWorkflowCreateBootstrap,
+  rememberWorkflowCreateRootPk,
   wasWorkflowCreateAutoSaved,
 } from './workflowCreateTabBootstrap';
 
@@ -468,11 +488,61 @@ const FormMainMenus: React.FC<FormMainMenusProps> = ({
         return;
       }
 
-      // After save, use the response only to update root PK / URL and trigger a SINGLE reload.
-      // handleAfterSave (onSave) clears caches and reloads the form exactly once; also calling
-      // onReloadCurrentForm here would load the form twice (duplicate TransactionForm/GetFormData).
-      if (onSave && result?.Object) {
-        onSave(result.Object);
+      // After first Create Save: promote App tab to Edit (label + ROOTPK), including
+      // TransactionFormGroup-hosted Create (embedded FormMasterDetail).
+      const savedObj = result?.Object ? { ...result.Object } : null;
+      if (savedObj) {
+        const rootPk = extractRootPkFromSavedFormData(savedObj, transactionDto);
+        if (rootPk && isEmptyFormRootPk(savedObj.RootPrimaryKeyValue)) {
+          savedObj.RootPrimaryKeyValue = rootPk;
+        }
+        const isTemplateHeaderOnly = Boolean(
+          controllerModel?.isTemplateHeader || controllerModel?.param2Obj?.isTemplateHeader,
+        );
+        if (rootPk && !isTemplateHeaderOnly && isNewForm) {
+          const activeTab = getCurrentActiveTab();
+          const editLabel = buildLinkTargetTabTitle('Edit', false, null, rootPk);
+          if (activeTab?.tabKey) {
+            rememberWorkflowCreateRootPk(activeTab.tabKey, rootPk);
+            dispatch(updateTabLabel({ tabKey: activeTab.tabKey, label: editLabel }));
+
+            if (isTransactionFormInstancePath(activeTab.path)) {
+              const newPath = buildFormInstancePathWithRootPk(activeTab.path, rootPk, {
+                preserveLinkTabTitle: false,
+                isNavigatedFromTab: true,
+              });
+              dispatch(updateTabPath({ tabKey: activeTab.tabKey, path: newPath, force: true }));
+              navigate(newPath, { replace: true });
+            } else if (isTransactionFormGroupPath(activeTab.path)) {
+              // Stay on FormGroup route; persist PK so remount opens Edit not another Create insert.
+              const sessionKey =
+                String(extractJsonRouteParams(activeTab.path)?.id ?? '') ||
+                String((controllerModel?.param2Obj as any)?.formGroupSessionKey ?? '');
+              if (sessionKey) {
+                const session = resolveFormGroupSession(sessionKey);
+                if (session) {
+                  cacheFormGroupSession(dispatch as any, sessionKey, {
+                    ...session,
+                    savedCreateRootPk: rootPk,
+                  });
+                }
+              }
+            }
+            appHelper.debugLog('Create Save → Edit tab', {
+              tabKey: activeTab.tabKey,
+              rootPk,
+              editLabel,
+              path: activeTab.path,
+            });
+          }
+        } else if (!rootPk && isNewForm) {
+          console.warn('[Create Save] missing RootPrimaryKeyValue on save response', savedObj);
+        }
+      }
+
+      // handleAfterSave (onSave) clears caches and reloads the form exactly once.
+      if (onSave && savedObj) {
+        onSave(savedObj);
       } else {
         (onReloadCurrentForm ?? onRefresh)?.();
       }

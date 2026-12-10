@@ -94,21 +94,55 @@ export function extractRootPkFromFormCachePayload(cached: any): string | null {
 /** Drop bootstrap state for closed tabs so a later Create can auto-save again. */
 export function pruneWorkflowCreateBootstrap(openTabKeys: Iterable<string>): void {
   const open = new Set(Array.from(openTabKeys).filter(Boolean));
-  for (const key of [...autoSavedTabKeys]) {
+  Array.from(autoSavedTabKeys).forEach((key) => {
     if (!open.has(key)) {
       autoSavedTabKeys.delete(key);
       rootPkByTabKey.delete(key);
       removeStoredPk(key);
     }
-  }
-  for (const key of [...rootPkByTabKey.keys()]) {
+  });
+  Array.from(rootPkByTabKey.keys()).forEach((key) => {
     if (!open.has(key)) {
       rootPkByTabKey.delete(key);
       removeStoredPk(key);
     }
-  }
+  });
 }
 
 export function isEmptyFormRootPk(rootPk: unknown): boolean {
   return !isRealRootPk(rootPk);
+}
+
+/**
+ * Resolve ROOTPK from SaveTransactionData response.
+ * Prefer RootPrimaryKeyValue; fall back to root unit IsPrimaryKey fields in DictOneToOneFields
+ * (API / some DB saves return PK only in field values).
+ */
+export function extractRootPkFromSavedFormData(
+  saved: any,
+  transactionDto?: any,
+): string | null {
+  if (!saved || typeof saved !== 'object') return null;
+  const direct = [
+    saved.RootPrimaryKeyValue,
+    saved.rootPrimaryKeyValue,
+    saved.DataTransferFromMasterDetailDto?.RootPrimaryKeyValue,
+    saved.DataTransferFromMasterDetailDto?.rootPrimaryKeyValue,
+  ];
+  for (const c of direct) {
+    if (isRealRootPk(c)) return String(c).trim();
+  }
+  const dict = saved.DictOneToOneFields || {};
+  const fields =
+    transactionDto?.RootMasterUnit?.AppTransactionFieldList ||
+    transactionDto?.AppTransactionUnitList?.[0]?.AppTransactionFieldList ||
+    [];
+  const truthy = (v: any) =>
+    v === true || v === 1 || v === '1' || (typeof v === 'string' && v.toLowerCase() === 'true');
+  for (const f of fields) {
+    if (!truthy(f?.IsPrimaryKey) && !truthy(f?.isPrimaryKey)) continue;
+    const name = f?.DataBaseFieldName || f?.dataBaseFieldName;
+    if (name != null && isRealRootPk(dict[name])) return String(dict[name]).trim();
+  }
+  return null;
 }

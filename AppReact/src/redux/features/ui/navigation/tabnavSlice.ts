@@ -213,6 +213,14 @@ const tabnavSlice = createSlice({
       }
     },
 
+    /** Set label on a specific tab (Create → Edit after first Save). */
+    updateTabLabel: (state, action: PayloadAction<{ tabKey: string; label: string }>) => {
+      const { tabKey, label } = action.payload;
+      if (!tabKey || !label) return;
+      const tab = state.tabs.find((t) => t.tabKey === tabKey);
+      if (tab) tab.label = label;
+    },
+
     /** Replace active tab path (e.g. after new FormMasterDetail save assigns param1 / root PK). */
     updateActiveTabPath: (state, action: PayloadAction<string>) => {
       const newPath = action.payload;
@@ -220,22 +228,27 @@ const tabnavSlice = createSlice({
       const activeTab = state.tabs.find(tab => tab.isActive);
       if (activeTab && canUpdateTabPath(activeTab.path, newPath)) {
         activeTab.path = newPath;
-        // Form Create→first Save upgrades param1 in the JSON route; keep initialPath in sync
-        // so tab reactivation never snaps back to the pre-save Create URL (Id=0 remount).
         if (isTransactionFormInstancePath(newPath)) {
           activeTab.initialPath = newPath;
         }
       }
     },
 
-    /** Replace a specific tab path (avoids corrupting another tab when isActive is out of sync). */
-    updateTabPath: (state, action: PayloadAction<{ tabKey: string; path: string }>) => {
-      const { tabKey, path } = action.payload;
+    /**
+     * Replace a specific tab path. `force` is required for Create→first Save so ROOTPK
+     * always sticks into path + initialPath (Edit-open shape).
+     */
+    updateTabPath: (
+      state,
+      action: PayloadAction<{ tabKey: string; path: string; force?: boolean }>,
+    ) => {
+      const { tabKey, path, force } = action.payload;
       if (!tabKey || !path) return;
       const tab = state.tabs.find((t) => t.tabKey === tabKey);
-      if (tab && canUpdateTabPath(tab.path, path)) {
+      if (!tab) return;
+      if (force || canUpdateTabPath(tab.path, path)) {
         tab.path = path;
-        if (isTransactionFormInstancePath(path)) {
+        if (force || isTransactionFormInstancePath(path)) {
           tab.initialPath = path;
         }
       }
@@ -332,7 +345,7 @@ const tabnavSlice = createSlice({
   }
 });
 
-export const { addTab, activateTab, closeTab, updateCurrentTabLabel, updateActiveTabPath, updateTabPath, preserveTabInitialPath, setCurrentTabDataToCache, setDataModelToCache, restoreTabs, resetTabs, syncHomeTabLanding, clearTabsForLogout } = tabnavSlice.actions;
+export const { addTab, activateTab, closeTab, updateCurrentTabLabel, updateTabLabel, updateActiveTabPath, updateTabPath, preserveTabInitialPath, setCurrentTabDataToCache, setDataModelToCache, restoreTabs, resetTabs, syncHomeTabLanding, clearTabsForLogout } = tabnavSlice.actions;
 
 // export const getDataModelFromCache = (dataModelKey: string) => {
 //   const currentState = store.getState();

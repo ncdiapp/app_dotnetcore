@@ -2,11 +2,21 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { RootState, store } from '../../redux/store';
-import { activateTab, closeTab, Tab } from '../../redux/features/ui/navigation/tabnavSlice';
+import { activateTab, closeTab, updateTabPath, Tab } from '../../redux/features/ui/navigation/tabnavSlice';
 import { collapseSidebar } from '../../redux/features/ui/navigation/sidebarSlice';
 import { cacheCurrentTabData } from '../../redux/hooks/useTabNavigation';
 import { useTheme } from '../../redux/hooks/useTheme';
-import { resolveTabNavigationPath, tabRoutePathsMatch } from '../../helper/navigationHelper';
+import {
+  buildFormInstancePathWithRootPk,
+  extractJsonRouteParams,
+  isTransactionFormInstancePath,
+  resolveTabNavigationPath,
+  tabRoutePathsMatch,
+} from '../../helper/navigationHelper';
+import {
+  getRememberedWorkflowCreateRootPk,
+  isEmptyFormRootPk,
+} from '../formMgt/FormMasterDetail/workflowCreateTabBootstrap';
 
 const TabHeaders: React.FC = () => {
   //const currentTheme = useSelector((state: RootState) => state.theme.currentTheme);
@@ -23,16 +33,26 @@ const TabHeaders: React.FC = () => {
   const navigateToTabKey = (tabKey: string) => {
     const tab = store.getState().tabnav.tabs.find((t) => t.tabKey === tabKey);
     if (!tab) return;
-    const path = resolveTabNavigationPath(tab);
+    let path = resolveTabNavigationPath(tab);
     if (!path) return;
+    // Create→Save may leave path without param1; restore ROOTPK like Edit open before show.
+    if (isTransactionFormInstancePath(path)) {
+      const params = extractJsonRouteParams(path);
+      const remembered = getRememberedWorkflowCreateRootPk(tabKey);
+      if (remembered && isEmptyFormRootPk(params?.param1)) {
+        path = buildFormInstancePathWithRootPk(path, remembered, params);
+        dispatch(updateTabPath({ tabKey, path, force: true }));
+      }
+    }
     navigate(path);
   };
 
   const handleTabClick = (tab: Tab) => {
     cacheCurrentTabData();
+    // Navigate before activate so Create form is not remounted under the destination tab.
+    navigateToTabKey(tab.tabKey);
     dispatch(activateTab(tab.tabKey));
     dispatch(collapseSidebar());
-    navigateToTabKey(tab.tabKey);
   };
 
   const handleCloseTab = (e: React.MouseEvent, tab: Tab) => {

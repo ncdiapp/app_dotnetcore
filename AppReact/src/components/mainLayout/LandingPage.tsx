@@ -12,6 +12,7 @@ import { setAutoCollapseOnPageOpen, collapseSidebar } from '../../redux/features
 import { restoreTabs, Tab, syncHomeTabLanding } from '../../redux/features/ui/navigation/tabnavSlice';
 import { getDefaultAuthenticatedTab, isMasterSysAdminFromContext } from '../../helper/adminPermissionHelper';
 import {
+  extractJsonRouteParams,
   extractRouteBasePath,
   isTransactionFormInstancePath,
 } from '../../helper/navigationHelper';
@@ -299,15 +300,15 @@ const LandingPage: React.FC = () => {
           <TabHeaders />
           <div className="flex h-1 min-h-0 w-full flex-auto flex-col p-4">
             <div className="flex h-full min-h-0 w-full flex-col overflow-auto">
-              {/* Remount when the route family or active tab changes.
-                  FormMasterDetail/FormListEdit encode record PK in the path JSON — remounting
-                  on every pathname change after first Save races the post-save reload and can
-                  leave "Reloading form…" stuck. Keep those instances mounted across PK updates;
-                  their param effects already reload data for the new key. */}
+              {/* Form routes: key by base + transaction id only — never activeTabKey.
+                  activate-before-navigate remounted Create under Search and Save wrote
+                  ROOTPK onto the wrong tab. Keep mounted across Create→Edit param1 upgrade. */}
               <Outlet
                 key={
                   isTransactionFormInstancePath(location.pathname)
-                    ? `${extractRouteBasePath(location.pathname)}|${activeTabKey ?? ''}`
+                    ? `${extractRouteBasePath(location.pathname)}|${
+                        extractJsonRouteParams(location.pathname)?.id ?? ''
+                      }`
                     : location.pathname
                 }
               />

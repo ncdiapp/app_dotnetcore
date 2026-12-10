@@ -69,6 +69,8 @@ export type TransactionFormGroupSessionData = {
   searchResultRowList: any[];
   /** AppSearch Id of the Data Model Template (TransactionGroupEditor). */
   dataModelTemplateSearchId?: number | null;
+  /** After Create Save inside this FormGroup tab — ROOTPK so remount opens Edit, not another insert. */
+  savedCreateRootPk?: string | null;
 };
 
 export type TransactionFormGroupOpenParam2 = {

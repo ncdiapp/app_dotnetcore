@@ -3,7 +3,12 @@ import { useParams, useLocation } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { useTheme } from '../../redux/hooks/useTheme';
 import { useTabDataAutoCache } from '../../redux/hooks/useTabNavigation';
-import { updateCurrentTabLabel, getCurrentActiveTab, getDataModelFromCache } from '../../redux/features/ui/navigation/tabnavSlice';
+import {
+  updateCurrentTabLabel,
+  updateTabLabel,
+  getCurrentActiveTab,
+  getDataModelFromCache,
+} from '../../redux/features/ui/navigation/tabnavSlice';
 import { tabRoutePathsMatch } from '../../helper/navigationHelper';
 import FormMasterDetail, { type TemplateHeaderEmbeddedForm } from '../formMgt/FormMasterDetail';
 import { FormGroupAgentHostsContext, FormGroupDockSlotContext, type FormGroupAgentHostEntry } from '../formMgt/FormAgent/formGroupDock';
@@ -31,6 +36,13 @@ import {
 } from '../../utils/transactionFormGroupHelper';
 import { adaptLinkTargetForFolderNavigationCreate } from '../../utils/folderNavigationHelper';
 import { appTransactionService } from '../../webapi/apptransactionsvc';
+import { buildLinkTargetTabTitle } from '../../utils/linkTargetTabTitle';
+import {
+  extractRootPkFromSavedFormData,
+  getRememberedWorkflowCreateRootPk,
+  isEmptyFormRootPk,
+  rememberWorkflowCreateRootPk,
+} from '../formMgt/FormMasterDetail/workflowCreateTabBootstrap';
 
 type NavigationObj = {
   currentIndex: number;
@@ -119,6 +131,11 @@ const TransactionFormGroup: React.FC = () => {
     }
     if (data) {
       data = repairFormGroupSession(data, param2Obj);
+      const tabKey = getCurrentActiveTab()?.tabKey;
+      const remembered = tabKey ? getRememberedWorkflowCreateRootPk(tabKey) : null;
+      if (remembered && isEmptyFormRootPk(data.savedCreateRootPk)) {
+        data = { ...data, savedCreateRootPk: remembered };
+      }
       setSessionData(data);
     } else {
       setSessionData(null);
@@ -278,12 +295,22 @@ const TransactionFormGroup: React.FC = () => {
   }, [linkTargetList, templateHeaderList, selectedLinkTarget, selecedDataRow, navigationObj, isHideLeftMenu]);
 
   useEffect(() => {
-    if (!param2Obj.tabTitle) return;
     const activeTab = getCurrentActiveTab();
-    if (activeTab && tabRoutePathsMatch(activeTab.path, location.pathname)) {
-      dispatch(updateCurrentTabLabel(param2Obj.tabTitle));
+    if (!activeTab || !tabRoutePathsMatch(activeTab.path, location.pathname)) return;
+    // After Create Save, keep Edit:pk — do not snap label back to "Create".
+    const savedPk =
+      getRememberedWorkflowCreateRootPk(activeTab.tabKey) ||
+      sessionData?.savedCreateRootPk ||
+      null;
+    if (savedPk && !isEmptyFormRootPk(savedPk)) {
+      dispatch(
+        updateCurrentTabLabel(buildLinkTargetTabTitle('Edit', false, null, savedPk)),
+      );
+      return;
     }
-  }, [dispatch, param2Obj.tabTitle, location.pathname]);
+    if (!param2Obj.tabTitle) return;
+    dispatch(updateCurrentTabLabel(param2Obj.tabTitle));
+  }, [dispatch, param2Obj.tabTitle, location.pathname, sessionData?.savedCreateRootPk]);
 
   const buildNavigationObj = useCallback((row: any, rowList: any[]): NavigationObj | null => {
     if (!Array.isArray(rowList) || rowList.length <= 1) return null;
@@ -414,6 +441,23 @@ const TransactionFormGroup: React.FC = () => {
         }
       }
 
+      // Remount after Create Save: reopen same ROOTPK (Edit), never blank Create again.
+      const tabKey = getCurrentActiveTab()?.tabKey;
+      const savedPk =
+        sessionData?.savedCreateRootPk ||
+        (tabKey ? getRememberedWorkflowCreateRootPk(tabKey) : null);
+      if (savedPk && !isEmptyFormRootPk(savedPk)) {
+        nextMainForms.forEach((cfg, i) => {
+          if (isEmptyFormRootPk(cfg.rootPrimaryKeyValue)) {
+            nextMainForms[i] = {
+              ...cfg,
+              rootPrimaryKeyValue: savedPk,
+              key: `main_form_${cfg.transactionId}_${savedPk}`,
+            };
+          }
+        });
+      }
+
       setCreateMainForms(nextMainForms);
       setCreateMainSearches(nextMainSearches);
     },
@@ -423,6 +467,7 @@ const TransactionFormGroup: React.FC = () => {
       buildSearchEmbedded,
       linkTargetList,
       sessionData?.linkTargetDto,
+      sessionData?.savedCreateRootPk,
       sessionKey,
       templateHeaderList,
     ],
@@ -603,6 +648,41 @@ const TransactionFormGroup: React.FC = () => {
     })),
   [headerForms]);
 
+  const handleCreateFormAfterSave = useCallback(
+    (savedFormData: any) => {
+      if (!isFormGroupCreateSession) return;
+      const rootPk = extractRootPkFromSavedFormData(savedFormData);
+      if (!rootPk) return;
+      const activeTab = getCurrentActiveTab();
+      const editLabel = buildLinkTargetTabTitle('Edit', false, null, rootPk);
+      if (activeTab?.tabKey) {
+        rememberWorkflowCreateRootPk(activeTab.tabKey, rootPk);
+        dispatch(updateTabLabel({ tabKey: activeTab.tabKey, label: editLabel }));
+      }
+      dispatch(updateCurrentTabLabel(editLabel));
+      if (sessionKey) {
+        setSessionData((prev) => {
+          if (!prev) return prev;
+          const nextSession = { ...prev, savedCreateRootPk: rootPk };
+          cacheFormGroupSession(dispatch, sessionKey, nextSession);
+          return nextSession;
+        });
+      }
+      setCreateMainForms((prev) =>
+        prev.map((cfg) =>
+          isEmptyFormRootPk(cfg.rootPrimaryKeyValue)
+            ? {
+                ...cfg,
+                rootPrimaryKeyValue: rootPk,
+                key: `main_form_${cfg.transactionId}_${rootPk}`,
+              }
+            : cfg,
+        ),
+      );
+    },
+    [dispatch, isFormGroupCreateSession, sessionKey],
+  );
+
   if (!sessionResolved || !businessTemplateReady) {
     return (
       <div className={`w-full h-full flex items-center justify-center ${theme.default}`}>
@@ -648,6 +728,7 @@ const TransactionFormGroup: React.FC = () => {
           embeddedRootPrimaryKeyValue: cfg.rootPrimaryKeyValue,
           embeddedParam2: cfg.param2,
         }}
+        onAfterSave={isFormGroupCreateSession && !cfg.isHeader ? handleCreateFormAfterSave : undefined}
       />
     </div>
   );

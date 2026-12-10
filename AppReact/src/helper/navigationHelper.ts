@@ -52,7 +52,11 @@ export function canUpdateTabPath(currentPath: string, newPath: string): boolean 
     const nextSkill = getAgentChatSkillKey(newPath);
     return !currentSkill || !nextSkill || currentSkill === nextSkill;
   }
-  if (extractRouteBasePath(currentPath) === extractRouteBasePath(newPath)) return true;
+  if (
+    extractRouteBasePath(currentPath).toLowerCase() === extractRouteBasePath(newPath).toLowerCase()
+  ) {
+    return true;
+  }
   // Editor create route `/openapi-doc-editor` becomes `/openapi-doc-editor/{id}` after the first save.
   const current = stripPathQuery(currentPath);
   const next = stripPathQuery(newPath);
@@ -61,6 +65,61 @@ export function canUpdateTabPath(currentPath: string, newPath: string): boolean 
   if (!longer.startsWith(`${shorter}/`)) return false;
   const extra = longer.slice(shorter.length + 1);
   return extra.length > 0 && !extra.includes('/');
+}
+
+/** Parse encoded JSON route param from FormMasterDetail-style paths. */
+export function extractJsonRouteParams(path: string): Record<string, unknown> | null {
+  if (!path) return null;
+  try {
+    const parts = stripPathQuery(path).split('/').filter((p) => p);
+    const lastPart = parts[parts.length - 1];
+    if (!lastPart) return null;
+    const json = lastPart.startsWith('%') ? decodeURIComponent(lastPart) : lastPart;
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isRealRouteParam1(value: unknown): boolean {
+  if (value == null) return false;
+  const s = String(value).trim();
+  return s !== '' && s !== '0';
+}
+
+/** Browser URL already has ROOTPK but tab path is still Create — upgrade tab, never snap back. */
+export function shouldUpgradeFormTabPathFromUrl(tabPath: string, urlPath: string): boolean {
+  if (!isTransactionFormInstancePath(tabPath) || !isTransactionFormInstancePath(urlPath)) return false;
+  if (extractRouteBasePath(tabPath).toLowerCase() !== extractRouteBasePath(urlPath).toLowerCase()) {
+    return false;
+  }
+  const tabParams = extractJsonRouteParams(tabPath);
+  const urlParams = extractJsonRouteParams(urlPath);
+  if (!tabParams || !urlParams) return false;
+  if (String(tabParams.id ?? '') !== String(urlParams.id ?? '')) return false;
+  return isRealRouteParam1(urlParams.param1) && !isRealRouteParam1(tabParams.param1);
+}
+
+/** After first Save, rewrite form tab path to include param1 (same shape as Edit open). */
+export function buildFormInstancePathWithRootPk(
+  existingPathOrBase: string,
+  rootPk: string | number,
+  paramSeed?: Record<string, unknown> | null,
+): string {
+  const fromPath = extractJsonRouteParams(existingPathOrBase) || {};
+  const seed: Record<string, unknown> = {
+    ...fromPath,
+    ...(paramSeed || {}),
+    param1: String(rootPk).trim(),
+  };
+  if (seed.isNavigatedFromTab == null) seed.isNavigatedFromTab = true;
+  const base = isTransactionFormInstancePath(existingPathOrBase)
+    ? extractRouteBasePath(existingPathOrBase)
+    : existingPathOrBase.startsWith('/')
+      ? existingPathOrBase
+      : `/${existingPathOrBase}`;
+  return buildRoutePathFromParamObj(base, seed);
 }
 
 /** Compare tab stored path with current browser route (handles encoded JSON route params). */

@@ -5,7 +5,9 @@ import type { RootState } from '../store';
 import { store } from '../store';
 import { addTab, activateTab, setDataModelToCache, updateTabPath } from '../features/ui/navigation/tabnavSlice';
 import {
+  buildFormInstancePathWithRootPk,
   buildRoutePathFromParamObj,
+  extractJsonRouteParams,
   getReactPathForRouteCode,
   getAgentChatSkillKey,
   isAgentChatPath,
@@ -14,8 +16,13 @@ import {
   isTransactionFormInstancePath,
   isStandaloneShellPath,
   resolveTabNavigationPath,
+  shouldUpgradeFormTabPathFromUrl,
   tabRoutePathsMatch,
 } from '../../helper/navigationHelper';
+import {
+  getRememberedWorkflowCreateRootPk,
+  isEmptyFormRootPk,
+} from '../../components/formMgt/FormMasterDetail/workflowCreateTabBootstrap';
 
 const FILE_MANAGEMENT_DEFAULT_CATEGORY = 3; // My Company
 
@@ -95,13 +102,27 @@ export const TabNavigationProvider: React.FC<{ children: ReactNode }> = ({ child
     if (isStandaloneShellPath(location.pathname)) return;
     const activeTab = tabs.find((t) => t.tabKey === activeTabKey);
     if (!activeTab) return;
-    const targetPath = resolveTabNavigationPath(activeTab);
+    let targetPath = resolveTabNavigationPath(activeTab);
     if (!targetPath) return;
+    // Create tab may still lack param1 after Save — restore remembered ROOTPK first.
+    if (isTransactionFormInstancePath(targetPath)) {
+      const params = extractJsonRouteParams(targetPath);
+      const remembered = getRememberedWorkflowCreateRootPk(activeTabKey);
+      if (remembered && isEmptyFormRootPk(params?.param1)) {
+        targetPath = buildFormInstancePathWithRootPk(targetPath, remembered, params);
+        dispatch(updateTabPath({ tabKey: activeTabKey, path: targetPath, force: true }));
+      }
+    }
     const currentFull = `${location.pathname}${location.search || ''}`;
     if (currentFull === targetPath || location.pathname === targetPath) return;
     if (tabRoutePathsMatch(targetPath, currentFull)) return;
+    // URL already Edit-shaped; tab still Create — upgrade tab, do not snap back.
+    if (shouldUpgradeFormTabPathFromUrl(targetPath, currentFull)) {
+      dispatch(updateTabPath({ tabKey: activeTabKey, path: currentFull, force: true }));
+      return;
+    }
     navigate(targetPath);
-  }, [activeTabKey, tabs, navigate, location.pathname, location.search, userContext]);
+  }, [activeTabKey, tabs, navigate, location.pathname, location.search, userContext, dispatch]);
 
   const value = useMemo((): TabNavigationApi => {
   const activateTabFlushing = (tabKey: string) => {

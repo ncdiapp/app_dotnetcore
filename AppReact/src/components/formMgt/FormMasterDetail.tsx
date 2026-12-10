@@ -3,8 +3,14 @@ import { createPortal } from 'react-dom';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { setIsBusy, setIsNotBusy } from '../../redux/features/ui/feedback/busyLoaderSlice';
-import { updateCurrentTabLabel, updateActiveTabPath, updateTabPath, getDataModelFromCache, getCurrentActiveTab } from '../../redux/features/ui/navigation/tabnavSlice';
-import { buildRoutePathFromParamObj, getReactPathForRouteCode } from '../../helper/navigationHelper';
+import { updateCurrentTabLabel, updateTabLabel, updateActiveTabPath, updateTabPath, getDataModelFromCache, getCurrentActiveTab } from '../../redux/features/ui/navigation/tabnavSlice';
+import { store } from '../../redux/store';
+import {
+  buildFormInstancePathWithRootPk,
+  extractJsonRouteParams,
+  getReactPathForRouteCode,
+  isTransactionFormInstancePath,
+} from '../../helper/navigationHelper';
 import { useTabDataAutoCache } from '../../redux/hooks/useTabNavigation';
 import { useErrorMessage } from '../../redux/hooks/useErrorMessage';
 import { useTheme } from '../../redux/hooks/useTheme';
@@ -15,12 +21,32 @@ import { EmbeddedLinkedPopupFrame } from './EmbeddedLinkedPopupFrame';
 import WorkflowExecutionMonitor from '../workflow/WorkflowExecutionMonitor';
 import appHelper from '../../helper/appHelper';
 import { applyLinkTargetValueMappingToFormData } from './FormMasterDetail/MasterDetailFlexLayoutForm/FormControls/formDataBindingHelper';
+import { buildLinkTargetTabTitle } from '../../utils/linkTargetTabTitle';
 import {
   extractRootPkFromFormCachePayload,
+  extractRootPkFromSavedFormData,
   getRememberedWorkflowCreateRootPk,
   isEmptyFormRootPk,
   rememberWorkflowCreateRootPk,
 } from './FormMasterDetail/workflowCreateTabBootstrap';
+
+/** Prefer a FormMasterDetail tab for this transaction — never Search/Home. */
+function resolveFormOwnerTabKey(
+  preferredKey: string | null,
+  transactionId: number | string | null,
+): string | null {
+  const tabs = store.getState().tabnav.tabs || [];
+  const sameTx = tabs.filter((t) => {
+    if (!isTransactionFormInstancePath(t.path)) return false;
+    const p = extractJsonRouteParams(t.path);
+    return String(p?.id ?? '') === String(transactionId ?? '');
+  });
+  if (preferredKey && sameTx.some((t) => t.tabKey === preferredKey)) return preferredKey;
+  if (sameTx.length === 0) return null;
+  const createLike = sameTx.find((t) => isEmptyFormRootPk(extractJsonRouteParams(t.path)?.param1));
+  if (createLike) return createLike.tabKey;
+  return sameTx.find((t) => t.isActive)?.tabKey ?? sameTx[0]?.tabKey ?? null;
+}
 
 /** When provided, form runs in embedded mode (e.g. User Editor "User Detail Info" tab) without route params. */
 export type FormMasterDetailEmbeddedProps = {
@@ -65,6 +91,8 @@ type FormMasterDetailProps = {
     onFormActionApiReady?: (api: FormMasterDetailActionApi) => void;
     /** Notify parent when dirty/new state changes (template header forms report to main toolbar). */
     onFormSaveStateChange?: (state: FormMasterDetailSaveState) => void;
+    /** After Save succeeds — FormGroup Create uses this to bind ROOTPK into the host session. */
+    onAfterSave?: (savedFormData: any) => void;
     /** When set, overrides field-setting buttons visibility (template header forms follow the main toolbar toggle). */
     forceEnableFormConfigButtons?: boolean;
 };
@@ -119,6 +147,7 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
     templateHeaderForms = EMPTY_TEMPLATE_HEADER_FORMS,
     onFormActionApiReady,
     onFormSaveStateChange,
+    onAfterSave,
     forceEnableFormConfigButtons,
 }) => {
     const { theme } = useTheme();
@@ -856,15 +885,17 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
     const handleAfterSave = useCallback(
         (savedFormData: any) => {
             if (!savedFormData) return;
-            let rootPk = savedFormData.RootPrimaryKeyValue;
-            if (savedFormData.DataTransferFromMasterDetailDto?.RootPrimaryKeyValue != null) {
-                rootPk = savedFormData.DataTransferFromMasterDetailDto.RootPrimaryKeyValue;
-            }
-            if (rootPk === undefined || rootPk === null || rootPk === '') {
+            const rootPk = extractRootPkFromSavedFormData(
+                savedFormData,
+                transactionExDtoRef.current || dataModel?.currentFormStructure,
+            );
+            if (!rootPk) {
+                appHelper.debugLog('handleAfterSave: no rootPk on save response', savedFormData);
                 return;
             }
 
-            const pkChanged = String(rootPrimaryKeyValue ?? '') !== String(rootPk);
+            const pkChanged = isEmptyFormRootPk(rootPrimaryKeyValue) ||
+                String(rootPrimaryKeyValue ?? '') !== String(rootPk);
 
             // Clear cached layout/structure so the post-save reload fetches fresh data
             // (mirrors handleReloadCurrentForm, which we no longer call separately after save).
@@ -881,6 +912,63 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
             lastLoadedKeyRef.current = null;
             skipFormCacheOnceRef.current = true;
 
+            // Convert Create tab → Edit-open shape. Embedded FormGroup Create still needs
+            // tab label + remembered PK (path stays TransactionFormGroup).
+            stickyRootPkRef.current = String(rootPk).trim();
+            const titleHint =
+                savedFormData?.FormTitleDisplay ||
+                savedFormData?.Display ||
+                savedFormData?.TransactionName ||
+                null;
+            const editLabel = buildLinkTargetTabTitle(
+                'Edit',
+                Boolean(titleHint && String(titleHint).trim()),
+                titleHint,
+                rootPk,
+            );
+            if (pkChanged) {
+                const activeTab = getCurrentActiveTab();
+                if (activeTab?.tabKey) {
+                    rememberWorkflowCreateRootPk(activeTab.tabKey, rootPk);
+                    dispatch(updateTabLabel({ tabKey: activeTab.tabKey, label: editLabel }));
+                }
+                dispatch(updateCurrentTabLabel(editLabel));
+            }
+            if (!isEmbedded) {
+                const ownerTabKey = resolveFormOwnerTabKey(
+                    formOwnerTabKeyRef.current || getCurrentActiveTab()?.tabKey || null,
+                    transactionId,
+                );
+                const ownerTab = ownerTabKey
+                    ? store.getState().tabnav.tabs.find((t) => t.tabKey === ownerTabKey)
+                    : null;
+                const newPath = buildFormInstancePathWithRootPk(
+                    ownerTab?.path || getReactPathForRouteCode('FormMasterDetail'),
+                    rootPk,
+                    {
+                        ...paramObj,
+                        id: paramObj?.id ?? transactionId,
+                        isNavigatedFromTab: paramObj?.isNavigatedFromTab !== false,
+                        preserveLinkTabTitle: false,
+                    },
+                );
+                if (ownerTabKey) {
+                    formOwnerTabKeyRef.current = ownerTabKey;
+                    rememberWorkflowCreateRootPk(ownerTabKey, rootPk);
+                    dispatch(updateTabPath({ tabKey: ownerTabKey, path: newPath, force: true }));
+                    if (pkChanged) {
+                        dispatch(updateTabLabel({ tabKey: ownerTabKey, label: editLabel }));
+                    }
+                } else {
+                    dispatch(updateActiveTabPath(newPath));
+                }
+                const stillOnOwnerTab =
+                    !ownerTabKey || getCurrentActiveTab()?.tabKey === ownerTabKey;
+                if (stillOnOwnerTab) {
+                    navigate(newPath, { replace: true });
+                }
+            }
+
             setControllerModel((prev: any) => ({
                 ...prev,
                 rootPrimaryKeyValue: rootPk,
@@ -890,51 +978,31 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
                 ...prev,
                 currentFormData: {
                     ...savedFormData,
+                    RootPrimaryKeyValue: rootPk,
                     IsNew: false,
                     IsDirty: false,
                 },
                 rootIdInCache: rootPk,
             }));
+            setParamObj((prev: any) => ({
+                ...prev,
+                param1: rootPk,
+                preserveLinkTabTitle: false,
+            }));
 
-            setParamObj((prev: any) => {
-                const next = { ...prev, param1: rootPk };
-                if (!isEmbedded) {
-                    const reactPath = getReactPathForRouteCode('FormMasterDetail');
-                    const newPath = buildRoutePathFromParamObj(reactPath, {
-                        ...next,
-                        isNavigatedFromTab: prev.isNavigatedFromTab !== false,
-                    });
-                    const ownerTabKey =
-                        formOwnerTabKeyRef.current || getCurrentActiveTab()?.tabKey || null;
-                    stickyRootPkRef.current = String(rootPk).trim();
-                    if (ownerTabKey) {
-                        formOwnerTabKeyRef.current = ownerTabKey;
-                        rememberWorkflowCreateRootPk(ownerTabKey, rootPk);
-                        dispatch(updateTabPath({ tabKey: ownerTabKey, path: newPath }));
-                    } else {
-                        dispatch(updateActiveTabPath(newPath));
-                    }
-                    // Don't steal focus if the user already left this Create tab during auto-save.
-                    const stillOnOwnerTab =
-                        !ownerTabKey || getCurrentActiveTab()?.tabKey === ownerTabKey;
-                    if (stillOnOwnerTab) {
-                        navigate(newPath, { replace: true });
-                    }
-                }
-                return next;
-            });
+            try {
+                onAfterSave?.(savedFormData);
+            } catch {
+                // parent optional
+            }
 
-            // Edit save (PK unchanged): changing paramObj does not re-run the data-loading
-            // effect, so reload once here. New form first save (PK changed) is handled by the
-            // effect, which now loads exactly once thanks to the dedup guard above.
-            // Always call through the ref so we use the loader that closes over the updated PK
-            // after React applies setParamObj (microtask), not a stale pre-save closure.
+            // Edit save (PK unchanged): reload once. First Save (pkChanged) reloads via effect.
             if (!pkChanged) {
                 void loadDataFromServerRef.current();
             }
         },
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [isEmbedded, dispatch, navigate, transactionId, rootPrimaryKeyValue]
+        [isEmbedded, dispatch, navigate, transactionId, rootPrimaryKeyValue, onAfterSave]
     );
 
     /** Apply command FormData in place (Angular executeServerCommandCallBack initLoadData) — no route/GetFormData reload. */
@@ -1024,7 +1092,8 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
 
     // Load data from cache or server
     useEffect(() => {
-        const tabKey = getCurrentActiveTab()?.tabKey || formOwnerTabKeyRef.current || null;
+        // Prefer form owner — active tab may already be Search after Create Save.
+        const tabKey = formOwnerTabKeyRef.current || getCurrentActiveTab()?.tabKey || null;
         const isEmbeddedForm = isEmbedded || !!param2Obj?.isEmbeddedByOtherPage;
         // Template-header role must be part of the cache key: the same transaction/pk is often
         // loaded once as main (menu visible) and once as template header (menu hidden). Sharing
@@ -1056,23 +1125,25 @@ const FormMasterDetail: React.FC<FormMasterDetailProps> = ({
             if (recoverPk) {
                 stickyRootPkRef.current = recoverPk;
                 rememberWorkflowCreateRootPk(tabKey, recoverPk);
-                const reactPath = getReactPathForRouteCode('FormMasterDetail');
-                setParamObj((prev: any) => {
-                    if (!isEmptyFormRootPk(prev?.param1) && String(prev.param1) === recoverPk) {
-                        return prev;
-                    }
-                    const next = { ...prev, param1: recoverPk };
-                    const newPath = buildRoutePathFromParamObj(reactPath, {
-                        ...next,
-                        isNavigatedFromTab: prev?.isNavigatedFromTab !== false,
-                    });
-                    dispatch(updateTabPath({ tabKey, path: newPath }));
-                    const stillOnOwnerTab = getCurrentActiveTab()?.tabKey === tabKey;
-                    if (stillOnOwnerTab) {
-                        navigate(newPath, { replace: true });
-                    }
-                    return next;
-                });
+                const newPath = buildFormInstancePathWithRootPk(
+                    getReactPathForRouteCode('FormMasterDetail'),
+                    recoverPk,
+                    {
+                        ...paramObj,
+                        id: paramObj?.id ?? transactionId,
+                        isNavigatedFromTab: paramObj?.isNavigatedFromTab !== false,
+                        preserveLinkTabTitle: false,
+                    },
+                );
+                dispatch(updateTabPath({ tabKey, path: newPath, force: true }));
+                if (getCurrentActiveTab()?.tabKey === tabKey) {
+                    navigate(newPath, { replace: true });
+                }
+                setParamObj((prev: any) =>
+                    !isEmptyFormRootPk(prev?.param1) && String(prev.param1) === recoverPk
+                        ? prev
+                        : { ...prev, param1: recoverPk, preserveLinkTabTitle: false },
+                );
                 return;
             }
         }
