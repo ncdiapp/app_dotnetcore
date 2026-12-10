@@ -48,7 +48,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return JsonConvert.SerializeObject(new { ok = false, error = "prompt is required." });
             }
 
-            var promptError = ValidateAskUserPrompt(prompt, context?.SkillKey, optionsJson, context?.ChatSessionKey);
+            var promptError = ValidateAskUserPrompt(prompt, context?.SkillKey, optionsJson, contextKey, context);
             if (promptError != null)
             {
                 return JsonConvert.SerializeObject(new { ok = false, error = promptError });
@@ -214,15 +214,38 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         /// <summary>
         /// ROOT sometimes titles a successful Phase A as "Cancelled" and pastes child JSON.
         /// Reject that so the model retries the real checklist (A/B1/B2/C).
+        /// Also refuses a second "Approve plan" ask_user after platform Steps UI already approved.
         /// </summary>
-        private static string ValidateAskUserPrompt(string prompt, string skillKey = null, string optionsJson = null, string chatSessionKey = null)
+        private static string ValidateAskUserPrompt(
+            string prompt,
+            string skillKey = null,
+            string optionsJson = null,
+            string contextKey = null,
+            AgentToolContext context = null)
         {
             var trimmed = SanitizeAskUserPrompt(prompt);
             if (string.IsNullOrWhiteSpace(trimmed))
                 return null;
 
+            var chatSessionKey = context?.ChatSessionKey;
             var nl = trimmed.IndexOfAny(new[] { '\r', '\n' });
             var firstLine = nl < 0 ? trimmed : trimmed.Substring(0, nl);
+
+            // Platform Steps UI already approved → refuse duplicate plan / Style 1|2 / Path A|B route cards.
+            if (AgentPlanBL.SessionHasApprovedWorkflowAgentPlan(
+                    chatSessionKey, context?.SkillKey, context?.UserId ?? 0, context?.DataSourceId ?? 0)
+                && (LooksLikeAgentPlanReapproveAsk(trimmed, optionsJson, contextKey)
+                    || LooksLikePostApproveImportArchitectureAsk(trimmed, optionsJson)))
+            {
+                return "PLAN_ALREADY_APPROVED: the user already approved the platform Agent Plan Steps UI "
+                    + "(list→loop→detail / live import). "
+                    + "✗ FORBIDDEN ask_user again: Style 1 vs Style 2, Path A vs Path B, Bulk Table vs Call-API-on-Form, "
+                    + "or Approve Plan / Proposed Path B checklists. "
+                    + "IMMEDIATELY continue Current Step with tools: "
+                    + "api_cfg_upsert_* → api_cfg_capture_sample (REQUIRED live GET) → import_cfg_create_from_api "
+                    + "→ workflow_plan_configuration (list Type 71 → Iteration → detail Type 71 with param→-1) → apply. "
+                    + "Do not re-ask architecture — the Steps plan already chose the route.";
+            }
 
             if (firstLine.IndexOf("Phase A Cancelled", StringComparison.OrdinalIgnoreCase) >= 0
                 || firstLine.IndexOf("Phase A Canceled", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -270,6 +293,79 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             // (excluded from Phase A "How would you like to proceed" ban via LooksLikeImportMappingGateOptions).
 
             return null;
+        }
+
+        /// <summary>
+        /// Style 1 vs 2 / Path A vs B architecture re-ask after Steps Approve (WORKFLOW7 failure mode).
+        /// </summary>
+        internal static bool LooksLikePostApproveImportArchitectureAsk(string prompt, string optionsJson)
+        {
+            var hay = ((optionsJson ?? "") + "\n" + (prompt ?? "")).ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+            if (ContainsAny(hay,
+                    "import_filepath", "filepath", "file path", "ftp",
+                    "preview tables", "existingtableaction", "drop & recreate",
+                    "open_editor", "auto_suggest", "visual mapping"))
+                return false;
+
+            var styleOrPath = ContainsAny(hay,
+                "style 1", "style 2", "style1", "style2",
+                "path a", "path b", "path c",
+                "bulk table import", "call api on", "business forms",
+                "recommended architecture", "import approach",
+                "stage list", "staging import", "form-based",
+                "which style", "which path", "choose style", "choose path");
+            if (!styleOrPath) return false;
+            // Single-API dump vs list-loop is also an architecture fork after Steps already chose list→loop.
+            return ContainsAny(hay,
+                "style", "path a", "path b", "bulk", "form", "architecture",
+                "option 1", "option 2", "1)", "2)", "recommended");
+        }
+
+        /// <summary>
+        /// Detects a second "approve the import/workflow plan" ask_user after Steps UI consent.
+        /// Must not match FilePath / Preview Tables / Drop|Modify|Leave / style-first gates.
+        /// </summary>
+        internal static bool LooksLikeAgentPlanReapproveAsk(string prompt, string optionsJson, string contextKey)
+        {
+            if (!string.IsNullOrWhiteSpace(contextKey))
+            {
+                var ck = contextKey.Trim();
+                if (ck.Equals(AgentPlanBL.PlanContextKey, StringComparison.OrdinalIgnoreCase)
+                    || ck.IndexOf("approve_agent_plan", StringComparison.OrdinalIgnoreCase) >= 0
+                    || ck.IndexOf("confirm_agent_plan", StringComparison.OrdinalIgnoreCase) >= 0
+                    || ck.Equals("approve_plan", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            var hay = ((optionsJson ?? "") + "\n" + (prompt ?? "")).ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+
+            // FilePath / preview / table sync — never treat as plan re-approve.
+            if (ContainsAny(hay,
+                    "import_filepath", "filepath", "file path", "ftp", "app file management",
+                    "preview tables", "open preview", "existingtableaction", "drop & recreate",
+                    "modify tables", "leave existing"))
+                return false;
+
+            var approveOpt = ContainsAny(hay,
+                "\"id\":\"approve_plan\"",
+                "\"id\": \"approve_plan\"",
+                "approve_plan",
+                "approve plan & start",
+                "approve plan and start",
+                "approve plan — start",
+                "approve plan - start",
+                "approve this plan",
+                "approve_agent_plan");
+            var planWording = ContainsAny(hay,
+                "proposed", "automated import plan", "import approach", "path b",
+                "style 2", "iteration loop", "list → loop", "list->loop",
+                "would you like to approve this plan", "proceed with building");
+            if (approveOpt && planWording) return true;
+            if (approveOpt && ContainsAny(hay, "workflow", "import plan", "staging import")) return true;
+            if (planWording && ContainsAny(hay, "approve this plan", "approve plan")) return true;
+            return false;
         }
 
         /// <summary>

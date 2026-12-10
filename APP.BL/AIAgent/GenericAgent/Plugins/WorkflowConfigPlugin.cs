@@ -149,7 +149,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         [AgentTool("workflow_validate",
             "Validate one saved Workflow against the real executor contract: root, dangling / cyclic / empty-display edges, unsupported " +
             "ActionTypes, Execute SQL stored in the wrong column, missing Data Transfer binding for Call API / Data Transfer, missing import " +
-            "settings, incomplete Batch sources, external Transaction references. Read-only; run it after any change and report errors honestly.")]
+            "settings, incomplete Batch sources, Type 71 API query/path param maps (incl. required params from parent API), external Transaction references. " +
+            "Read-only; run it after any change and report errors honestly.")]
         public string Validate(
             AgentToolContext context = null,
             [AgentParam("Workflow TransactionId (configuration id).")] int? workflowTransactionId = null)
@@ -176,6 +177,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         CommandId = c.Id == null ? (int?)null : Convert.ToInt32(c.Id)
                     });
                 }
+
+                // Path B Type 71: required query/path params from Import Setting → parent API Operation.
+                AppendRestApiRequiredParamIssues(commands, tid, issues);
 
                 // Path A peer DM: refuse EntityInfo_dbo_* table-scaffold Transactions as the Loop child Form.
                 foreach (var c in commands)
@@ -433,6 +437,118 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     StringComparison.OrdinalIgnoreCase);
             }
             catch { return false; }
+        }
+
+        /// <summary>
+        /// DB-backed Path B check: parent API Operation QueryParams/PathParams must be mapped on Type 71
+        /// (field id or -1). Unmapped required params → REST_API_PARAM_UNMAPPED; detail-shaped task outside
+        /// Iteration → REST_IMPORT_DETAIL_WITHOUT_LOOP.
+        /// </summary>
+        internal static void AppendRestApiRequiredParamIssues(
+            IReadOnlyList<AppProjectWorkFlowActionExDto> commands,
+            int workflowTransactionId,
+            List<WorkflowIssue> issues)
+        {
+            if (commands == null || issues == null) return;
+            foreach (var c in commands)
+            {
+                if (c?.ActionType != WorkflowContractCatalog.RestApiImportActionType) continue;
+                var settingId = c.ActionAttribute?.RestApiDbImportSettingId;
+                if (settingId == null || settingId.Value <= 0) continue;
+                var cmdId = c.Id == null ? (int?)null : Convert.ToInt32(c.Id);
+
+                IReadOnlyList<string> queryNames;
+                IReadOnlyList<string> pathNames;
+                try
+                {
+                    if (!TryGetParentApiParamNames(settingId.Value, out queryNames, out pathNames))
+                        continue;
+                }
+                catch
+                {
+                    continue;
+                }
+
+                var attr = c.ActionAttribute;
+                var anyRequired = false;
+                var anyUnmapped = false;
+                foreach (var name in queryNames)
+                {
+                    anyRequired = true;
+                    if (WorkflowValidator.IsRestApiParamMapped(attr?.QueryParamMappingList, name)) continue;
+                    anyUnmapped = true;
+                    issues.Add(new WorkflowIssue
+                    {
+                        Severity = "warning",
+                        Code = "REST_API_PARAM_UNMAPPED",
+                        Message = $"Command {cmdId} '{c.Name}': query parameter '{name}' is required by the bound API Operation but is (Not mapped). Map to a Level-1 field id, or -1 for Iteration KEY under Iteration Main Loop (list→loop→detail).",
+                        OwnerTransactionId = workflowTransactionId,
+                        CommandId = cmdId
+                    });
+                }
+                foreach (var name in pathNames)
+                {
+                    anyRequired = true;
+                    if (WorkflowValidator.IsRestApiParamMapped(attr?.PathParamMappingList, name)) continue;
+                    anyUnmapped = true;
+                    issues.Add(new WorkflowIssue
+                    {
+                        Severity = "warning",
+                        Code = "REST_API_PARAM_UNMAPPED",
+                        Message = $"Command {cmdId} '{c.Name}': path parameter '{name}' is required by the bound API Operation but is (Not mapped). Map to a Level-1 field id, or -1 for Iteration KEY under Iteration Main Loop.",
+                        OwnerTransactionId = workflowTransactionId,
+                        CommandId = cmdId
+                    });
+                }
+
+                if (anyRequired && anyUnmapped && cmdId.HasValue
+                    && !WorkflowValidator.IsUnderIterationMainLoop(commands, cmdId.Value))
+                {
+                    issues.Add(new WorkflowIssue
+                    {
+                        Severity = "warning",
+                        Code = "REST_IMPORT_DETAIL_WITHOUT_LOOP",
+                        Message = $"Command {cmdId} '{c.Name}' needs API params but Iteration Main Loop is not enabled on any ancestor. For list+detail imports: Type 71 list (GetAll IDs) → Iteration KEY → Type 71 detail with queryParamMappingsJson like {{\"referenceid\":-1}}. Do not leave a lone GetDetail task with unmapped params.",
+                        OwnerTransactionId = workflowTransactionId,
+                        CommandId = cmdId
+                    });
+                }
+            }
+        }
+
+        internal static bool TryGetParentApiParamNames(
+            int apiTableImportSettingId,
+            out IReadOnlyList<string> queryParamNames,
+            out IReadOnlyList<string> pathParamNames)
+        {
+            queryParamNames = Array.Empty<string>();
+            pathParamNames = Array.Empty<string>();
+            var importDto = App.BL.AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(apiTableImportSettingId);
+            if (importDto == null) return false;
+            var parentId = importDto.OtherSettingsDto?.ParentOperationId;
+            if (parentId == null || parentId.Value <= 0) return false;
+            var parent = App.BL.AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(parentId.Value);
+            var api = parent?.APIConfigParameters;
+            if (api == null) return false;
+
+            queryParamNames = FilterApiParamNames(api.QueryParams);
+            pathParamNames = FilterApiParamNames(api.PathParams);
+            return queryParamNames.Count > 0 || pathParamNames.Count > 0;
+        }
+
+        private static IReadOnlyList<string> FilterApiParamNames(Dictionary<string, string> dict)
+        {
+            if (dict == null || dict.Count == 0) return Array.Empty<string>();
+            var list = new List<string>();
+            foreach (var kv in dict)
+            {
+                var name = (kv.Key ?? "").Trim();
+                if (string.IsNullOrEmpty(name)) continue;
+                // dataparam=[] style placeholders are still "params" but empty JSON array is often list APIs —
+                // still surface them only when the name is a real identifier (always include).
+                list.Add(name);
+            }
+            return list;
         }
 
         /// <summary>True when SettingParameterId is a JsonFileTableImportSetting (Type 66/76).</summary>

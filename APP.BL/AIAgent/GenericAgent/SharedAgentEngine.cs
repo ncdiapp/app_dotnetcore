@@ -103,9 +103,10 @@ Order (do not reorder):
 For a NEW JsonFileTableImportSetting (or replacing JSON File sample) — only when the user asked to create/get started, or Workflow handed you this branch:
 1) Call import_cfg_pick_json_sample() with NO suggestedPath (opens File MGT Upload / Select). Only if the user already typed an absolute path → pick(suggestedPath).
 2) IMMEDIATELY import_cfg_create_from_json_file(fileId=…) or create_from_json_file(localFilePath=…) — platform creates now (no Confirm card). Do NOT ask_user Confirm & Start Creating.
-3) After create: REQUIRED ask_user GATE once — Open Import Setting Editor (UI) vs Auto-suggest mapping (chat).
-4) If Auto-suggest → IMMEDIATELY import_cfg_propose_mapping — platform AUTO-APPLIES recommended mapping (no second ask for plans / Open UI). Then ensure_tables → test_import.
-5) If Open Editor → import_cfg_open then propose_mapping (plan ask OK in editor).
+3) After create (JSON or API): PLATFORM asks GATE — Open Import Setting Editor vs Auto-suggest (create_from_api / propose_mapping enforce this; do not invent mapping silently).
+4) If Auto-suggest → IMMEDIATELY import_cfg_propose_mapping — platform AUTO-APPLIES recommended mapping (no second ask for Open UI). Then ensure_tables → test_import.
+5) If Open Editor → editor opens; propose_mapping returns plans — REQUIRED ask_user for tables/columns/Logical Keys; wait so the user can correct before apply.
+✗ FORBIDDEN: API or JSON mapping auto-apply without that GATE.
 ✗ FORBIDDEN: after Auto-suggest, ask_user again for plan_full/plan_core / Open Editor vs follow suggestions.
 ✗ FORBIDDEN: create_from_json_file(sampleJson=…) / update_sample(sampleJson=…) with model-authored or pasted JSON.
 ✗ FORBIDDEN: show Open Editor vs Auto-suggest BEFORE create_from_json_file succeeds (no setting yet).
@@ -125,12 +126,11 @@ Then returnToCaller when this is a Workflow branch.";
         private static readonly string AgentPlanAlreadyApprovedHardRule = @"
 
 ## Agent plan already approved (platform)
-The user already approved the live-import agent plan in the platform UI (Approve plan — continue in Workflow Agent).
-✗ Do NOT call ask_user to re-confirm that plan, checklist, or ""Approve Plan & Start"".
-✓ Immediately: workflow_plan_configuration (create_workflow if needed + add_task Import-type 66/76/71) then workflow_apply_configuration_plan — the platform AUTO-APPLIES this scaffold (no second Apply/Revise card). omit jsonImportSettingId until Import Setting returns.
-✓ Then workflow_open/reload, then Import Setting handoff only after the Import task exists.
-✗ Do NOT invent an Import Setting / sample JSON yourself before handoff.
-✗ Do NOT ask the user to Apply again for this scaffold — call apply and continue.";
+The user already approved the agent plan in the platform Steps UI (Approve plan). Keep building automatically — do not pause for another plan card.
+✗ FORBIDDEN ask_user for: ""Approve Plan & Start Import"", ""Approve this plan"", ""proposed automated import plan"", Path B / Style 2 checklists, or contextKey confirm_agent_plan / approve_plan. The platform REFUSES those (PLAN_ALREADY_APPROVED) — treat the error as a signal to call write tools immediately.
+✓ Immediately continue Current Step with tools (no second Approve). After APIs + Import Settings are ready: workflow_plan_configuration (list Type 71 → Iteration → detail Type 71 with param→-1) then workflow_apply_configuration_plan without another ask_user plan gate.
+✓ For JSON/Excel live-import trunk: workflow_plan_configuration (create_workflow + Import-type 66/76) then apply (AUTO-APPLIES); omit jsonImportSettingId until Import Setting returns; then FilePath gate only.
+✗ Do NOT invent samples / skip the approved order of Steps.";
 
         /// <summary>Mandatory interactive FilePath for Import JSON/Excel file tasks (66/67/76/77).</summary>
         private static readonly string ImportFilePathInteractiveHardRule = @"
@@ -207,7 +207,7 @@ The Workflow Agent already owns the live-import trunk and handed this branch to 
 Do your specialist work now for THIS branch only (e.g. Import Setting: pick sample → mapping → ensure tables; or whatever the handoff seedGoal says — App Builder/Forms is only one example).
 Import Setting first action: import_cfg_pick_json_sample() — wait for the user to Upload or Select a real JSON sample. Never invent sampleJson/fields/columns/mappings.
 After pick returns fileId/localFilePath: IMMEDIATELY create_from_json_file — no Confirm & Start Creating ask_user (platform auto-creates).
-After create: REQUIRED ask_user GATE once — Open Editor vs Auto-suggest. If Auto → propose_mapping (platform auto-applies) — no second plan/UI ask.
+After create (JSON or API): PLATFORM GATE Open Editor vs Auto-suggest — Open → mapping plans + user can correct tables/columns; Auto → propose_mapping auto-applies. Never silent-apply API mapping without GATE.
 ✗ FORBIDDEN: propose_specialist_handoff(returnToCaller=true) while create is unfinished (no fileId, no settingParameterId, empty mapping, or no GeneratedTableNameList). The platform will REFUSE early Return.
 ✗ Do NOT ask the user to Approve a live-import plan again until YOUR branch outcomes exist.
 ✓ Only after settingParameterId + SchemaDataSetMapping + staging tables: propose_specialist_handoff(returnToCaller=true, seedGoal=settingParameterId=<id> + tables + remaining trunk).";
@@ -540,6 +540,8 @@ A render button click arrives as a user message. If the user picked a row or a f
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowOwnedLiveImportHardRule;
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterImportSettingReturnHardRule;
+                    // Steps already approved earlier — refuse a second plan ask_user and keep building.
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + AgentPlanAlreadyApprovedHardRule;
                 }
                 else if (isWorkflowSkill && LooksLikeStuckAfterImportBoundBeforeForms(userMessage, chatHistory))
                 {
@@ -552,8 +554,53 @@ A render button click arrives as a user message. If the user picked a row or a f
                     var trunkApproved = await OfferWorkflowOwnedAgentPlanAsync(
                         userMessage, chatHistory, callbacks, resolvedChatKey, userId, dsId, ct)
                         .ConfigureAwait(false);
-                    if (trunkApproved)
-                        systemPrompt = (systemPrompt ?? "") + "\n\n" + AgentPlanAlreadyApprovedHardRule;
+                    if (!trunkApproved)
+                    {
+                        // Plan Steps shown (or user chose Stay/Revise) — do NOT start tools until Approve.
+                        var waitMsg =
+                            "Waiting for you to approve the plan before we start. "
+                            + "Click Approve on the Steps card, or tell me what to revise.";
+                        runSw.Stop();
+                        AgentLoopLog.Write("RUN_DONE",
+                            "ms=" + runSw.ElapsedMilliseconds + " reason=agent-plan-awaiting-approve");
+                        await Safe(callbacks?.OnDone, waitMsg).ConfigureAwait(false);
+                        return;
+                    }
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + AgentPlanAlreadyApprovedHardRule;
+
+                    // Workflow tree may already be ahead of Steps UI (e.g. stuck on "Prepare detail").
+                    try
+                    {
+                        var reconciled = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, 0)
+                            .ConfigureAwait(false);
+                        if (reconciled != null
+                            && (reconciled.Value<bool?>("agentPlanFinished") == true
+                                || string.Equals(reconciled.Value<string>("nextAction"), "Finish",
+                                    StringComparison.OrdinalIgnoreCase)))
+                        {
+                            var doneMsg =
+                                "List→loop→detail is already configured on the Workflow. "
+                                + "Agent plan Steps are Done — you can run or schedule this Workflow. "
+                                + "Tell me if you want anything else (screens, schedule, validation).";
+                            await Safe(callbacks?.OnToken, doneMsg).ConfigureAwait(false);
+                            runSw.Stop();
+                            AgentLoopLog.Write("RUN_DONE",
+                                "ms=" + runSw.ElapsedMilliseconds + " reason=list-loop-plan-reconciled-done");
+                            await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
+                            return;
+                        }
+                        if (reconciled != null
+                            && reconciled.Value<bool?>("agentPlanAdvanced") == true)
+                        {
+                            systemPrompt = (systemPrompt ?? "") + "\n\n"
+                                + "Agent plan Steps were advanced to match the Workflow tree. "
+                                + AgentPlanRuntimeBL.FormatNextAfterContinue(reconciled);
+                        }
+                    }
+                    catch (Exception swallowed)
+                    {
+                        SwallowLog.Write(swallowed, "list-loop plan reconcile must not fail the run");
+                    }
                 }
                 else if (isWorkflowSkill)
                 {
@@ -1077,9 +1124,9 @@ A render button click arrives as a user message. If the user picked a row or a f
         }
 
         /// <summary>
-        /// Workflow Agent: show detailed live-import agent plan once; persist on approve.
-        /// Always continues the Workflow turn afterward (plan is guidance, not a leave-chat gate).
-        /// Returns true when the agent plan is already approved (this turn or a prior turn in this chat).
+        /// Workflow Agent: show agent-plan Steps UI first; persist only on Approve.
+        /// Returns true only when the plan is already approved (prior Persist) or Approve this turn.
+        /// Returns false when Stay/Revise or HITL unavailable — caller MUST stop the turn (no tools yet).
         /// </summary>
         private static async Task<bool> OfferWorkflowOwnedAgentPlanAsync(
             string userMessage,
@@ -1096,10 +1143,13 @@ A render button click arrives as a user message. If the user picked a row or a f
                 {
                     var detail = AppGenericAgentSessionBL.LoadBySessionKey(
                         chatSessionKey, AgentPlanBL.WorkflowSkillKey, userId, dataSourceId);
+                    // PersistAgentPlan only runs after Approve — so a stored agentPlan means consent already given.
                     var existing = AgentPlanBL.TryFindLatest(detail?.Messages);
                     if (existing != null
-                        && string.Equals(existing.TemplateKey, AgentPlanBL.TemplateWorkflowOwnedLiveImport,
-                            StringComparison.OrdinalIgnoreCase))
+                        && (string.Equals(existing.TemplateKey, AgentPlanBL.TemplateWorkflowOwnedLiveImport,
+                                StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(existing.TemplateKey, AgentPlanBL.TemplateWorkflowApiListLoopDetail,
+                                StringComparison.OrdinalIgnoreCase)))
                         return true;
                 }
             }
@@ -1118,21 +1168,33 @@ A render button click arrives as a user message. If the user picked a row or a f
             }
             catch { /* ignore */ }
 
-            var plan = AgentPlanBL.BuildWorkflowInternalLiveImportPlan(forms);
+            // API list→loop→detail uses the same Steps UI, but not the JSON/Excel FilePath trunk.
+            var plan = AgentPlanBL.LooksApiListLoopDetail(userMessage, chatHistory)
+                ? AgentPlanBL.BuildWorkflowApiListLoopDetailPlan(forms)
+                : AgentPlanBL.BuildWorkflowInternalLiveImportPlan(forms);
             await EmitAgentPlanAsync(plan, callbacks).ConfigureAwait(false);
 
             var onAsk = callbacks?.OnAskUser;
             if (onAsk == null)
             {
-                PersistAgentPlan(chatSessionKey, userId, dataSourceId, plan, AgentPlanBL.WorkflowSkillKey);
-                return true;
+                // No interactive consent channel — show Steps only; do not treat as approved / do not start.
+                return false;
             }
+
+            var approvePrompt = string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowApiListLoopDetail,
+                    StringComparison.OrdinalIgnoreCase)
+                ? "Review the Steps above. Approve to start building, or stay to revise the plan first."
+                : "Review the Steps above. Approve to continue in Workflow Builder, or stay to revise first.";
+            var approveDisplay = string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowApiListLoopDetail,
+                    StringComparison.OrdinalIgnoreCase)
+                ? "Approve plan — start building"
+                : "Approve plan — continue in Workflow Builder Agent";
 
             try
             {
                 var planResponse = await onAsk(new AgentAskUserEvent
                 {
-                    Prompt = "Approve this Workflow-owned live-import plan to continue, or revise in chat.",
+                    Prompt = approvePrompt,
                     Mode = "single_choice",
                     Ui = "button_group",
                     ContextKey = AgentPlanBL.PlanContextKey,
@@ -1141,12 +1203,12 @@ A render button click arrives as a user message. If the user picked a row or a f
                         new LookupItemDto
                         {
                             Id = AgentPlanBL.ApproveMarker,
-                            Display = "Approve plan — continue in Workflow Builder Agent"
+                            Display = approveDisplay
                         },
                         new LookupItemDto
                         {
                             Id = GeneralAgentConstants.StayInGeneralMarker,
-                            Display = "Stay / revise before continuing"
+                            Display = "Stay / revise before starting"
                         }
                     }
                 }).ConfigureAwait(false);

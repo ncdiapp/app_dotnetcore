@@ -883,6 +883,17 @@ namespace ExchangeBL
 
             schema.AllowAdditionalProperties = false;
 
+            // Live API / uploaded JSON may still be a top-level array while the import schema
+            // was generated with a single wrap node (legacy RootObject or per-API ActionCode name).
+            if (!string.IsNullOrWhiteSpace(jsonData) && schema.Properties != null)
+            {
+                var wrapName = AppIntergrationSettingBL.ResolveStagingRootWrapPropertyName(schema.Properties.Keys);
+                if (!string.IsNullOrWhiteSpace(wrapName))
+                {
+                    jsonData = AppIntergrationSettingBL.NormalizeJsonSampleDataForStagingTableImport(jsonData, wrapName);
+                }
+            }
+
             var executor = new TSqlExecutor(schema);
 
             return executor.ConvertJsonData2SqlParameterValue(jsonData, isSimulate);

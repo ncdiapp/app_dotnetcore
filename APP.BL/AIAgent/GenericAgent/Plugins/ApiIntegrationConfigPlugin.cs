@@ -305,6 +305,26 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     }
                 }
 
+                // 3rd-party HTTP: never accept invented JsonSampleData from the model — live capture only.
+                var strippedInventedSample = false;
+                if (ApiIntegrationConfigBL.LooksLikeThirdPartyHttpOp(patch)
+                    || ((target.IntergrationSettingId ?? 0) > 0
+                        && target.IntergrationSettingId != AppIntergrationSettingBL.AppBuiltInProviderId))
+                {
+                    foreach (var sampleProp in new[]
+                             {
+                                 "jsonSampleData", "JsonSampleData", "sampleJson", "SampleJson",
+                                 "responseSample", "ResponseSample"
+                             })
+                    {
+                        if (patch[sampleProp] != null)
+                        {
+                            patch.Remove(sampleProp);
+                            strippedInventedSample = true;
+                        }
+                    }
+                }
+
                 ApiIntegrationConfigBL.ApplyApiPatch(target, patch);
 
                 if (isCreate)
@@ -358,11 +378,28 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 var saved = result?.Object
                     ?? AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(target.Id, true);
+                var savedId = saved?.Id == null ? 0 : Convert.ToInt32(saved.Id);
+                var isThirdParty = (saved?.IntergrationSettingId ?? target.IntergrationSettingId ?? 0) > 0
+                    && (saved?.IntergrationSettingId ?? target.IntergrationSettingId)
+                        != AppIntergrationSettingBL.AppBuiltInProviderId;
+                if (isThirdParty && savedId > 0)
+                    ApiLiveSampleGateBL.MarkUpsertNeedsCapture(context?.ChatSessionKey, savedId);
+
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     saved = true,
                     providerId = saved?.IntergrationSettingId ?? target.IntergrationSettingId,
-                    api = ApiIntegrationConfigBL.SummarizeApiDetail(saved)
+                    api = ApiIntegrationConfigBL.SummarizeApiDetail(saved),
+                    strippedInventedJsonSampleData = strippedInventedSample ? true : (bool?)null,
+                    next = isThirdParty
+                        ? ("REQUIRED NEXT: api_cfg_capture_sample(settingParameterId="
+                           + savedId
+                           + ", confirmed=true) — live GET/POST response. "
+                           + "✗ FORBIDDEN: invent JsonSampleData or skip capture before import_cfg_create_from_api."
+                           + (strippedInventedSample
+                               ? " (Platform stripped invented jsonSampleData from upsert.)"
+                               : ""))
+                        : null
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
@@ -873,7 +910,6 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("true after ask_user")] bool? confirmed = null,
             [AgentParam("true = preview only")] bool? dryRun = null)
         {
-            _ = context;
             try
             {
                 var ids = new List<int>();
@@ -952,7 +988,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     var one = CaptureOneApiSample(id, ids.Count == 1 ? samplePayloadJson : null);
                     results.Add(one);
                     if (JObject.FromObject(one).Value<bool?>("ok") == true)
+                    {
                         okCount++;
+                        ApiLiveSampleGateBL.MarkCaptured(context?.ChatSessionKey, id);
+                    }
                 }
 
                 return ApiIntegrationConfigBL.Ok(new

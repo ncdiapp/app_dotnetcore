@@ -20,7 +20,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public const int SchemaVersion = 1;
 
         /// <summary>Bump when the catalog changes so the Agent / UI / tests see a new revision.</summary>
-        public const string ContractRevision = "wf-contract-6";
+        public const string ContractRevision = "wf-contract-7";
 
         public const int CompositionActionType = 200;
         public const int ExecuteSqlActionType = 42;
@@ -326,87 +326,91 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
                 case "importpaths":
                     head["title"] = "Import paths — Path A (Call API on Form) vs Path B (ApiTableImport) vs Path C (JSON file Import Setting)";
-                    head["decisionGate"] = "Before writing tasks, ask_user which path (or accept an explicit user choice). Recommend using the criteria below; never assume Import.";
+                    head["decisionGate"] = "If platform Agent Plan Steps UI was already Approved for list→loop→detail / live import: do NOT ask_user Style 1 vs 2 or Path A/B again — continue tools (capture_sample → create_from_api → plan/apply). Only when Steps were NOT shown: ask_user which STYLE in plain language first (business forms vs bulk table import). Never invent API response JSON — api_cfg_capture_sample required.";
                     head["pathA"] = new JObject
                     {
                         ["id"] = "form-callapi-save",
                         ["name"] = "Path A — Call API on a Transaction Form (then optional Save)",
-                        ["engine"] = "Peer Transaction commands: Call API Operation (59) + Data Transfer mapping (type 4 DM→API with response IsBlankTargetField) + usually Save (49). Workflow often shell-Iterates and attach_external those peer commands.",
-                        ["whatItIs"] = "Use the live Form/Data Model as the working surface. API request params come from Form fields; API response maps back into Form fields; Save persists when the business needs durable rows.",
-                        ["notOnlyImport"] = "Path A is NOT limited to 'build tables from one API and dump data'. Any existing Transaction can Call API to enrich, price, validate, or refresh fields.",
+                        ["engine"] = "Peer TX: Call API 59 + DT type 4 (response IsBlankTargetField) + usually Save 49; Workflow Iteration + attach_external.",
+                        ["whatItIs"] = "Form/DM is the working surface: request params from Form fields; response maps back; Save when durable.",
+                        ["notOnlyImport"] = "Not only staging dump — also enrich/price/validate existing Forms (FX, tax, PLM getMaterial→Save).",
                         ["examples"] = new JArray(
-                            "Order Form: loop open Orders, Call FX-rate API, write Rate onto each Order, recalculate amounts, Save.",
-                            "Style/Product Form: Call PLM getMaterial with ReferenceId from the Form, map response onto Form units, Save (classic import-shaped use of Path A).",
-                            "Quote Form: Call tax/shipping API with Form address fields; map fees back; leave Save to the user or automate it.",
-                            "Batch refresh: Iteration KEY = existing record PK → External RID loads that record → Call API → Save updates in place."
+                            "Order Form FX refresh via Iteration KEY → Call rate API → Save.",
+                            "Style/Product: Call getMaterial with Form ReferenceId → map → Save.",
+                            "Quote tax/shipping from Form address fields."
                         ),
                         ["preferWhen"] = new JArray(
-                            "Target is an existing business Transaction/Form (Order, Quote, Style, …), not a greenfield staging dump.",
-                            "Need Form formulas, validation, UI edit, or Save semantics after the API call.",
-                            "Need curated field mapping (subset) rather than full JSON→table staging.",
-                            "API is used to compute/enrich parameters on records that already live in APP."
+                            "Existing business Form; need formulas/UI/Save; curated field subset; enrich APP records."
                         ),
                         ["configure"] = new JArray(
-                            "1) Confirm Provider API Operation (api_cfg_*).",
-                            "2) Ensure destination Transaction/Form/fields exist (reuse or propose_schema FULL response when creating a warehouse DM).",
-                            "3) upsert_data_transfer type 4 on the peer TX: request Name MUST be 'Query Parameter - {param}' (or Path Parameter - …) + sourceFieldId; response rows IsBlankTargetField=true + json path + targetFieldId for ALL Form fields that exist.",
-                            "4) Peer Composition on the destination TX: optional Formula → Call API 59 → Save 49 as INTERNAL children (not separate Workflow externals). Set BatchLoopKeyMapToTransFieldId ONCE on this Composition when KEY is not the root PK.",
-                            "5) Workflow shell: Iteration Composition + workflow_config_one_task optionsJson.iteration={enabled:true, sourceType:'dataset', dataSetId, keyFieldName} (or search); attach_external the ONE peer Composition; peer KEY map via batchLoopKeyMapToFieldId on that peer commandId.",
-                            "6) New tasks default IsLogCommandStartEnd=true and IsLogErrorDetails=true."
+                            "1) Provider API (api_cfg_*).",
+                            "2) Destination Form/fields (reuse or propose_schema FULL response).",
+                            "3) upsert_data_transfer type 4: request Name='Query Parameter - {param}' + sourceFieldId; response IsBlankTargetField=true.",
+                            "4) Peer Composition: Formula? → 59 → 49; BatchLoopKeyMapToTransFieldId once if KEY≠root PK.",
+                            "5) Workflow Iteration + attach_external peer Composition; optionsJson.iteration={enabled:true,...}.",
+                            "6) Default logging flags on new tasks."
                         )
                     };
                     head["pathB"] = new JObject
                     {
                         ["id"] = "api-table-import-setting",
                         ["name"] = "Path B — ApiTableImportSetting (Type 71) — pure IMPORT",
-                        ["engine"] = "ApiTableImportSetting (MappingInternalCode=ApiTableImportSetting) + Workflow task Import Rest setting (71). Live API → staging tables via SchemaDataSetMapping. TX/Form optional and view-only.",
-                        ["whatItIs"] = "Dedicated import pipeline: design tables from API response nodes, map JSON→columns, Test Import, then loop Type 71 with query/path params (Iteration KEY = field id -1).",
+                        ["engine"] = "ApiTableImportSetting + Type 71 live API→staging. TX/Form optional/view-only. Param map field id or -1=Iteration KEY.",
+                        ["whatItIs"] = "Staging import shaped like API JSON; Test Import before Workflow.",
                         ["examples"] = new JArray(
-                            "Bulk load PLM material headers into PLM___* staging tables for analytics or later sync.",
-                            "Nightly dump of an external catalog API into APP staging with full nested collections."
+                            "Bulk PLM___* staging dump.",
+                            "List IDs then loop GetDetail — see listThenLoopDetail (never lone GetDetail + unmapped referenceid)."
                         ),
                         ["preferWhen"] = new JArray(
-                            "Goal is IMPORT into tables shaped like the API (full or near-full response), not Form business logic.",
-                            "Want Import Setting editor Test Import before Workflow.",
-                            "Nested JSON → multiple tables; avoid hand-building DT field maps for every property.",
-                            "Transaction/Form is only needed later to browse imported rows."
+                            "Bulk staging like API JSON; Test Import first; nested JSON→many tables; Form only to browse later."
                         ),
                         ["configure"] = new JArray(
-                            "1) Confirm Provider API Operation with sample JSON.",
-                            "2) import_cfg_create_from_api → Import Setting + staging tables; import_cfg_test_import with one param.",
-                            "3) Optional create_transaction_from_table + Form/Search for viewing only.",
-                            "4) Workflow: Iteration + Composition + add_task 71 with restApiDbImportSettingId; QueryParamMappingList value -1 = current Iteration KEY (or a Level-1 field id).",
-                            "5) workflow_validate; request_workflow_reload."
+                            "1) Provider + API sample(s).",
+                            "2) import_cfg_create_from_api → ensure_tables → test_import (each API if list+detail).",
+                            "3) If list+detail: ask_user ONE PATH B BUILD PLAN (listThenLoopDetail) before plan.",
+                            "4) Else: Iteration + add_task 71 + restApiDbImportSettingId; queryParamMappingsJson e.g. {\"referenceid\":-1}.",
+                            "5) workflow_validate (no REST_API_PARAM_UNMAPPED / REST_IMPORT_*); reload."
+                        )
+                    };
+                    head["listThenLoopDetail"] = new JObject
+                    {
+                        ["id"] = "list-then-loop-detail",
+                        ["when"] = "List/all-IDs API + get-one-by-id API (e.g. Material_GetAllR + getMaterial?referenceid=).",
+                        ["forbidden"] = "Lone Type71 GetDetail; Iteration off; param (Not mapped); abandon list Import after sync error.",
+                        ["steps"] = new JArray(
+                            "Both APIs + Import Settings (fix list sync; do not drop it)",
+                            "ask_user ONE PATH B BUILD PLAN (Approve/Revise)",
+                            "Type71 list → Iteration KEY → Type71 detail {\"param\":-1}",
+                            "Optional Form/Search after import validates"
                         )
                     };
                     head["recommend"] = new JObject
                     {
                         ["defaultImportBulkStaging"] = "pathB",
                         ["defaultEnrichExistingForms"] = "pathA",
-                        ["ambiguous"] = "ask_user with both options and one-line pros; do not start building tasks until chosen."
+                        ["ambiguous"] = "ask_user with plain Displays: 'Bulk import into database tables' vs 'Save through business forms'; do not title the card 'Path B' alone."
                     };
                     head["pathC"] = new JObject
                     {
                         ["id"] = "json-file-import-setting",
                         ["name"] = "Path C — JSON file Import Setting (Type 66 / 76)",
-                        ["engine"] = "JsonFileTableImportSetting + Workflow Type 66 (single file) or 76 (multi JSON from folder). SchemaDataSetMapping → staging tables. Configure via Import Setting Agent (import_cfg_*).",
-                        ["whatItIs"] = "Import JSON files from disk/URL/FTP/folder into staging tables shaped by an Import Setting.",
+                        ["engine"] = "JsonFileTableImportSetting + Type 66/76. import_cfg_* then Workflow bind.",
+                        ["whatItIs"] = "Import JSON files/folders into staging tables.",
                         ["preferWhen"] = new JArray(
-                            "Source is files/folders of JSON, not a live Provider API call per row.",
-                            "Already have or will create a JsonFileTableImportSetting (import_cfg_create_from_json_file)."
+                            "Source is files/folders of JSON, not live per-row API."
                         ),
                         ["configure"] = new JArray(
-                            "1) import_cfg_pick_json_sample → create_from_json_file(fileId) → propose_mapping → ensure_tables → test_import. Never invent sampleJson.",
-                            "2) Workflow add_task 66/76 (jsonImportSettingId optional until Import Setting returns); bind setting id + filePath via workflow_config_one_task.",
-                            "3) workflow_validate; request_workflow_reload."
+                            "1) pick_json_sample → create_from_json_file(fileId) → mapping → ensure_tables → test_import.",
+                            "2) add_task 66/76; bind setting + filePath via workflow_config_one_task.",
+                            "3) workflow_validate; reload."
                         )
                     };
                     head["shared"] = new JArray(
-                        "Path A/B need a configured Provider API Operation; Path C needs a JsonFileTableImportSetting.",
-                        "Path A/B can use Workflow shell Iteration over a KEY list (DataSet/Search).",
-                        "Do not fake Iteration with Type 42 VALUES.",
-                        "Do not tell users Type 71 only replays sample JSON — it calls the live API.",
-                        "Use Import Setting Agent (app-import-configurator) for Setting create/mapping; Workflow only binds setting ids."
+                        "Path A/B need Provider API; Path C needs JsonFileTableImportSetting.",
+                        "Never fake Iteration with Type 42 VALUES; Type 71 is live API.",
+                        "List+detail: follow listThenLoopDetail — style choice alone is NOT the full plan.",
+                        "Staging tables: per-API TablePrefix/wrap from ActionCode — never shared PLM___RootObject for every array API.",
+                        "User-facing plans: business sentences; no Type 71 / Setting # dumps as the main text."
                     );
                     return head;
 
@@ -424,9 +428,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         {
             "Execute SQL (42) reads NotificationMessage; the legacy builder wrote ActionAttribute.SqlStatement, so such tasks run with empty SQL.",
             "Call API (59) needs DataTransferSettingId: that setting is the API payload/response mapping for the same task. Execute Data Transfer (43) is a different task type (run a setting alone, often DM↔DM). Do not add Type 43 after Type 59 for the same API import. Read bindings back after any save.",
-            "Import Rest setting (71) runs LIVE ApiTableImportSetting (FromAPIToDatabase). Bind ActionAttribute.RestApiDbImportSettingId; map query/path via QueryParamMappingList/PathParamMappingList (field id, or -1 = current Iteration KEY). Do not claim it only replays sample JSON.",
-            "API path choice: Path A = Call API (59) on any Transaction Form (enrich/FX/tax/import-shaped Save). Path B = ApiTableImportSetting + Type 71 (pure staging IMPORT). Read section=importPaths; ask_user when ambiguous.",
-            "NEVER end with FinalResponse text like 'please confirm below' / 'confirm to continue' without calling ask_user in the SAME turn — the UI only shows option buttons when ask_user runs. After Path A/B is chosen, prefer calling the next tools immediately; if you must pause, ask_user(mode=single_choice, optionsJson [{id,display}]).",
+            "Import Rest (71) = LIVE ApiTableImportSetting. Bind RestApiDbImportSettingId; map query/path to field id or -1 (Iteration KEY). List-then-loop-detail: GetAll+GetOne ⇒ Type71 list → Iteration KEY → Type71 detail {\"param\":-1}. FORBIDDEN: lone GetDetail, Iteration off, param Not mapped, abandoning list Import after sync error.",
+            "API paths: A=Call API 59 on Form; B=ApiTableImport+71; C=JSON 66/76. Read importPaths; ask_user when ambiguous. List+detail also needs ask_user ONE PATH B BUILD PLAN (Path A/B alone is not enough).",
+            "NEVER FinalResponse 'please confirm below' without ask_user in the SAME turn. After Path A/B: list+detail/parameterized Path B → ONE PATH B BUILD PLAN once then tools; else call next tools. Pause only via ask_user(single_choice).",
             "Path A design (agent should build this shape): Workflow Iteration Composition (IsBatchCommand + DataSet/Search KEY) → attach_external ONE peer Composition (Call API 59 + Save 49 as its children). Set BatchLoopKeyMapToTransFieldId once on the peer Composition. Leaf-only attach_external can run but is a weaker design — prefer the Composition wrapper when creating. Never leave a named Iteration Loop unchecked/without KEY source.",
             "Iteration config convenience: workflow_config_one_task optionsJson.iteration={enabled:true, sourceType:'dataset', dataSetId, keyFieldName} (or search/childUnit). Peer KEY: batchLoopKeyMapToFieldId on the attach_external peer commandId. Prefer these over raw IsBatchCommand / BatchCommand* actionAttribute fields.",
             "Reusing an existing Iteration task is incomplete while its DataSet is an empty stub (no Data Source/SQL). workflow_validate reports BATCH_DATASET_UNUSABLE; workflow_get_one_task_config returns iterationWarnings. Fix with upsert_dataset + get_dataset_columns, then rebind iteration — do not claim done after attach_task alone.",

@@ -197,8 +197,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("import_cfg_create_from_api",
             "Create an ApiTableImportSetting from an existing API Operation (sample → SchemaDataSetMapping → staging tables). " +
-            "Path B prerequisite. Preview → ask_user → confirmed=true.")]
-        public string CreateFromApi(
+            "Path B prerequisite. Preview → ask_user → confirmed=true. " +
+            "After create the PLATFORM asks Open Import Setting Editor vs Auto-suggest (same as JSON) — do not skip or invent mapping behind the user's back.")]
+        public async Task<string> CreateFromApi(
             AgentToolContext context = null,
             [AgentParam("API Operation SettingParameterId (MappingInternalCode=ApiOperation).", isRequired: true)] int? apiOperationId = null,
             [AgentParam("When true, map onto existing tables instead of generating new staging tables (default false).")] bool? importToExistingTable = null,
@@ -217,6 +218,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     return ApiIntegrationConfigBL.Fail($"SettingParameterId {apiOperationId} is already an ApiTableImportSetting. Pass the parent API Operation id instead.");
                 if (string.IsNullOrWhiteSpace(api.JsonSampleData))
                     return ApiIntegrationConfigBL.Fail($"API Operation {apiOperationId} has no JsonSampleData. Capture a sample with api_cfg_capture_sample first.");
+
+                var liveSampleErr = ApiLiveSampleGateBL.RefuseCreateWithoutLiveSample(
+                    context?.ChatSessionKey,
+                    apiOperationId.Value,
+                    !string.IsNullOrWhiteSpace(api.JsonSampleData));
+                if (liveSampleErr != null)
+                    return ApiIntegrationConfigBL.Fail(liveSampleErr);
 
                 var toExisting = importToExistingTable == true;
                 var doTables = createTables != false;
@@ -241,7 +249,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 var dto = create.Object;
                 string tablesNote = null;
-                if (doTables && !toExisting)
+                var settingId = Convert.ToInt32(dto.Id);
+                // Platform GATE (not model ask_user): same as JSON — Open Editor vs Auto-suggest before mapping/tables.
+                var gate = await ImportMappingUiGateBL.OfferAsync(context, settingId, "API Import Setting")
+                    .ConfigureAwait(false);
+                object opened = null;
+                string next;
+                // Defer staging-table create until Auto-suggest (or later ensure_tables after Open-Editor plan).
+                if (ImportMappingUiGateBL.IsAutoSuggest(gate) && doTables && !toExisting)
                 {
                     var tables = DataExchangeSettingBL.GenerateTableAndScriptsFromSchemaDataSetMappingDto(dto);
                     if (!tables.IsSuccessfulWithResult)
@@ -250,22 +265,77 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                             + (ApiIntegrationConfigBL.ValidationMessages(tables.ValidationResult) ?? "unknown error")
                             + ". Call import_cfg_ensure_tables later.");
                     dto = tables.Object ?? AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(dto.Id);
-                    tablesNote = "tables+scripts generated";
+                    tablesNote = "tables+scripts generated (after Auto-suggest GATE)";
+                }
+                else if (ImportMappingUiGateBL.IsOpenEditor(gate))
+                {
+                    tablesNote = "tables deferred until user confirms mapping in Import Setting Editor";
+                }
+
+                if (ImportMappingUiGateBL.IsOpenEditor(gate))
+                {
+                    opened = await TryOpenImportSettingEditorAsync(context, settingId, ImportSettingConfigBL.KindApi)
+                        .ConfigureAwait(false);
+                    var openedOk = opened != null && (
+                        (opened as JObject)?.Value<bool?>("ok") == true
+                        || (opened as JObject)?.Value<bool?>("opened") == true
+                        || (opened as JObject)?.Value<bool?>("handedOff") == true);
+                    if (!openedOk && opened is string os)
+                        openedOk = os.IndexOf("\"opened\":true", StringComparison.OrdinalIgnoreCase) >= 0
+                                   || os.IndexOf("\"handedOff\":true", StringComparison.OrdinalIgnoreCase) >= 0;
+                    // Anonymous host payloads deserialize as JObject usually; also accept dynamic shapes.
+                    if (!openedOk)
+                    {
+                        try
+                        {
+                            var jo = opened as JObject ?? JObject.FromObject(opened);
+                            openedOk = jo.Value<bool?>("ok") == true
+                                       || jo.Value<bool?>("opened") == true
+                                       || jo.Value<bool?>("handedOff") == true;
+                            opened = jo;
+                        }
+                        catch { /* keep openedOk false */ }
+                    }
+                    if (!openedOk)
+                    {
+                        return ApiIntegrationConfigBL.Fail(
+                            "IMPORT_UI_OPEN_FAILED: user chose Open Import Setting Editor for setting #"
+                            + settingId
+                            + " but the Import Setting UI did not open. "
+                            + "✗ FORBIDDEN: continue propose_mapping / apply_mapping_patch / ensure_tables in chat. "
+                            + "Fix host dock / retry import_cfg_open(settingParameterId=" + settingId
+                            + ", kind=api), then propose_mapping in the editor.");
+                    }
+                    next = "User chose Open Import Setting Editor — UI opened. "
+                           + "STOP all further tools in THIS Workflow chat now (handedOff). "
+                           + "Editor Configurator continues: propose_mapping → user confirms tables/columns → apply. "
+                           + "✗ FORBIDDEN: apply_mapping_patch / ensure_tables here without that confirm.";
+                }
+                else if (ImportMappingUiGateBL.IsAutoSuggest(gate))
+                {
+                    next = "User chose Auto-suggest mapping in chat. "
+                           + "IMMEDIATELY import_cfg_propose_mapping(settingParameterId=" + settingId
+                           + ") — platform AUTO-APPLIES recommended mapping, then ensure_tables → test_import. "
+                           + "✗ Do not ask Open Editor again.";
+                }
+                else
+                {
+                    next = "ApiTableImportSetting created (settingParameterId=" + settingId + ") but mapping UI GATE was not answered. "
+                           + "REQUIRED: call import_cfg_propose_mapping — platform will re-ask Open Editor vs Auto-suggest. "
+                           + "✗ FORBIDDEN: invent/apply mapping without that GATE.";
                 }
 
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     created = true,
                     kind = ImportSettingConfigBL.KindApi,
-                    settingParameterId = Convert.ToInt32(dto.Id),
+                    settingParameterId = settingId,
                     actionCode = dto.ActionCode,
                     tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList,
                     tablesNote,
-                    next = "If HostContext.mode=list: request_import_setting_reload so the management list shows this row. " +
-                           "REQUIRED GATE once: ask_user Open Import Setting Editor vs Auto-suggest mapping (2 buttons). " +
-                           "If Auto → IMMEDIATELY propose_mapping (platform AUTO-APPLIES — no second plan/UI ask) → ensure_tables → test_import. " +
-                           "If Open → import_cfg_open then propose_mapping (plan ask OK). " +
-                           "Workflow add_task 71 with restApiDbImportSettingId."
+                    mappingUiGate = gate,
+                    importSettingOpened = opened,
+                    next
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
@@ -510,9 +580,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         [AgentTool("import_cfg_propose_mapping",
             "Propose ProcessMode + Logical Keys (logicalKeys per CreateTable from field names / sample uniqueness). " +
             "Never CreateTable for nodes with zero scalar/column fields — those are Ignore. " +
-            "Call AFTER the 2-option GATE (Open editor vs Auto-suggest) or when already in editor. " +
-            "Auto-suggest / chat-only (editor NOT open): platform AUTO-APPLIES the recommended full plan — no second ask_user. " +
-            "Editor open: ask_user 2–3 concrete node-named plans (Logical Keys); last option may be configure-myself. " +
+            "Platform enforces Open Editor vs Auto-suggest GATE first (JSON and API). " +
+            "Auto-suggest / chat-only: platform AUTO-APPLIES only after that GATE. " +
+            "Editor open / Open Editor chosen: return plans for ask_user (tables/columns/Logical Keys) — do NOT silent-apply. " +
             "Do NOT mix 'Open Import Setting Editor' into the plan ask.")]
         public async Task<string> ProposeMapping(
             AgentToolContext context = null,
@@ -524,12 +594,111 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
 
+                var settingId = Convert.ToInt32(dto.Id);
+                var kind = ImportSettingConfigBL.KindOf(dto) ?? "Import Setting";
                 var proposalObj = ImportSettingConfigBL.ProposeMapping(dto, preference);
                 var editorOpen = ImportSettingConfigBL.IsImportSettingEditorHost(
                     FormHostContextStore.Get(context?.ChatSessionKey));
 
-                // Auto-suggest / chat-only: user already chose recommended path at GATE — apply now, no plan/UI ask.
-                if (!editorOpen)
+                // Hard GATE: never silent-apply mapping until user chose Open Editor vs Auto-suggest.
+                var gate = await ImportMappingUiGateBL.EnsureBeforeChatAutoApplyAsync(
+                    context, settingId, kind + " Import Setting").ConfigureAwait(false);
+
+                if (ImportMappingUiGateBL.IsOpenEditor(gate) || editorOpen)
+                {
+                    object opened = null;
+                    if (!editorOpen)
+                    {
+                        opened = await TryOpenImportSettingEditorAsync(context, settingId, kind)
+                            .ConfigureAwait(false);
+                        var openJo = opened as JObject;
+                        if (openJo == null && opened != null)
+                        {
+                            try { openJo = JObject.FromObject(opened); opened = openJo; } catch { /* ignore */ }
+                        }
+                        var openOk = openJo != null && (
+                            openJo.Value<bool?>("ok") == true
+                            || openJo.Value<bool?>("opened") == true
+                            || openJo.Value<bool?>("handedOff") == true);
+                        if (!openOk && !editorOpen)
+                        {
+                            return ApiIntegrationConfigBL.Fail(
+                                "IMPORT_UI_OPEN_FAILED: Open Editor was chosen but Import Setting UI is not open. "
+                                + "Retry import_cfg_open(settingParameterId=" + settingId + "). "
+                                + "✗ FORBIDDEN: auto-apply mapping in chat.");
+                        }
+                    }
+
+                    // Platform asks mapping plan (do not rely on model ask_user / silent apply).
+                    var planPick = await OfferOpenEditorMappingPlanAsync(context, settingId, proposalObj)
+                        .ConfigureAwait(false);
+                    if (planPick == null)
+                    {
+                        var joPending = proposalObj == null
+                            ? new JObject()
+                            : (proposalObj as JObject) ?? JObject.FromObject(proposalObj);
+                        joPending["mappingUiGate"] = ImportMappingUiGateBL.OpenEditorId;
+                        joPending["autoApplied"] = false;
+                        joPending["settingParameterId"] = settingId;
+                        if (opened != null) joPending["importSettingOpened"] = JToken.FromObject(opened);
+                        joPending["next"] =
+                            "Open Editor path — waiting for mapping plan confirm. "
+                            + "Do NOT apply_mapping_patch / ensure_tables yet.";
+                        return ApiIntegrationConfigBL.Ok(joPending);
+                    }
+
+                    if (string.Equals(planPick, "configure_myself", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ImportMappingUiGateBL.MarkMappingPlanConfirmed(context?.ChatSessionKey, settingId);
+                        return ApiIntegrationConfigBL.Ok(new
+                        {
+                            proposed = true,
+                            autoApplied = false,
+                            mappingUiGate = ImportMappingUiGateBL.OpenEditorId,
+                            settingParameterId = settingId,
+                            userWillConfigureInEditor = true,
+                            next = "User will adjust tables/columns in the left editor. STOP and wait. "
+                                   + "When they say ready: import_cfg_ensure_tables after inspect."
+                        });
+                    }
+
+                    // plan_full / plan_core — apply now after explicit platform confirm.
+                    ImportMappingUiGateBL.MarkMappingPlanConfirmed(context?.ChatSessionKey, settingId);
+                    var pref = string.Equals(planPick, "plan_core", StringComparison.OrdinalIgnoreCase)
+                        ? "lean"
+                        : null;
+                    var planned = ImportSettingConfigBL.ProposeMapping(dto, pref);
+                    var planPatches = ImportSettingConfigBL.ExtractPatchesArray(planned);
+                    if (planPatches == null || planPatches.Count == 0)
+                        return ApiIntegrationConfigBL.Fail("Mapping plan produced no patches.");
+                    var planFail = ImportSettingConfigBL.ApplyMappingPatch(
+                        dto, planPatches, null, out var planApplied, out var planBigint);
+                    if (planFail != null) return ApiIntegrationConfigBL.Fail(planFail);
+                    var planFresh = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(dto.Id);
+                    return ApiIntegrationConfigBL.Ok(new
+                    {
+                        proposed = true,
+                        autoApplied = true,
+                        mappingUiGate = ImportMappingUiGateBL.OpenEditorId,
+                        mappingPlan = planPick,
+                        settingParameterId = settingId,
+                        patchesApplied = planApplied,
+                        bigintOverwritesFromSample = planBigint,
+                        summary = ImportSettingConfigBL.MappingSummary(planFresh ?? dto, null, 40),
+                        importSettingOpened = opened,
+                        next = ImportSettingConfigBL.PostMappingSyncAskNext(true)
+                    });
+                }
+
+                if (!ImportMappingUiGateBL.IsAutoSuggest(gate))
+                {
+                    return ApiIntegrationConfigBL.Fail(
+                        "MAPPING_UI_GATE_REQUIRED: ask the user Open Import Setting Editor vs Auto-suggest mapping "
+                        + "(platform GATE) before applying ProcessMode/columns. "
+                        + "Retry import_cfg_propose_mapping after the user answers — do not invent mapping silently.");
+                }
+
+                // Auto-suggest / chat-only: user already chose recommended path at GATE — apply now.
                 {
                     var patches = ImportSettingConfigBL.ExtractPatchesArray(proposalObj);
                     if (patches == null || patches.Count == 0)
@@ -569,7 +738,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     {
                         proposed = true,
                         autoApplied = true,
-                        settingParameterId = Convert.ToInt32(dto.Id),
+                        mappingUiGate = ImportMappingUiGateBL.AutoSuggestId,
+                        settingParameterId = settingId,
                         patchesApplied = applied,
                         bigintOverwritesFromSample = bigintOverwrites,
                         summary = ImportSettingConfigBL.MappingSummary(fresh ?? dto, null, 40),
@@ -580,8 +750,6 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                                ImportSettingConfigBL.PostMappingSyncAskNext(false)
                     });
                 }
-
-                return ApiIntegrationConfigBL.Ok(proposalObj);
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
@@ -606,6 +774,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             {
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+
+                var settingIdForGate = Convert.ToInt32(dto.Id);
+                var openEditorBlock = ImportMappingUiGateBL.RefuseWriteUntilOpenEditorPlanConfirmed(
+                    context?.ChatSessionKey, settingIdForGate, "apply_mapping_patch");
+                if (openEditorBlock != null)
+                    return ApiIntegrationConfigBL.Fail(openEditorBlock);
 
                 JArray patches = null;
                 if (!string.IsNullOrWhiteSpace(patchesJson))
@@ -862,11 +1036,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("true after ask_user")] bool? confirmed = null,
             [AgentParam("true = preview only")] bool? dryRun = null)
         {
-            _ = context;
             try
             {
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+
+                var ensureGate = ImportMappingUiGateBL.RefuseWriteUntilOpenEditorPlanConfirmed(
+                    context?.ChatSessionKey, Convert.ToInt32(dto.Id), "ensure_tables");
+                if (ensureGate != null)
+                    return ApiIntegrationConfigBL.Fail(ensureGate);
 
                 var inspection = ImportSettingConfigBL.InspectStagingTablesVsMapping(dto);
                 var inspJo = JObject.FromObject(inspection);
@@ -1440,6 +1618,125 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         // ─── helpers ─────────────────────────────────────────────────────────
+
+        static async Task<object> TryOpenImportSettingEditorAsync(
+            AgentToolContext context, int settingParameterId, string kind)
+        {
+            var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
+            if (callbacks?.OnHostTool == null)
+                return new { opened = false, note = "No host dock; tell the user the settingParameterId." };
+
+            var evt = new FormHostToolEvent
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                ToolName = "import_cfg_open",
+                ArgsJson = JsonConvert.SerializeObject(new
+                {
+                    settingParameterId,
+                    kind = NormalizeKind(kind) ?? kind
+                })
+            };
+            try
+            {
+                var raw = await callbacks.OnHostTool(evt).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(raw)) return new { opened = false };
+                try { return JObject.Parse(raw); }
+                catch
+                {
+                    try { return JsonConvert.DeserializeObject(raw); }
+                    catch { return new { opened = true, raw }; }
+                }
+            }
+            catch (Exception ex)
+            {
+                return new { opened = false, error = ex.Message };
+            }
+        }
+
+        /// <summary>Platform HITL for Open-Editor mapping plan (tables/columns/Logical Keys).</summary>
+        static async Task<string> OfferOpenEditorMappingPlanAsync(
+            AgentToolContext context,
+            int settingParameterId,
+            object proposalObj)
+        {
+            if (context == null || context.IsDeterministic) return null;
+            var onAsk = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnAskUser;
+            if (onAsk == null) return null;
+
+            string summary = null;
+            try
+            {
+                var jo = proposalObj as JObject ?? (proposalObj == null ? null : JObject.FromObject(proposalObj));
+                summary = jo?["summary"]?.ToString()
+                          ?? jo?["plans"]?.ToString()
+                          ?? jo?["askUserHint"]?.ToString();
+                if (!string.IsNullOrWhiteSpace(summary) && summary.Length > 600)
+                    summary = summary.Substring(0, 600) + "…";
+            }
+            catch { /* ignore */ }
+
+            var prompt = "Confirm mapping for Import Setting #" + settingParameterId
+                + " (tables / columns / Logical Keys)."
+                + (string.IsNullOrWhiteSpace(summary) ? "" : "\n\n" + summary)
+                + "\nPick a plan, or configure yourself in the left editor.";
+            try
+            {
+                var response = await onAsk(new AgentAskUserEvent
+                {
+                    Prompt = prompt,
+                    Mode = "single_choice",
+                    Ui = "button_group",
+                    Layout = "vertical",
+                    ContextKey = "import_mapping_plan:" + settingParameterId,
+                    Options = new List<LookupItemDto>
+                    {
+                        new LookupItemDto
+                        {
+                            Id = "plan_full",
+                            Display = "Apply recommended mapping (full tables / Logical Keys)"
+                        },
+                        new LookupItemDto
+                        {
+                            Id = "plan_core",
+                            Display = "Apply lean mapping (core tables only)"
+                        },
+                        new LookupItemDto
+                        {
+                            Id = "configure_myself",
+                            Display = "I will adjust tables/columns in the left editor — wait for me"
+                        }
+                    }
+                }).ConfigureAwait(false);
+
+                if (response?.SelectedIds != null)
+                {
+                    foreach (var id in response.SelectedIds)
+                    {
+                        if (string.IsNullOrWhiteSpace(id)) continue;
+                        var t = id.Trim();
+                        if (t.Equals("plan_full", StringComparison.OrdinalIgnoreCase)
+                            || t.Equals("plan_core", StringComparison.OrdinalIgnoreCase)
+                            || t.Equals("configure_myself", StringComparison.OrdinalIgnoreCase))
+                            return t;
+                        if (t.IndexOf("lean", StringComparison.OrdinalIgnoreCase) >= 0
+                            || t.IndexOf("core", StringComparison.OrdinalIgnoreCase) >= 0)
+                            return "plan_core";
+                        if (t.IndexOf("editor", StringComparison.OrdinalIgnoreCase) >= 0
+                            || t.IndexOf("myself", StringComparison.OrdinalIgnoreCase) >= 0)
+                            return "configure_myself";
+                        if (t.IndexOf("full", StringComparison.OrdinalIgnoreCase) >= 0
+                            || t.IndexOf("recommended", StringComparison.OrdinalIgnoreCase) >= 0)
+                            return "plan_full";
+                    }
+                }
+                return null;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch
+            {
+                return null;
+            }
+        }
 
         static string NormalizeKind(string kind)
         {

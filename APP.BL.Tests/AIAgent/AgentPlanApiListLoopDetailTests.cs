@@ -1,0 +1,102 @@
+using App.BL.AIAgent.GenericAgent;
+using APP.Components.Dto;
+using APP.Components.EntityDto;
+
+namespace APP.BL.Tests.AIAgent;
+
+public class AgentPlanApiListLoopDetailTests
+{
+    private const string UserPrompt =
+        "I need to import some material product data from a PLM system using APIs provided by that system.\n" +
+        "all PLM API need to set api header parameter: IntergrationAccessToken=xxx\n" +
+        "1. List all referenceids of material product:\n" +
+        "http://localhost/PlmAg/webapi/DataExchange/Material_GetAllR?dataparam=%5B%5D\n" +
+        "2. Get one material product details data by its' referenceid:\n" +
+        "http://localhost/PlmAg/webapi/Plm/Product/getMaterial?referenceid=3981\n" +
+        "Give me a solution and complete the import of all these material product details data.";
+
+    [Fact]
+    public void Detects_plm_list_and_detail_api_import()
+    {
+        Assert.True(AgentPlanBL.LooksApiListLoopDetail(UserPrompt));
+        Assert.True(AgentPlanBL.LooksWorkflowOwnedLiveImport(UserPrompt));
+    }
+
+    [Fact]
+    public void Builds_plain_language_steps_ui_plan_without_requiring_handoffs()
+    {
+        var plan = AgentPlanBL.BuildWorkflowApiListLoopDetailPlan(includeForms: false);
+        Assert.Equal(AgentPlanBL.TemplateWorkflowApiListLoopDetail, plan.TemplateKey);
+        Assert.True(plan.Steps.Count >= 5);
+        Assert.Contains(plan.Steps, s => s.Title.IndexOf("Connect APIs", StringComparison.OrdinalIgnoreCase) >= 0);
+        Assert.Contains(plan.Steps, s => s.Title.IndexOf("ID", StringComparison.OrdinalIgnoreCase) >= 0);
+        Assert.Contains(plan.Steps, s => s.Title.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0);
+        Assert.Contains(plan.Steps, s => s.Kind == "finish");
+        // No Import Setting Specialist jump required for the core trunk.
+        Assert.DoesNotContain(plan.Steps, s =>
+            string.Equals(s.OwnerSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase));
+        Assert.True(plan.Steps.Count(s => s.Kind == "trunk") >= 3);
+    }
+
+    [Fact]
+    public void Optional_forms_step_uses_app_builder()
+    {
+        var plan = AgentPlanBL.BuildWorkflowApiListLoopDetailPlan(includeForms: true);
+        Assert.Contains(plan.Steps, s =>
+            string.Equals(s.OwnerSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Single_json_file_import_is_not_list_loop_detail()
+    {
+        Assert.False(AgentPlanBL.LooksApiListLoopDetail(
+            "I have a JSON file. Create Import Setting and Workflow to import live data."));
+    }
+
+    [Fact]
+    public void Suggests_Done_when_list_iteration_and_detail_key_map_exist()
+    {
+        var plan = AgentPlanBL.BuildWorkflowApiListLoopDetailPlan(includeForms: false);
+        plan.CurrentStepIndex = 2; // stuck on "Prepare the detail API import"
+
+        var list = new AppProjectWorkFlowActionExDto
+        {
+            Id = 10,
+            ActionType = 71,
+            ActionAttribute = new AppActionAttributeDto { RestApiDbImportSettingId = 101 }
+        };
+        var loop = new AppProjectWorkFlowActionExDto
+        {
+            Id = 20,
+            ActionType = 200,
+            ActionAttribute = new AppActionAttributeDto
+            {
+                IsBatchCommand = true,
+                ChildActionList = new List<ChildTransactionCommandDto>
+                {
+                    new ChildTransactionCommandDto { CommandId = 30 }
+                }
+            }
+        };
+        var detail = new AppProjectWorkFlowActionExDto
+        {
+            Id = 30,
+            ActionType = 71,
+            ActionAttribute = new AppActionAttributeDto
+            {
+                RestApiDbImportSettingId = 202,
+                QueryParamMappingList = new List<KeyValuePair<string, int?>>
+                {
+                    new KeyValuePair<string, int?>("referenceid", -1)
+                }
+            }
+        };
+
+        var suggested = AgentPlanBL.SuggestApiListLoopDetailCurrentIndex(
+            plan, new[] { list, loop, detail });
+        Assert.NotNull(suggested);
+        Assert.True(suggested.Value > plan.CurrentStepIndex);
+        var advanced = AgentPlanBL.AdvanceToStepIndex(plan, suggested.Value);
+        Assert.True(AgentPlanBL.IsPlanCompleteOrFinish(advanced));
+    }
+}

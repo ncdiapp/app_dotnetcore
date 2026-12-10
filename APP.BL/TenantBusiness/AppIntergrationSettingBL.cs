@@ -648,6 +648,135 @@ END";
             return aOperationCallResult;
         }
 
+        /// <summary>
+        /// Legacy default property name when staging-table import wraps a top-level JSON array
+        /// (or a root object that only has scalar fields). Prefer
+        /// <see cref="SuggestStagingRootPropertyNameFromActionCode"/> so different APIs do not
+        /// all land on the same physical table (e.g. PLM___RootObject).
+        /// </summary>
+        public const string StagingTableImportRootObjectPropertyName = "RootObject";
+
+        /// <summary>
+        /// Build a stable, SQL/JSON-safe root node / TablePrefix fragment from an API ActionCode
+        /// (strips " ImportSetting", non-alnum → underscore). Null when nothing usable remains.
+        /// </summary>
+        public static string SuggestStagingRootPropertyNameFromActionCode(string actionCode)
+        {
+            if (string.IsNullOrWhiteSpace(actionCode)) return null;
+            var s = actionCode.Trim();
+            const string importSuffix = " ImportSetting";
+            if (s.EndsWith(importSuffix, StringComparison.OrdinalIgnoreCase))
+                s = s.Substring(0, s.Length - importSuffix.Length).Trim();
+
+            var chars = new char[s.Length];
+            var n = 0;
+            var prevUnderscore = false;
+            foreach (var c in s)
+            {
+                if (char.IsLetterOrDigit(c))
+                {
+                    chars[n++] = c;
+                    prevUnderscore = false;
+                }
+                else if (c == '_' || c == '-' || c == ' ' || c == '.')
+                {
+                    if (n == 0 || prevUnderscore) continue;
+                    chars[n++] = '_';
+                    prevUnderscore = true;
+                }
+            }
+            while (n > 0 && chars[n - 1] == '_') n--;
+            if (n == 0) return null;
+            var name = new string(chars, 0, n);
+            if (name.Length > 64) name = name.Substring(0, 64).TrimEnd('_');
+            if (name.Length == 0) return null;
+            if (char.IsDigit(name[0])) name = "T_" + name;
+            if (string.Equals(name, StagingTableImportRootObjectPropertyName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "Anonymous", StringComparison.OrdinalIgnoreCase))
+                return name + "_Data";
+            return name;
+        }
+
+        /// <summary>
+        /// Unique staging TablePrefix per API Import Setting so array wraps do not collide
+        /// (avoid shared provider prefix + RootObject → PLM___RootObject for every API).
+        /// </summary>
+        public static string SuggestUniqueTablePrefixForApiImportSetting(string actionCode, string providerOrParentPrefix)
+        {
+            var fromAction = SuggestStagingRootPropertyNameFromActionCode(actionCode);
+            if (!string.IsNullOrWhiteSpace(fromAction)) return fromAction;
+            if (!string.IsNullOrWhiteSpace(providerOrParentPrefix)) return providerOrParentPrefix.Trim();
+            return "ApiImport";
+        }
+
+        /// <summary>
+        /// Staging-table import mapping expects a root JSON object with named properties.
+        /// Top-level arrays and root objects that only contain scalar fields are wrapped as
+        /// {"{root}": ...}. Prefer a per-API <paramref name="preferredRootPropertyName"/> (ActionCode);
+        /// falls back to <see cref="StagingTableImportRootObjectPropertyName"/> only when none is given.
+        /// Idempotent when the payload is already a named object tree.
+        /// </summary>
+        public static string NormalizeJsonSampleDataForStagingTableImport(string jsonSampleData)
+            => NormalizeJsonSampleDataForStagingTableImport(jsonSampleData, null);
+
+        public static string NormalizeJsonSampleDataForStagingTableImport(string jsonSampleData, string preferredRootPropertyName)
+        {
+            if (string.IsNullOrWhiteSpace(jsonSampleData))
+            {
+                return jsonSampleData;
+            }
+
+            var rootName = SuggestStagingRootPropertyNameFromActionCode(preferredRootPropertyName)
+                           ?? StagingTableImportRootObjectPropertyName;
+
+            JToken jsonToken = JToken.Parse(jsonSampleData);
+
+            if (jsonToken.Type == JTokenType.Array)
+            {
+                return new JObject { [rootName] = jsonToken }.ToString();
+            }
+
+            if (jsonToken.Type == JTokenType.Object)
+            {
+                JObject orgJsonObject = (JObject)jsonToken;
+
+                // Already wrapped under the preferred / legacy root — leave as-is.
+                if (orgJsonObject.Properties().Count() == 1)
+                {
+                    var only = orgJsonObject.Properties().First();
+                    if (string.Equals(only.Name, rootName, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(only.Name, StagingTableImportRootObjectPropertyName, StringComparison.OrdinalIgnoreCase))
+                        return jsonSampleData;
+                }
+
+                bool containsNonArrayOrObjectProperty = orgJsonObject.Properties()
+                    .Any(prop => prop.Value.Type != JTokenType.Array && prop.Value.Type != JTokenType.Object);
+
+                if (containsNonArrayOrObjectProperty)
+                {
+                    return new JObject { [rootName] = orgJsonObject }.ToString();
+                }
+            }
+
+            return jsonSampleData;
+        }
+
+        /// <summary>
+        /// Property name the live import payload should wrap under when the schema expects a single root wrap
+        /// (legacy RootObject or a per-API ActionCode node).
+        /// </summary>
+        public static string ResolveStagingRootWrapPropertyName(IEnumerable<string> schemaPropertyNames)
+        {
+            if (schemaPropertyNames == null) return null;
+            var names = schemaPropertyNames.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToList();
+            if (names.Count == 0) return null;
+            var legacy = names.FirstOrDefault(n =>
+                string.Equals(n, StagingTableImportRootObjectPropertyName, StringComparison.OrdinalIgnoreCase));
+            if (legacy != null) return StagingTableImportRootObjectPropertyName;
+            if (names.Count == 1) return names[0];
+            return null;
+        }
+
         public static OperationCallResult<AppIntergrationSettingParameterExDto> CreateJsonDatabaseTableImportSettingFromJsonText(AppIntergrationSettingParameterExDto newImportSettingDto)
         {
             OperationCallResult<AppIntergrationSettingParameterExDto> aOperationCallResult = new OperationCallResult<AppIntergrationSettingParameterExDto>();
@@ -662,33 +791,10 @@ END";
                 {
                     try
                     {
-
-                        JToken jsonToken = JToken.Parse(newImportSettingDto.JsonSampleData);
-
-
-                        if (jsonToken.Type == JTokenType.Array)
-                        {
-                            JArray jsonArray = (JArray)jsonToken;
-                            JObject jsonObject = new JObject();
-                            jsonObject["RootObject"] = jsonArray;
-
-                            newImportSettingDto.JsonSampleData = jsonObject.ToString();
-                        }
-                        else if (jsonToken.Type == JTokenType.Object)
-                        {
-                            JObject orgJsonObject = (JObject)jsonToken;
-
-                            bool containsNonArrayOrObjectProperty = orgJsonObject.Properties()
-                                    .Any(prop => prop.Value.Type != JTokenType.Array && prop.Value.Type != JTokenType.Object);
-
-                            if (containsNonArrayOrObjectProperty)
-                            {
-                                JObject newJObject = new JObject();
-                                newJObject["RootObject"] = orgJsonObject;
-
-                                newImportSettingDto.JsonSampleData = newJObject.ToString();
-                            }
-                        }
+                        newImportSettingDto.JsonSampleData = NormalizeJsonSampleDataForStagingTableImport(
+                            newImportSettingDto.JsonSampleData,
+                            SuggestStagingRootPropertyNameFromActionCode(
+                                newImportSettingDto.ActionCode ?? newImportSettingDto.ExternalFieldName));
 
                         if (!newImportSettingDto.DataSourceId.HasValue)
                         {
@@ -1060,9 +1166,11 @@ END";
                 newImportSettingDto.HttpMethd = parentApiDto.HttpMethd;
                 // Third-party API providers often have no DataSourceRegisterId; staging tables still need a DB.
                 newImportSettingDto.DataSourceId = parentApiDto.DataSourceId ?? AppDataSourceRegisterBL.GetDefaultDataSourceRegId();
-                // Seed from provider (via parent prepare); setting page can overwrite without changing provider.
-                newImportSettingDto.TablePrefix = parentApiDto.TablePrefix;
-                newImportSettingDto.ActionCode = parentApiDto.ActionCode + " ImportSetting";
+                // Per-API prefix (from ActionCode) — do NOT reuse shared provider prefix alone, or every
+                // top-level JSON array becomes the same PLM___RootObject table and collides across APIs.
+                newImportSettingDto.ActionCode = (parentApiDto.ActionCode ?? "ApiOperation") + " ImportSetting";
+                newImportSettingDto.TablePrefix = SuggestUniqueTablePrefixForApiImportSetting(
+                    parentApiDto.ActionCode, parentApiDto.TablePrefix);
                 newImportSettingDto.APIConfigParameters = null;
                 newImportSettingDto.ApiconfigParameters = "";
                 newImportSettingDto.JsonSampleData = parentApiDto.JsonSampleData;

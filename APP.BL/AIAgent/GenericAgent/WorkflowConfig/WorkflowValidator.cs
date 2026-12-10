@@ -101,7 +101,156 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 }
             }
 
+            // Path B Type 71: param map / Iteration KEY structural checks (no DB — required API params are
+            // enriched by workflow_validate via Import Setting → parent Operation QueryParams/PathParams).
+            LintRestApiImportStructure(commands, issues);
+
             return issues;
+        }
+
+        /// <summary>
+        /// Structural Path B checks: unmapped Query/Path param rows, and field id -1 (Iteration KEY) without
+        /// an ancestor Composition that has Iteration Main Loop enabled.
+        /// </summary>
+        internal static void LintRestApiImportStructure(
+            IReadOnlyList<AppProjectWorkFlowActionExDto> commands,
+            List<WorkflowIssue> issues)
+        {
+            if (commands == null || commands.Count == 0 || issues == null) return;
+
+            var byId = commands
+                .Where(c => c != null)
+                .GroupBy(Id)
+                .ToDictionary(g => g.Key, g => g.First());
+            var parentOf = BuildInternalParentMap(commands);
+
+            foreach (var c in commands)
+            {
+                if (c?.ActionType != WorkflowContractCatalog.RestApiImportActionType) continue;
+                var attr = c.ActionAttribute;
+                if (attr?.RestApiDbImportSettingId == null) continue;
+
+                var id = Id(c);
+                LintParamMapRows(attr.QueryParamMappingList, "query", id, c.Name, issues);
+                LintParamMapRows(attr.PathParamMappingList, "path", id, c.Name, issues);
+
+                var usesIterationKey =
+                    HasMappedFieldId(attr.QueryParamMappingList, -1)
+                    || HasMappedFieldId(attr.PathParamMappingList, -1);
+                if (usesIterationKey && !HasIterationAncestor(id, parentOf, byId))
+                {
+                    issues.Add(Issue("warning", "REST_IMPORT_KEY_WITHOUT_ITERATION",
+                        $"Command {id} '{c.Name}' maps an API param to field id -1 (Iteration KEY) but no ancestor Composition has Iteration Main Loop (IsBatchCommand) enabled. Enable Iteration + KEY source, or map the param to a real Level-1 field id.",
+                        0, id, null));
+                }
+            }
+        }
+
+        private static Dictionary<int, int> BuildInternalParentMap(IReadOnlyList<AppProjectWorkFlowActionExDto> commands)
+        {
+            var parentOf = new Dictionary<int, int>();
+            foreach (var c in commands)
+            {
+                var edges = c?.ActionAttribute?.ChildActionList;
+                if (edges == null) continue;
+                var parentId = Id(c);
+                foreach (var edge in edges)
+                {
+                    if (edge == null || edge.ExternalTransactionId.HasValue) continue;
+                    if (!edge.CommandId.HasValue || edge.CommandId.Value <= 0) continue;
+                    // First parent wins (duplicate edges already flagged elsewhere).
+                    if (!parentOf.ContainsKey(edge.CommandId.Value))
+                        parentOf[edge.CommandId.Value] = parentId;
+                }
+            }
+            return parentOf;
+        }
+
+        /// <summary>True when <paramref name="commandId"/> has an ancestor Composition with Iteration Main Loop enabled.</summary>
+        public static bool IsUnderIterationMainLoop(
+            IReadOnlyList<AppProjectWorkFlowActionExDto> commands,
+            int commandId)
+        {
+            if (commands == null || commands.Count == 0 || commandId <= 0) return false;
+            var byId = commands
+                .Where(c => c != null)
+                .GroupBy(Id)
+                .ToDictionary(g => g.Key, g => g.First());
+            return HasIterationAncestor(commandId, BuildInternalParentMap(commands), byId);
+        }
+
+        private static bool HasIterationAncestor(
+            int commandId,
+            Dictionary<int, int> parentOf,
+            Dictionary<int, AppProjectWorkFlowActionExDto> byId)
+        {
+            var seen = new HashSet<int>();
+            var cur = commandId;
+            while (parentOf.TryGetValue(cur, out var parentId) && seen.Add(parentId))
+            {
+                if (byId.TryGetValue(parentId, out var parent)
+                    && parent?.ActionAttribute?.IsBatchCommand == true)
+                    return true;
+                cur = parentId;
+            }
+            return false;
+        }
+
+        /// <summary>True when the named query/path param is mapped to a Level-1 field id or -1 (Iteration KEY).</summary>
+        public static bool IsRestApiParamMapped(
+            List<KeyValuePair<string, int?>> maps,
+            string paramName)
+        {
+            if (maps == null || maps.Count == 0 || string.IsNullOrWhiteSpace(paramName)) return false;
+            foreach (var kv in maps)
+            {
+                if (!string.Equals((kv.Key ?? "").Trim(), paramName.Trim(), StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (kv.Value == null || kv.Value.Value == 0) return false;
+                return true; // positive field id or -1
+            }
+            return false;
+        }
+
+        /// <summary>True when any Query/Path param on this Type 71 maps to field id -1 (Iteration KEY).</summary>
+        public static bool UsesIterationKeyParam(AppProjectWorkFlowActionExDto command)
+        {
+            var attr = command?.ActionAttribute;
+            if (attr == null) return false;
+            return HasMappedFieldId(attr.QueryParamMappingList, -1)
+                   || HasMappedFieldId(attr.PathParamMappingList, -1);
+        }
+
+        private static bool HasMappedFieldId(List<KeyValuePair<string, int?>> maps, int fieldId)
+        {
+            if (maps == null || maps.Count == 0) return false;
+            foreach (var kv in maps)
+            {
+                if (kv.Value == fieldId) return true;
+            }
+            return false;
+        }
+
+        private static void LintParamMapRows(
+            List<KeyValuePair<string, int?>> maps,
+            string kind,
+            int commandId,
+            string commandName,
+            List<WorkflowIssue> issues)
+        {
+            if (maps == null || maps.Count == 0) return;
+            foreach (var kv in maps)
+            {
+                var name = (kv.Key ?? "").Trim();
+                if (string.IsNullOrEmpty(name)) continue;
+                // -1 = Iteration KEY (valid). Positive field ids are valid. null/0 = UI "(Not mapped)".
+                if (kv.Value == null || kv.Value.Value == 0)
+                {
+                    issues.Add(Issue("warning", "REST_API_PARAM_UNMAPPED",
+                        $"Command {commandId} '{commandName}': {kind} parameter '{name}' is listed but not mapped (field id null/0). Map to a Level-1 field id, or -1 for Iteration KEY under an Iteration Main Loop.",
+                        0, commandId, null));
+                }
+            }
         }
 
         private static void Walk(

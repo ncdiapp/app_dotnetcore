@@ -172,6 +172,63 @@ public class WorkflowValidatorTests
         Assert.Empty(Codes(issues));
         Assert.DoesNotContain("REST_IMPORT_USES_SAMPLE", Codes(issues, "warning"));
         Assert.DoesNotContain("REST_IMPORT_USES_SAMPLE", Codes(issues, "info"));
+        // Empty QueryParamMappingList alone is not a pure-validator warning (required params need DB).
+        Assert.DoesNotContain("REST_API_PARAM_UNMAPPED", Codes(issues, "warning"));
+    }
+
+    [Fact]
+    public void Rest_import_unmapped_query_param_row_is_a_warning()
+    {
+        var root = Cmd(1, 200, root: true);
+        var imp = Cmd(2, 71);
+        imp.ActionAttribute.RestApiDbImportSettingId = 9;
+        imp.ActionAttribute.QueryParamMappingList = new List<KeyValuePair<string, int?>>
+        {
+            new("referenceid", null)
+        };
+        root.ActionAttribute.ChildActionList.Add(Edge(2, 1));
+        var issues = WorkflowValidator.Validate(new[] { root, imp });
+        Assert.Empty(Codes(issues));
+        Assert.Contains("REST_API_PARAM_UNMAPPED", Codes(issues, "warning"));
+    }
+
+    [Fact]
+    public void Rest_import_iteration_key_without_loop_is_a_warning()
+    {
+        var root = Cmd(1, 200, root: true);
+        var imp = Cmd(2, 71);
+        imp.ActionAttribute.RestApiDbImportSettingId = 9;
+        imp.ActionAttribute.QueryParamMappingList = new List<KeyValuePair<string, int?>>
+        {
+            new("referenceid", -1)
+        };
+        root.ActionAttribute.ChildActionList.Add(Edge(2, 1));
+        var issues = WorkflowValidator.Validate(new[] { root, imp });
+        Assert.Contains("REST_IMPORT_KEY_WITHOUT_ITERATION", Codes(issues, "warning"));
+        Assert.False(WorkflowValidator.IsUnderIterationMainLoop(new[] { root, imp }, 2));
+    }
+
+    [Fact]
+    public void Rest_import_iteration_key_under_loop_is_ok()
+    {
+        var root = Cmd(1, 200, root: true);
+        root.ActionAttribute.IsBatchCommand = true;
+        root.ActionAttribute.BatchCommandSourceFromType = 1;
+        root.ActionAttribute.BatchCommandDataSetId = 10;
+        root.ActionAttribute.BatchCommandSourceDataSetFieldName = "ReferenceId";
+        var imp = Cmd(2, 71);
+        imp.ActionAttribute.RestApiDbImportSettingId = 9;
+        imp.ActionAttribute.QueryParamMappingList = new List<KeyValuePair<string, int?>>
+        {
+            new("referenceid", -1)
+        };
+        root.ActionAttribute.ChildActionList.Add(Edge(2, 1));
+        var issues = WorkflowValidator.Validate(new[] { root, imp });
+        Assert.Empty(Codes(issues));
+        Assert.DoesNotContain("REST_IMPORT_KEY_WITHOUT_ITERATION", Codes(issues, "warning"));
+        Assert.DoesNotContain("REST_API_PARAM_UNMAPPED", Codes(issues, "warning"));
+        Assert.True(WorkflowValidator.IsUnderIterationMainLoop(new[] { root, imp }, 2));
+        Assert.True(WorkflowValidator.IsRestApiParamMapped(imp.ActionAttribute.QueryParamMappingList, "referenceid"));
     }
 
     [Fact]
@@ -269,7 +326,7 @@ public class WorkflowContractCatalogTests
             .Select(a => a.Name)
             .OrderBy(x => x).ToArray();
         Assert.Equal(registered, workflowImplemented);
-        Assert.Equal(15, registered.Length);
+        Assert.Equal(17, registered.Length);
 
         var importRegistered = typeof(App.BL.AIAgent.GenericAgent.Plugins.ApiTableImportConfigPlugin)
             .GetMethods()
@@ -349,9 +406,17 @@ public class WorkflowContractCatalogTests
         Assert.Contains("Order Form", text);
         Assert.Contains("pure IMPORT", text);
         Assert.Contains("ask_user", text);
-        var traps = WorkflowContractCatalog.BuildContract("traps")["knownContractTraps"]!.ToString();
+        Assert.Contains("listThenLoopDetail", text);
+        Assert.Contains("list-then-loop-detail", text);
+        Assert.Contains("ONE PATH B BUILD PLAN", text);
+        Assert.True(text.Length < 6000, $"importPaths is {text.Length} chars");
+        var trapsJo = WorkflowContractCatalog.BuildContract("traps");
+        var traps = trapsJo["knownContractTraps"]!.ToString();
+        Assert.True(trapsJo.ToString().Length < 6000, $"traps is {trapsJo.ToString().Length} chars");
         Assert.DoesNotContain("runs on saved sample JSON, not live data", traps);
         Assert.Contains("LIVE ApiTableImportSetting", traps);
+        Assert.Contains("List-then-loop-detail", traps);
+        Assert.Equal("wf-contract-7", (string)paths["contractRevision"]!);
     }
 }
 

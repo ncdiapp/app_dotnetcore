@@ -596,9 +596,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
                 }
 
+                object listLoopContinue = null;
+                if (trunkContinue == null)
+                {
+                    listLoopContinue = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, tid)
+                        .ConfigureAwait(false);
+                }
+
                 string next;
                 if (autoBindImportSetting || trunkContinue != null)
                     next = BuildNextAfterImportBind(trunkContinue as JObject, publishedMenu != null);
+                else if (listLoopContinue != null)
+                {
+                    await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
+                    next = "Editor reload requested. Tell the user what changed. "
+                           + AgentPlanRuntimeBL.FormatNextAfterContinue(listLoopContinue as JObject);
+                }
                 else
                 {
                     await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
@@ -619,6 +632,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     warnings,
                     mainMenu = publishedMenu,
                     trunkContinue,
+                    agentPlanContinue = listLoopContinue,
                     NextStep = next
                 });
             }
@@ -1483,6 +1497,24 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var issues = WorkflowValidator.Validate(backCommands, WorkflowConfigPlugin.ResolveExternalCommands);
                 var tree = WorkflowTreeBuilder.Build(backCommands, WorkflowConfigPlugin.ResolveExternalCommands);
 
+                // Keep Agent Plan Steps Current in sync with the Workflow tree (list→loop→detail).
+                var listLoopPlan = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(
+                    context, tid, backCommands).ConfigureAwait(false);
+                var listLoopNext = AgentPlanRuntimeBL.FormatNextAfterContinue(listLoopPlan);
+
+                var openHint = creating
+                    ? ("Report the result honestly (counts, ids, validation). IMMEDIATELY call workflow_open(view=editor, workflowTransactionId="
+                       + tid
+                       + ") so the Workflow editor opens beside this chat and the user can see the task tree while you continue. "
+                       + "Do not propose Import Setting handoff before workflow_open. Inside an already-open editor, call request_workflow_reload instead.")
+                    : ("Report the result honestly (counts, ids, validation). If this chat runs inside the Workflow editor, call request_workflow_reload once so the editor shows the change. "
+                       + "If the user is still in Agent Management chat (no editor open), call workflow_open(view=editor, workflowTransactionId="
+                       + tid
+                       + ") so they can see the tree while you continue. Call workflow_get_tasks_hierarchy if the user wants to see the resulting tree.");
+                var nextAfterApply = listLoopPlan != null
+                    ? (openHint + " " + listLoopNext)
+                    : openHint;
+
                 var result = new
                 {
                     applied = true,
@@ -1502,15 +1534,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         .Select(i => new { i.Severity, i.Code, i.CommandId, message = Trunc(i.Message, 160) }).ToList(),
                     treeNodeCount = tree.NodeCount,
                     orphanCommandIds = tree.OrphanCommandIds,
-                    NextStep = creating
-                        ? ("Report the result honestly (counts, ids, validation). IMMEDIATELY call workflow_open(view=editor, workflowTransactionId="
-                           + tid
-                           + ") so the Workflow editor opens beside this chat and the user can see the task tree while you continue. "
-                           + "Do not propose Import Setting handoff before workflow_open. Inside an already-open editor, call request_workflow_reload instead.")
-                        : ("Report the result honestly (counts, ids, validation). If this chat runs inside the Workflow editor, call request_workflow_reload once so the editor shows the change. "
-                           + "If the user is still in Agent Management chat (no editor open), call workflow_open(view=editor, workflowTransactionId="
-                           + tid
-                           + ") so they can see the tree while you continue. Call workflow_get_tasks_hierarchy if the user wants to see the resulting tree.")
+                    agentPlanContinue = listLoopPlan,
+                    NextStep = nextAfterApply
                 };
                 var resultJson = JsonConvert.SerializeObject(result);
                 AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Applied, JsonConvert.SerializeObject(created), resultJson, markApplied: true);

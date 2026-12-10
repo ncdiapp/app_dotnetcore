@@ -21,5 +21,16 @@ Style commands must **not** query the full KEY list.
 ## Legacy: peer-DM Iteration (still supported)
 `IsBatchCommand` on Style/Product Composition → `GetMasterDetailFormData(peerId, KEY)` → internal children in that record context. Older configs keep working; do not migrate unless asked.
 
+## Path B: list IDs → Iteration → detail Import (Type 71)
+
+When a list/all-IDs API feeds a get-one-by-id API:
+
+1. Type **71** list Import Setting loads IDs into a staging/KEY table (or DataSet SQL on that column).
+2. Workflow **Iteration Main Loop** on Composition: KEY = that id column (`optionsJson.iteration`).
+3. Peer/child Type **71** detail Import maps API params with field id **`-1`** (= current Iteration KEY), e.g. `{"referenceid":-1}`.
+4. `workflow_validate` must clear `REST_API_PARAM_UNMAPPED`, `REST_IMPORT_KEY_WITHOUT_ITERATION`, `REST_IMPORT_DETAIL_WITHOUT_LOOP`.
+
+Do **not** leave a single GetDetail Type 71 under the root with Iteration off and params Not mapped.
+
 ## Tools
-`workflow_get_module_and_task_config_guide` **section=iteration**.
+`workflow_get_module_and_task_config_guide` **section=iteration** and **section=importPaths** (`listThenLoopDetail`).

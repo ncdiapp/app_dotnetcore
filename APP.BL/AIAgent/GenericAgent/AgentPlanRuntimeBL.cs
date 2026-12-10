@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using APP.Components.EntityDto;
 using APP.Framework.Plugin;
@@ -309,6 +311,74 @@ namespace App.BL.AIAgent.GenericAgent
             catch
             {
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// After Workflow writes for list→loop→detail: move Steps Current to match the real tree
+        /// (so chat does not stay on "Prepare detail" when Automation is already built).
+        /// </summary>
+        public static async Task<JObject> ReconcileApiListLoopDetailAsync(
+            AgentToolContext context,
+            int workflowTransactionId,
+            IReadOnlyList<AppProjectWorkFlowActionExDto> commands = null)
+        {
+            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
+                return null;
+
+            try
+            {
+                var skill = string.IsNullOrWhiteSpace(context.SkillKey)
+                    ? AgentPlanBL.WorkflowSkillKey
+                    : context.SkillKey.Trim();
+                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                    context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
+                var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
+                if (plan == null
+                    || !string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowApiListLoopDetail,
+                        StringComparison.OrdinalIgnoreCase))
+                    return null;
+
+                var cmds = commands;
+                if (cmds == null || cmds.Count == 0)
+                {
+                    if (workflowTransactionId <= 0)
+                    {
+                        Plugins.WorkflowConfigPlugin.TryResolveWorkflow(
+                            context, null, out workflowTransactionId, out _, out _);
+                    }
+                    if (workflowTransactionId <= 0) return null;
+                    var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(
+                        workflowTransactionId, null);
+                    cmds = (dto?.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
+                }
+
+                var suggested = AgentPlanBL.SuggestApiListLoopDetailCurrentIndex(plan, cmds);
+                if (suggested == null) return null;
+
+                var advanced = AgentPlanBL.AdvanceToStepIndex(plan, suggested.Value);
+                await EmitAndPersistAsync(
+                    context,
+                    skill,
+                    advanced,
+                    "Agent plan advanced to match Workflow list→loop→detail progress"
+                    + (workflowTransactionId > 0 ? (" on Workflow " + workflowTransactionId) : "")
+                    + ".").ConfigureAwait(false);
+
+                return await ApplyNextActionAsync(
+                    context,
+                    advanced,
+                    workflowTransactionId,
+                    reasonPrefix: "List→loop→detail Workflow already matches later plan steps")
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                return new JObject
+                {
+                    ["error"] = ex.Message,
+                    ["agentPlanAdvanced"] = false
+                };
             }
         }
 

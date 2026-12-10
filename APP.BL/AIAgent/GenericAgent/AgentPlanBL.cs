@@ -58,11 +58,14 @@ namespace App.BL.AIAgent.GenericAgent
         public const string WorkflowSkillKey = "app-workflow-configurator";
         public const string ImportSkillKey = "app-import-configurator";
         public const string TemplateWorkflowOwnedLiveImport = "workflow_owned_live_import";
+        /// <summary>API list/all-IDs → loop → get-one detail (Path B style); Steps UI, mostly Workflow-owned.</summary>
+        public const string TemplateWorkflowApiListLoopDetail = "workflow_api_list_loop_detail";
 
         public static bool LooksMultiStep(string userMessage, List<JObject> chatHistory = null)
         {
             var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
             if (string.IsNullOrWhiteSpace(hay)) return false;
+            if (IsApiListLoopDetailImport(hay)) return true;
             if (IsWorkflowOwnedLiveImport(hay)) return true;
             if (IsImportThenForms(hay)) return true;
             if (IsImportThenWorkflow(hay)) return true;
@@ -82,7 +85,15 @@ namespace App.BL.AIAgent.GenericAgent
         public static bool LooksWorkflowOwnedLiveImport(string userMessage, List<JObject> chatHistory = null)
         {
             var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
-            return IsWorkflowOwnedLiveImport(hay);
+            // API list→loop→detail is also a Workflow-owned trunk (show Steps UI on Workflow Agent).
+            return IsApiListLoopDetailImport(hay) || IsWorkflowOwnedLiveImport(hay);
+        }
+
+        /// <summary>User describes list/all-IDs API + get-one-by-id API (or clear loop-by-id import).</summary>
+        public static bool LooksApiListLoopDetail(string userMessage, List<JObject> chatHistory = null)
+        {
+            var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
+            return IsApiListLoopDetailImport(hay);
         }
 
         /// <summary>
@@ -136,6 +147,9 @@ namespace App.BL.AIAgent.GenericAgent
             CancellationToken ct)
         {
             var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
+            // API list → loop → detail: Steps UI (plain language); stay on Workflow for most steps.
+            if (IsApiListLoopDetailImport(hay))
+                return BuildWorkflowApiListLoopDetailPlan(includeForms: HasFormsSignal(hay));
             // Live import via Workflow Import tasks — Workflow owns the trunk (not Import-first).
             // Show the detailed Workflow-owned steps on Generic so Approve → Hand off Step 1 (Workflow).
             if (IsWorkflowOwnedLiveImport(hay))
@@ -203,7 +217,8 @@ namespace App.BL.AIAgent.GenericAgent
         public static bool ShouldShowPlanGate(AgentPlan plan, List<SpecialistHandoffCandidate> shortlist)
         {
             if (plan?.Steps == null || plan.Steps.Count < 1) return false;
-            if (string.Equals(plan.TemplateKey, TemplateWorkflowOwnedLiveImport, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(plan.TemplateKey, TemplateWorkflowOwnedLiveImport, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(plan.TemplateKey, TemplateWorkflowApiListLoopDetail, StringComparison.OrdinalIgnoreCase))
                 return true;
             if (plan.Steps.Count < 2) return false;
             // Single specialist and no later specialist/return beyond one leaf → skip
@@ -214,6 +229,101 @@ namespace App.BL.AIAgent.GenericAgent
                 && specialistSteps >= 1)
                 return true;
             return false;
+        }
+
+        /// <summary>
+        /// Plain-language Steps UI for API list/all-IDs → loop → get-one detail.
+        /// Most steps are Workflow-owned (Kind=trunk) — no Specialist jump required until optional Forms.
+        /// </summary>
+        public static AgentPlan BuildWorkflowApiListLoopDetailPlan(bool includeForms)
+        {
+            var plan = new AgentPlan
+            {
+                Title = "Import via list → loop → detail",
+                Summary =
+                    "Connect the APIs, load the ID list into its own tables, prepare detail import, " +
+                    "then automate: load all IDs and for each ID load full details. " +
+                    "Screens to browse data are optional at the end.",
+                TemplateKey = TemplateWorkflowApiListLoopDetail,
+                CurrentStepIndex = 0,
+                Steps = new List<AgentPlanStep>
+                {
+                    new AgentPlanStep
+                    {
+                        Index = 0,
+                        Title = "Connect APIs (and access token)",
+                        Detail =
+                            "Register the provider and each API the user named (shared header token when required). " +
+                            "Capture a sample response for every API.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = WorkflowConfigConstants.DisplayName,
+                        DoneWhen = "Provider + APIs saved with samples (and required headers).",
+                        Kind = "trunk"
+                    },
+                    new AgentPlanStep
+                    {
+                        Index = 1,
+                        Title = "Import the ID / list API into its own tables",
+                        Detail =
+                            "Create an Import Setting for the list/all-IDs API, sync uniquely named staging tables " +
+                            "(named from that API — not a shared RootObject table), and test import once.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = WorkflowConfigConstants.DisplayName,
+                        DoneWhen = "List Import Setting + unique staging tables + successful test import.",
+                        Kind = "trunk"
+                    },
+                    new AgentPlanStep
+                    {
+                        Index = 2,
+                        Title = "Prepare the detail API import",
+                        Detail =
+                            "Create an Import Setting for the get-one-by-id API, sync its own uniquely named tables, " +
+                            "and test import with one sample id.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = WorkflowConfigConstants.DisplayName,
+                        DoneWhen = "Detail Import Setting + unique staging tables + successful sample import.",
+                        Kind = "trunk"
+                    },
+                    new AgentPlanStep
+                    {
+                        Index = 3,
+                        Title = "Automate: load all IDs, then loop details",
+                        Detail =
+                            "Build the Workflow: first task loads all IDs; then an Iteration loop walks each ID; " +
+                            "inside the loop, the detail import runs with that ID as the API parameter. " +
+                            "Confirm the application name with the user if unclear.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = WorkflowConfigConstants.DisplayName,
+                        DoneWhen = "Workflow has list import → Iteration on the ID column → detail import mapped to the loop key.",
+                        Kind = "trunk"
+                    }
+                }
+            };
+            if (includeForms)
+            {
+                plan.Steps.Add(new AgentPlanStep
+                {
+                    Index = 4,
+                    Title = "Screens to browse imported data",
+                    Detail = "Optional: hand off App Builder for Transaction / Form / Search on the imported tables.",
+                    OwnerSkillKey = "app-builder",
+                    OwnerName = "App Builder Agent",
+                    DoneWhen = "Browse/edit screens ready (or user skipped).",
+                    Kind = "specialist"
+                });
+            }
+            plan.Steps.Add(new AgentPlanStep
+            {
+                Index = plan.Steps.Count,
+                Title = "Done",
+                Detail = "List→loop→detail automation is configured; run or schedule as needed.",
+                OwnerSkillKey = "",
+                OwnerName = "",
+                DoneWhen = "User is satisfied.",
+                Kind = "finish"
+            });
+            Renumber(plan);
+            return plan;
         }
 
         /// <summary>Detailed plan Workflow Agent shows when it owns the live-import trunk.</summary>
@@ -362,6 +472,33 @@ namespace App.BL.AIAgent.GenericAgent
                 || text.IndexOf("approve plan", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        /// <summary>
+        /// True when this chat already Persist'd an approved Workflow-owned agent plan
+        /// (Steps UI Approve). Used to refuse a second ask_user plan card.
+        /// </summary>
+        public static bool SessionHasApprovedWorkflowAgentPlan(
+            string chatSessionKey,
+            string skillKey,
+            int userId,
+            int dataSourceId)
+        {
+            if (string.IsNullOrWhiteSpace(chatSessionKey) || userId <= 0) return false;
+            try
+            {
+                var sk = string.IsNullOrWhiteSpace(skillKey) ? WorkflowSkillKey : skillKey.Trim();
+                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                    chatSessionKey.Trim(), sk, userId, dataSourceId);
+                var plan = TryFindLatest(detail?.Messages);
+                if (plan == null) return false;
+                return string.Equals(plan.TemplateKey, TemplateWorkflowOwnedLiveImport, StringComparison.OrdinalIgnoreCase)
+                       || string.Equals(plan.TemplateKey, TemplateWorkflowApiListLoopDetail, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         /// <summary>Latest agentPlan attached to any message in the General (caller) session.</summary>
         public static AgentPlan TryFindLatest(IEnumerable<JObject> messages)
         {
@@ -390,6 +527,103 @@ namespace App.BL.AIAgent.GenericAgent
         /// <summary>
         /// After a Specialist returns: advance past the completed specialist (+ following return node).
         /// </summary>
+        /// <summary>
+        /// How far a Path B Workflow has progressed through <see cref="TemplateWorkflowApiListLoopDetail"/> Steps.
+        /// Returns the index the Current pointer should move TO (never decreases); null if not applicable.
+        /// </summary>
+        public static int? SuggestApiListLoopDetailCurrentIndex(
+            AgentPlan plan,
+            IReadOnlyList<AppProjectWorkFlowActionExDto> commands)
+        {
+            if (plan?.Steps == null || plan.Steps.Count == 0) return null;
+            if (!string.Equals(plan.TemplateKey, TemplateWorkflowApiListLoopDetail, StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (commands == null || commands.Count == 0) return null;
+
+            var finishIdx = -1;
+            var automateIdx = -1;
+            var detailIdx = -1;
+            var listIdx = -1;
+            for (var i = 0; i < plan.Steps.Count; i++)
+            {
+                var s = plan.Steps[i];
+                if (s == null) continue;
+                if (string.Equals(s.Kind, "finish", StringComparison.OrdinalIgnoreCase)
+                    || ((s.Title ?? "").IndexOf("Done", StringComparison.OrdinalIgnoreCase) >= 0
+                        && string.IsNullOrWhiteSpace(s.OwnerSkillKey)))
+                    finishIdx = i;
+                var title = (s.Title ?? "") + " " + (s.Detail ?? "");
+                if (title.IndexOf("Automate", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("loop details", StringComparison.OrdinalIgnoreCase) >= 0)
+                    automateIdx = i;
+                if (title.IndexOf("detail API", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("Prepare the detail", StringComparison.OrdinalIgnoreCase) >= 0)
+                    detailIdx = i;
+                if (title.IndexOf("ID / list", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("list API", StringComparison.OrdinalIgnoreCase) >= 0)
+                    listIdx = i;
+            }
+
+            var type71 = commands
+                .Where(c => c != null
+                            && c.ActionType == WorkflowConfig.WorkflowContractCatalog.RestApiImportActionType
+                            && c.ActionAttribute?.RestApiDbImportSettingId > 0)
+                .ToList();
+            if (type71.Count == 0) return null;
+
+            var outsideLoop = type71
+                .Where(c => !WorkflowConfig.WorkflowValidator.IsUnderIterationMainLoop(
+                    commands, Convert.ToInt32(c.Id)))
+                .ToList();
+            var insideLoop = type71
+                .Where(c => WorkflowConfig.WorkflowValidator.IsUnderIterationMainLoop(
+                    commands, Convert.ToInt32(c.Id)))
+                .ToList();
+            var hasIteration = commands.Any(c => c?.ActionAttribute?.IsBatchCommand == true);
+            var detailKeyMapped = insideLoop.Any(WorkflowConfig.WorkflowValidator.UsesIterationKeyParam);
+
+            int target;
+            if (hasIteration && insideLoop.Count > 0 && detailKeyMapped
+                && (outsideLoop.Count > 0 || type71.Count >= 2))
+            {
+                // List + Iteration + detail KEY map → Done
+                target = finishIdx >= 0 ? finishIdx : plan.Steps.Count;
+            }
+            else if (outsideLoop.Count > 0 && insideLoop.Count > 0)
+            {
+                // Detail Import Setting exists under loop — Automate step is Current (or Done if no automate step)
+                target = automateIdx >= 0 ? automateIdx : (finishIdx >= 0 ? finishIdx : plan.Steps.Count - 1);
+            }
+            else if (outsideLoop.Count > 0)
+            {
+                // List import ready → Prepare detail is Current
+                target = detailIdx >= 0 ? detailIdx : (listIdx >= 0 ? listIdx + 1 : plan.CurrentStepIndex);
+            }
+            else if (insideLoop.Count > 0 && detailKeyMapped)
+            {
+                target = automateIdx >= 0 ? automateIdx : (finishIdx >= 0 ? finishIdx : plan.CurrentStepIndex);
+            }
+            else
+                return null;
+
+            if (target < 0) return null;
+            if (target > plan.Steps.Count) target = plan.Steps.Count;
+            if (target <= plan.CurrentStepIndex) return null;
+            return target;
+        }
+
+        /// <summary>Clone plan and move Current to <paramref name="newIndex"/> (forward only).</summary>
+        public static AgentPlan AdvanceToStepIndex(AgentPlan plan, int newIndex)
+        {
+            if (plan?.Steps == null) return plan;
+            var clone = Clone(plan);
+            var cur = Math.Max(0, clone.CurrentStepIndex);
+            if (newIndex <= cur) return clone;
+            if (newIndex > clone.Steps.Count) newIndex = clone.Steps.Count;
+            clone.CurrentStepIndex = newIndex;
+            return clone;
+        }
+
         /// <summary>
         /// After Workflow bind + FilePath (+ publish): advance past the trunk bind step
         /// onto Forms (app-builder) or Done so the UI Current marker moves and handoff can fire.
@@ -763,6 +997,72 @@ namespace App.BL.AIAgent.GenericAgent
             return false;
         }
 
+        /// <summary>
+        /// List/all-IDs API + get-one-by-id API (or equivalent wording). Normalized hay (lowercase, no punctuation).
+        /// </summary>
+        private static bool IsApiListLoopDetailImport(string hay)
+        {
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+
+            var hasImport =
+                hay.IndexOf("import", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("load all", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("pull all", StringComparison.Ordinal) >= 0;
+            if (!hasImport) return false;
+
+            var hasApi =
+                hay.IndexOf(" api", StringComparison.Ordinal) >= 0
+                || hay.StartsWith("api ", StringComparison.Ordinal)
+                || hay.IndexOf("apis", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("http", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("webapi", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("rest ", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("localhost", StringComparison.Ordinal) >= 0;
+            if (!hasApi) return false;
+
+            var hasList =
+                hay.IndexOf("getall", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("get all", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("list all", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("all reference", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("all id", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("all ids", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("referenceids", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("reference ids", StringComparison.Ordinal) >= 0
+                || (hay.IndexOf("list", StringComparison.Ordinal) >= 0
+                    && (hay.IndexOf("id", StringComparison.Ordinal) >= 0
+                        || hay.IndexOf("reference", StringComparison.Ordinal) >= 0));
+
+            var hasDetail =
+                hay.IndexOf("getdetail", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("get detail", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("get one", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("getmaterial", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("by its", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("by id", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("by reference", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("referenceid", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("reference id", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("details data", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("product details", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("one material", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("each id", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("each reference", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("loop", StringComparison.Ordinal) >= 0;
+
+            // Two API endpoints (hay is Normalize'd — no "://"; count http / webapi / localhost).
+            var httpHits = Regex.Matches(hay, @"\bhttp\b").Count;
+            var webApiHits = Regex.Matches(hay, @"\bwebapi\b").Count;
+            var twoApis =
+                httpHits >= 2
+                || webApiHits >= 2
+                || (hay.IndexOf(" 1 ", StringComparison.Ordinal) >= 0
+                    && hay.IndexOf(" 2 ", StringComparison.Ordinal) >= 0
+                    && hay.IndexOf("api", StringComparison.Ordinal) >= 0);
+
+            return (hasList && hasDetail) || (twoApis && (hasList || hasDetail));
+        }
+
         private static async Task<AgentPlan> TryBuildWithLlmAsync(
             string userMessage,
             List<JObject> chatHistory,
@@ -870,7 +1170,10 @@ namespace App.BL.AIAgent.GenericAgent
                 && (hay.IndexOf("json", StringComparison.Ordinal) >= 0
                     || hay.IndexOf("excel", StringComparison.Ordinal) >= 0
                     || hay.IndexOf("sample", StringComparison.Ordinal) >= 0
-                    || hay.IndexOf("live data", StringComparison.Ordinal) >= 0));
+                    || hay.IndexOf("live data", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("api", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("http", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("webapi", StringComparison.Ordinal) >= 0));
 
         private static bool HasFormsSignal(string hay) =>
             hay.IndexOf(" form ", StringComparison.Ordinal) >= 0

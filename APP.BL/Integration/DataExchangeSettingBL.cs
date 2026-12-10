@@ -373,9 +373,52 @@ namespace ExchangeBL
             ValidationResult validationResult = new ValidationResult();
             toReturn.ValidationResult = validationResult;
 
+            // Capture sample before Save/RetrieveOne. ApiTableImportSetting RetrieveOne always
+            // replaces JsonSampleData with the parent API sample (raw top-level array), which would
+            // undo RootObject wrapping if we regenerated schema via GetSetting(id).
+            string sampleForSchema = dto?.JsonSampleData;
+            bool isStagingTableImport = false;
+
             if (dto != null)
             {
                 dto.IsModified = true;
+
+                if (string.IsNullOrWhiteSpace(dto.MappingInternalCode) && dto.Id != null)
+                {
+                    try
+                    {
+                        var existing = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(dto.Id);
+                        if (existing != null && !string.IsNullOrWhiteSpace(existing.MappingInternalCode))
+                            dto.MappingInternalCode = existing.MappingInternalCode;
+                    }
+                    catch
+                    {
+                        // Keep client-provided values; schema gen still proceeds.
+                    }
+                }
+
+                // Import settings require a named root object for Schema Mapping UI / Generated Tables.
+                // API Operations keep the raw sample (including top-level arrays).
+                isStagingTableImport =
+                    dto.MappingInternalCode == EmAppIntergrationSettingParameterUsageType.ApiTableImportSetting.ToString()
+                    || dto.MappingInternalCode == EmAppIntergrationSettingParameterUsageType.JsonFileTableImportSetting.ToString()
+                    || dto.OtherSettingsDto?.ParentOperationId != null;
+
+                if (isStagingTableImport && !string.IsNullOrWhiteSpace(sampleForSchema))
+                {
+                    // Prefer ActionCode-based wrap (e.g. Material_GetAllR) over legacy RootObject so
+                    // different PLM array APIs do not share one staging table name.
+                    var preferredRoot = AppIntergrationSettingBL.SuggestStagingRootPropertyNameFromActionCode(dto.ActionCode);
+                    sampleForSchema = AppIntergrationSettingBL.NormalizeJsonSampleDataForStagingTableImport(
+                        sampleForSchema, preferredRoot);
+
+                    // Json-file import settings own their sample; API import settings inherit parent sample on retrieve.
+                    if (dto.MappingInternalCode == EmAppIntergrationSettingParameterUsageType.JsonFileTableImportSetting.ToString()
+                        || dto.OtherSettingsDto?.ParentOperationId == null)
+                    {
+                        dto.JsonSampleData = sampleForSchema;
+                    }
+                }
             }
 
             var saveresult1 = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(dto);
@@ -385,7 +428,17 @@ namespace ExchangeBL
 
                 try
                 {
-                    string defaultDataSetMapping = JsonSchemaBL.GenerateSchemaFromSampleAsync((int)dto.Id);
+                    string defaultDataSetMapping;
+                    if (isStagingTableImport && !string.IsNullOrWhiteSpace(sampleForSchema))
+                    {
+                        // Generate from the wrapped in-memory sample — do not reload via GetSetting.
+                        defaultDataSetMapping = JsonSchemaBL.GenerateSchemaFromSampleJson(sampleForSchema);
+                    }
+                    else
+                    {
+                        defaultDataSetMapping = JsonSchemaBL.GenerateSchemaFromSampleAsync((int)dto.Id);
+                    }
+
                     AppIntergrationSchemaDataSetMappingDto mappingDto = AppIntergrationSettingBL.ConvertOriginalSchemaDataSetMappingJsonStringToMappingDto(defaultDataSetMapping);
 
                     string mappindgDtoJsonString = Newtonsoft.Json.JsonConvert.SerializeObject(mappingDto);
