@@ -132,9 +132,9 @@ function createEmptyForm(jobName: string): JobFormState {
 function jobStatusLabel(status: WorkflowScheduleJobStatus): string {
   switch (status) {
     case WorkflowScheduleJobStatus.Active:
-      return 'Active';
+      return 'Auto-run On';
     case WorkflowScheduleJobStatus.Paused:
-      return 'Paused';
+      return 'Auto-run Off';
     case WorkflowScheduleJobStatus.Draft:
       return 'Draft';
     case WorkflowScheduleJobStatus.Disabled:
@@ -150,6 +150,10 @@ function jobStatusLabel(status: WorkflowScheduleJobStatus): string {
     default:
       return String(status);
   }
+}
+
+function isJobAutoRunOn(status: WorkflowScheduleJobStatus): boolean {
+  return status === WorkflowScheduleJobStatus.Active;
 }
 
 function runStatusLabel(status: WorkflowRunStatus): string {
@@ -253,6 +257,10 @@ export default function WorkflowBackendSchedulePopup({
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [runs, setRuns] = useState<WorkflowScheduleRunDto[]>([]);
   const [busy, setBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [runNowJobId, setRunNowJobId] = useState<number | null>(null);
+  /** Track a specific AppWorkflowRun until Succeeded/Failed (manual Start Run poll pattern). */
+  const [watchingRunId, setWatchingRunId] = useState<string | null>(null);
 
   const showRepeatEvery = form.ScheduleType !== WorkflowScheduleType.Once;
   const showWeekday = form.ScheduleType === WorkflowScheduleType.Weekly;
@@ -279,6 +287,30 @@ export default function WorkflowBackendSchedulePopup({
     () => (selectedJobId != null ? jobs.find((j) => j.JobId === selectedJobId) ?? null : null),
     [jobs, selectedJobId],
   );
+
+  const hasActiveServerRun = useMemo(
+    () =>
+      runs.some(
+        (r) =>
+          r.Status === WorkflowRunStatus.Requested ||
+          r.Status === WorkflowRunStatus.Accepted ||
+          r.Status === WorkflowRunStatus.Queued ||
+          r.Status === WorkflowRunStatus.Running,
+      ),
+    [runs],
+  );
+
+  const isRunNowBlocked = busy || hasActiveServerRun || runNowJobId != null || watchingRunId != null;
+
+  const isTerminalRunStatus = useCallback((status: WorkflowRunStatus) => {
+    return (
+      status === WorkflowRunStatus.Succeeded ||
+      status === WorkflowRunStatus.Failed ||
+      status === WorkflowRunStatus.Cancelled ||
+      status === WorkflowRunStatus.TimedOut ||
+      status === WorkflowRunStatus.Blocked
+    );
+  }, []);
 
   const patchForm = useCallback((patch: Partial<JobFormState>) => {
     setForm((prev) => ({ ...prev, ...patch }));
@@ -316,7 +348,10 @@ export default function WorkflowBackendSchedulePopup({
     if (!isOpen) return;
     setPreview(null);
     setRuns([]);
+    setRunNowJobId(null);
+    setWatchingRunId(null);
     setBusy(true);
+    setBusyLabel('Loading jobs…');
     void refreshJobs()
       .then((list) => {
         if (list.length > 0) {
@@ -326,7 +361,10 @@ export default function WorkflowBackendSchedulePopup({
         }
       })
       .catch((e: any) => onError(e?.message || 'Failed to load schedule jobs'))
-      .finally(() => setBusy(false));
+      .finally(() => {
+        setBusy(false);
+        setBusyLabel(null);
+      });
   }, [isOpen, refreshJobs, loadJobIntoEditor, startNewJob, onError]);
 
   useEffect(() => {
@@ -335,13 +373,50 @@ export default function WorkflowBackendSchedulePopup({
       return;
     }
     setBusy(true);
+    setBusyLabel('Loading runs…');
     void refreshRuns(selectedJobId)
       .catch((e: any) => onError(e?.message || 'Failed to load runs'))
-      .finally(() => setBusy(false));
+      .finally(() => {
+        setBusy(false);
+        setBusyLabel(null);
+      });
   }, [isOpen, selectedJobId, isCreatingNew, refreshRuns, onError]);
+
+  // Same cadence as WorkflowExecutionMonitor / manual Start Run: refresh every 2s until done.
+  useEffect(() => {
+    if (!isOpen || selectedJobId == null || isCreatingNew) return;
+    const shouldPoll = hasActiveServerRun || runNowJobId != null || watchingRunId != null;
+    if (!shouldPoll) return;
+    const timer = window.setInterval(() => {
+      void refreshRuns(selectedJobId).catch(() => undefined);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [
+    isOpen,
+    selectedJobId,
+    isCreatingNew,
+    hasActiveServerRun,
+    runNowJobId,
+    watchingRunId,
+    refreshRuns,
+  ]);
+
+  // When the watched run reaches a terminal status, clear Busy and report result.
+  useEffect(() => {
+    if (!watchingRunId) return;
+    const watched = runs.find((r) => String(r.RunId) === String(watchingRunId));
+    if (!watched || !isTerminalRunStatus(watched.Status)) return;
+    const err = watched.ErrorMessage ? ` — ${watched.ErrorMessage}` : '';
+    onInfo(`Run Now finished. Status ${runStatusLabel(watched.Status)}${err}`);
+    setWatchingRunId(null);
+    setRunNowJobId(null);
+    setBusyLabel(null);
+    void refreshJobs().catch(() => undefined);
+  }, [watchingRunId, runs, isTerminalRunStatus, onInfo, refreshJobs]);
 
   const handlePreview = useCallback(async () => {
     setBusy(true);
+    setBusyLabel('Working…');
     try {
       const result = await workflowSchedulerService.Preview(toScheduleDefinition(form));
       setPreview(result);
@@ -352,6 +427,7 @@ export default function WorkflowBackendSchedulePopup({
       onError(e?.message || 'Preview failed');
     } finally {
       setBusy(false);
+      setBusyLabel(null);
     }
   }, [form, onError]);
 
@@ -361,6 +437,7 @@ export default function WorkflowBackendSchedulePopup({
       return;
     }
     setBusy(true);
+    setBusyLabel('Saving…');
     try {
       const schedule = toScheduleDefinition(form);
       const previewResult = await workflowSchedulerService.Preview(schedule);
@@ -390,6 +467,7 @@ export default function WorkflowBackendSchedulePopup({
       onError(e?.message || 'Failed to save schedule job');
     } finally {
       setBusy(false);
+      setBusyLabel(null);
     }
   }, [form, workflowTransactionId, defaultJobName, onError, onInfo, refreshJobs, refreshRuns, loadJobIntoEditor]);
 
@@ -397,13 +475,18 @@ export default function WorkflowBackendSchedulePopup({
     async (job: WorkflowScheduleJobDto, e?: React.MouseEvent) => {
       e?.stopPropagation();
       setBusy(true);
+      setBusyLabel('Updating job…');
       try {
         const next =
           job.Status === WorkflowScheduleJobStatus.Active
             ? WorkflowScheduleJobStatus.Paused
             : WorkflowScheduleJobStatus.Active;
         const updated = await workflowSchedulerService.SetJobStatus(job.JobId, next);
-        onInfo(`Job ${updated.JobId} is now ${jobStatusLabel(updated.Status)}.`);
+        onInfo(
+          `Job ${updated.JobId}: ${jobStatusLabel(updated.Status)}${
+            isJobAutoRunOn(updated.Status) ? ' — scheduler will auto-run.' : ' — scheduler will skip this job.'
+          }`,
+        );
         const list = await refreshJobs();
         if (selectedJobId === job.JobId) {
           const current = list.find((j) => j.JobId === job.JobId);
@@ -414,6 +497,7 @@ export default function WorkflowBackendSchedulePopup({
         onError(err?.message || 'Failed to update job status');
       } finally {
         setBusy(false);
+        setBusyLabel(null);
       }
     },
     [onError, onInfo, refreshJobs, refreshRuns, selectedJobId, loadJobIntoEditor],
@@ -422,28 +506,52 @@ export default function WorkflowBackendSchedulePopup({
   const handleRunNow = useCallback(
     async (job: WorkflowScheduleJobDto, e?: React.MouseEvent) => {
       e?.stopPropagation();
+      if (busy || runNowJobId != null || watchingRunId != null) return;
+      if (selectedJobId === job.JobId && hasActiveServerRun) {
+        onError('A run is already in progress for this job. Wait for it to finish.');
+        return;
+      }
       setBusy(true);
+      setRunNowJobId(job.JobId);
+      setBusyLabel(`Starting Run Now for Job ${job.JobId}…`);
       try {
+        // API returns Running immediately; workflow continues server-side while we poll ListRuns.
         const accepted = await workflowSchedulerService.RunNow(job.JobId);
-        onInfo(
-          `Run Now started for Job ${job.JobId}. Status ${runStatusLabel(accepted.Status as WorkflowRunStatus)}.`,
-        );
-        const list = await refreshJobs();
-        if (!isCreatingNew && selectedJobId === job.JobId) {
-          const current = list.find((j) => j.JobId === job.JobId);
-          if (current) loadJobIntoEditor(current);
-          await refreshRuns(job.JobId);
-        } else if (!isCreatingNew) {
+        setWatchingRunId(String(accepted.RunId));
+        setBusyLabel(`Run in progress for Job ${job.JobId}…`);
+        onInfo(`Run Now started for Job ${job.JobId}. Updating status every 2s…`);
+        if (!isCreatingNew && selectedJobId !== job.JobId) {
           loadJobIntoEditor(job);
-          await refreshRuns(job.JobId);
         }
+        await refreshRuns(job.JobId);
+        await refreshJobs();
       } catch (err: any) {
         onError(err?.message || 'Run Now failed');
+        setWatchingRunId(null);
+        setRunNowJobId(null);
+        setBusyLabel(null);
+        try {
+          await refreshRuns(job.JobId);
+        } catch {
+          /* ignore */
+        }
       } finally {
         setBusy(false);
       }
     },
-    [onError, onInfo, refreshJobs, refreshRuns, isCreatingNew, selectedJobId, loadJobIntoEditor],
+    [
+      busy,
+      runNowJobId,
+      watchingRunId,
+      hasActiveServerRun,
+      selectedJobId,
+      onError,
+      onInfo,
+      refreshJobs,
+      refreshRuns,
+      isCreatingNew,
+      loadJobIntoEditor,
+    ],
   );
 
   const handleDelete = useCallback(
@@ -452,6 +560,7 @@ export default function WorkflowBackendSchedulePopup({
       if (!window.confirm(`Delete schedule job #${job.JobId} "${job.JobName}"?\nFuture triggers will stop. Run history is kept.`))
         return;
       setBusy(true);
+      setBusyLabel('Deleting…');
       try {
         await workflowSchedulerService.DeleteJob(job.JobId);
         onInfo(`Job ${job.JobId} deleted.`);
@@ -465,6 +574,7 @@ export default function WorkflowBackendSchedulePopup({
         onError(err?.message || 'Failed to delete job');
       } finally {
         setBusy(false);
+        setBusyLabel(null);
       }
     },
     [onError, onInfo, refreshJobs, loadJobIntoEditor, startNewJob],
@@ -472,6 +582,7 @@ export default function WorkflowBackendSchedulePopup({
 
   const handleRefresh = useCallback(() => {
     setBusy(true);
+    setBusyLabel('Refreshing…');
     void refreshJobs()
       .then(async (list) => {
         if (isCreatingNew) return;
@@ -488,7 +599,10 @@ export default function WorkflowBackendSchedulePopup({
         }
       })
       .catch((e: any) => onError(e?.message || 'Refresh failed'))
-      .finally(() => setBusy(false));
+      .finally(() => {
+        setBusy(false);
+        setBusyLabel(null);
+      });
   }, [
     refreshJobs,
     refreshRuns,
@@ -523,9 +637,17 @@ export default function WorkflowBackendSchedulePopup({
         <div
           className={`flex shrink-0 items-center justify-between border-b px-3 py-2.5 ${theme.mainContentSection} ${borderClass}`}
         >
-          <span id="workflow-backend-schedule-title" className={`text-sm font-semibold ${theme.title}`}>
-            Schedule
-          </span>
+          <div className="flex min-w-0 items-center gap-3">
+            <span id="workflow-backend-schedule-title" className={`text-sm font-semibold ${theme.title}`}>
+              Schedule
+            </span>
+            {busyLabel || hasActiveServerRun || watchingRunId ? (
+              <span className={`truncate text-xs ${theme.label}`} role="status" aria-live="polite">
+                <i className="fa-solid fa-spinner fa-spin mr-1" aria-hidden />
+                {busyLabel || 'Run in progress — status updates every 2s…'}
+              </span>
+            ) : null}
+          </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -598,6 +720,14 @@ export default function WorkflowBackendSchedulePopup({
               ) : null}
               {jobs.map((job) => {
                 const active = !isCreatingNew && selectedJobId === job.JobId;
+                const jobRunNowBlocked =
+                  busy ||
+                  runNowJobId != null ||
+                  watchingRunId != null ||
+                  (job.JobId === selectedJobId && hasActiveServerRun);
+                const jobRunNowBusy =
+                  runNowJobId === job.JobId ||
+                  (job.JobId === selectedJobId && (hasActiveServerRun || watchingRunId != null));
                 return (
                   <div
                     key={job.JobId}
@@ -620,18 +750,44 @@ export default function WorkflowBackendSchedulePopup({
                     <div className={`mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 ${theme.label}`}>
                       <span>#{job.JobId}</span>
                       <span>{scheduleTypeLabel(job.Schedule?.ScheduleType)}</span>
-                      <span>{jobStatusLabel(job.Status)}</span>
+                      <span
+                        className={
+                          isJobAutoRunOn(job.Status) ? 'font-semibold text-green-700' : 'font-semibold text-amber-700'
+                        }
+                        title={
+                          isJobAutoRunOn(job.Status)
+                            ? 'Scheduler will auto-run this job'
+                            : 'Scheduler will not auto-run until turned on'
+                        }
+                      >
+                        {jobStatusLabel(job.Status)}
+                      </span>
                     </div>
-                    <div className={`mt-0.5 ${theme.label}`}>Next {formatLocal(job.NextRunAtUtc)}</div>
+                    <div className={`mt-0.5 ${theme.label}`}>
+                      {isJobAutoRunOn(job.Status)
+                        ? `Next ${formatLocal(job.NextRunAtUtc)}`
+                        : 'Next — (auto-run off)'}
+                    </div>
                     <div className="mt-1.5 flex flex-wrap gap-1">
                       <button
                         type="button"
                         className={`rounded-[4px] px-2 py-0.5 text-xs ${theme.button_default}`}
                         onClick={(e) => void handleRunNow(job, e)}
-                        disabled={busy}
-                        title="Run this Workflow now"
+                        disabled={jobRunNowBlocked}
+                        title={
+                          jobRunNowBusy
+                            ? 'A run is already in progress for this job'
+                            : 'Run this Workflow now'
+                        }
                       >
-                        Run Now
+                        {jobRunNowBusy ? (
+                          <>
+                            <i className="fa-solid fa-spinner fa-spin mr-1" aria-hidden />
+                            Busy
+                          </>
+                        ) : (
+                          'Run Now'
+                        )}
                       </button>
                       <button
                         type="button"
@@ -642,8 +798,13 @@ export default function WorkflowBackendSchedulePopup({
                           (job.Status !== WorkflowScheduleJobStatus.Active &&
                             job.Status !== WorkflowScheduleJobStatus.Paused)
                         }
+                        title={
+                          isJobAutoRunOn(job.Status)
+                            ? 'Turn off automatic scheduled runs (Run Now still works)'
+                            : 'Turn on automatic scheduled runs'
+                        }
                       >
-                        {job.Status === WorkflowScheduleJobStatus.Active ? 'Pause' : 'Resume'}
+                        {isJobAutoRunOn(job.Status) ? 'Auto-run Off' : 'Auto-run On'}
                       </button>
                       <button
                         type="button"
@@ -669,16 +830,52 @@ export default function WorkflowBackendSchedulePopup({
               <span className={`text-sm font-semibold ${theme.title}`}>{editorTitle}</span>
               {selectedJob && !isCreatingNew ? (
                 <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`text-xs font-semibold ${
+                      isJobAutoRunOn(selectedJob.Status) ? 'text-green-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {jobStatusLabel(selectedJob.Status)}
+                  </span>
                   <span className={`text-xs ${theme.label}`}>
-                    Status {jobStatusLabel(selectedJob.Status)} · Last {formatLocal(selectedJob.LastRunAtUtc)}
+                    · Last {formatLocal(selectedJob.LastRunAtUtc)}
                   </span>
                   <button
                     type="button"
                     className={`rounded-[4px] px-2 py-1 text-xs ${theme.button_default}`}
-                    onClick={() => void handleRunNow(selectedJob)}
-                    disabled={busy}
+                    onClick={() => void handlePauseResume(selectedJob)}
+                    disabled={
+                      busy ||
+                      (selectedJob.Status !== WorkflowScheduleJobStatus.Active &&
+                        selectedJob.Status !== WorkflowScheduleJobStatus.Paused)
+                    }
+                    title={
+                      isJobAutoRunOn(selectedJob.Status)
+                        ? 'Turn off automatic scheduled runs (Run Now still works)'
+                        : 'Turn on automatic scheduled runs'
+                    }
                   >
-                    Run Now
+                    {isJobAutoRunOn(selectedJob.Status) ? 'Turn Auto-run Off' : 'Turn Auto-run On'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`rounded-[4px] px-2 py-1 text-xs ${theme.button_default}`}
+                    onClick={() => void handleRunNow(selectedJob)}
+                    disabled={isRunNowBlocked}
+                    title={
+                      isRunNowBlocked
+                        ? 'A run is already in progress for this job'
+                        : 'Run this Workflow now'
+                    }
+                  >
+                    {runNowJobId === selectedJob.JobId || hasActiveServerRun || watchingRunId ? (
+                      <>
+                        <i className="fa-solid fa-spinner fa-spin mr-1" aria-hidden />
+                        Busy
+                      </>
+                    ) : (
+                      'Run Now'
+                    )}
                   </button>
                   <button
                     type="button"

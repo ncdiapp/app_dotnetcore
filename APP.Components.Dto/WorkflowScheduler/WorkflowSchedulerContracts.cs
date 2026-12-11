@@ -92,6 +92,11 @@ public sealed class WorkflowScheduleJobDto
     public string? WorkflowTransactionRId { get; set; }
     public string JobName { get; set; } = string.Empty;
     public WorkflowScheduleJobStatus Status { get; set; }
+    /// <summary>
+    /// When true (default), the web-hosted scheduler may auto-run this job.
+    /// Maps to <see cref="WorkflowScheduleJobStatus.Active"/> / <see cref="WorkflowScheduleJobStatus.Paused"/>.
+    /// </summary>
+    public bool IsActive { get; set; } = true;
     public WorkflowScheduleDefinition Schedule { get; set; } = new();
     public string WorkflowRevisionPolicy { get; set; } = "LatestPublished";
     public string? LastResolvedWorkflowRevision { get; set; }

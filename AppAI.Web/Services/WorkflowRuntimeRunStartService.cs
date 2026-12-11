@@ -2,7 +2,9 @@ using System.Data.SqlClient;
 using App.BL;
 using APP.Components.Dto;
 using APP.Components.Dto.WorkflowScheduler;
+using APP.Components.EntityDto;
 using APP.Framework;
+using APP.Framework.Communication;
 using App.BL.WorkflowScheduler;
 using Microsoft.Extensions.Configuration;
 
@@ -10,6 +12,9 @@ namespace AppAI.Web.Services;
 
 public sealed class WorkflowRuntimeRunStartService
 {
+    /// <summary>Runs that started before this process cannot still be executing in-process.</summary>
+    internal static readonly DateTime ProcessStartedUtc = DateTime.UtcNow;
+
     private readonly IConfiguration _configuration;
     private readonly ILogger<WorkflowRuntimeRunStartService> _logger;
 
@@ -21,8 +26,19 @@ public sealed class WorkflowRuntimeRunStartService
         _logger = logger;
     }
 
+    public Task<WorkflowRunAcceptedDto> StartAsync(
+        WorkflowRunStartRequestDto request,
+        CancellationToken cancellationToken) =>
+        StartAsync(request, waitForCompletion: true, onFinished: null, cancellationToken);
+
+    /// <param name="waitForCompletion">
+    /// Scheduler keeps true (lease owns the work). Run Now uses false so the API returns Running
+    /// immediately and the UI can poll status every few seconds like manual Start Run.
+    /// </param>
     public async Task<WorkflowRunAcceptedDto> StartAsync(
         WorkflowRunStartRequestDto request,
+        bool waitForCompletion,
+        Action? onFinished,
         CancellationToken cancellationToken)
     {
         Validate(request);
@@ -50,7 +66,18 @@ public sealed class WorkflowRuntimeRunStartService
 
         var existing = await FindExistingRunAsync(connectionString, request, cancellationToken).ConfigureAwait(false);
         if (existing != null)
+        {
+            // Same occurrence already recorded: still advance NextRunAtUtc when finished, otherwise
+            // the job stays stuck on a past Next (UI shows stale time; scheduler keeps reclaiming).
+            if (request.TriggerSource == WorkflowTriggerSource.Scheduler
+                && IsTerminalRunStatus(existing.Status))
+            {
+                await AfterRunJobAsync(connectionString, request, cancellationToken).ConfigureAwait(false);
+            }
+
+            onFinished?.Invoke();
             return existing;
+        }
 
         var runId = Guid.NewGuid();
         var identity = new AppClientIdentity
@@ -69,12 +96,60 @@ public sealed class WorkflowRuntimeRunStartService
 
         await InsertRunAsync(connectionString, runId, request, cancellationToken).ConfigureAwait(false);
 
+        if (!waitForCompletion)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await ExecuteRegisteredRunAsync(connectionString, runId, request, identity, onFinished)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    // Already persisted as Failed inside ExecuteRegisteredRunAsync; avoid unobserved task crash.
+                    _logger.LogError(ex, "Background workflow run {RunId} ended with an error.", runId);
+                }
+            });
+            return new WorkflowRunAcceptedDto
+            {
+                RunId = runId,
+                JobId = request.JobId,
+                Status = WorkflowRunStatus.Running,
+                WorkflowTransactionId = request.WorkflowTransactionId,
+                WorkflowRevision = "LatestPublished",
+                WorkflowHash = null,
+                CorrelationId = request.CorrelationId,
+                WasExistingRun = false
+            };
+        }
+
+        return await ExecuteRegisteredRunAsync(connectionString, runId, request, identity, onFinished)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<WorkflowRunAcceptedDto> ExecuteRegisteredRunAsync(
+        string connectionString,
+        Guid runId,
+        WorkflowRunStartRequestDto request,
+        AppClientIdentity identity,
+        Action? onFinished)
+    {
         try
         {
             ServerContext.OverrideThreadIdentity(identity);
-            var result = AppTransactionCommandBL.ExecuteWorkflowById(
-                request.WorkflowTransactionId,
-                request.WorkflowTransactionRId ?? string.Empty);
+
+            // Match manual Create + Start: each schedule/Run Now gets a new AppWorkflowAutomation row
+            // unless the job explicitly pins WorkflowTransactionRId (re-run that instance).
+            var result = string.IsNullOrWhiteSpace(request.WorkflowTransactionRId)
+                ? AppTransactionCommandBL.CreateWorkflowInstanceByIdAndExecute(request.WorkflowTransactionId)
+                : AppTransactionCommandBL.ExecuteWorkflowById(
+                    request.WorkflowTransactionId,
+                    request.WorkflowTransactionRId);
+
+            var failureMessage = result.IsSuccessful
+                ? null
+                : FormatWorkflowFailureMessage(result);
 
             var accepted = new WorkflowRunAcceptedDto
             {
@@ -88,22 +163,23 @@ public sealed class WorkflowRuntimeRunStartService
                 WasExistingRun = false
             };
 
-            await CompleteRunAsync(connectionString, runId, accepted.Status, result.IsSuccessful ? null : "Workflow runtime returned an unsuccessful result.", cancellationToken)
+            await CompleteRunAsync(connectionString, runId, accepted.Status, failureMessage, CancellationToken.None)
                 .ConfigureAwait(false);
-            await AfterRunJobAsync(connectionString, request, cancellationToken).ConfigureAwait(false);
+            await AfterRunJobAsync(connectionString, request, CancellationToken.None).ConfigureAwait(false);
             return accepted;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Workflow run {RunId} failed for company {CompanyId}.", runId, request.CompanyId);
-            await CompleteRunAsync(connectionString, runId, WorkflowRunStatus.Failed, ex.Message, cancellationToken)
+            await CompleteRunAsync(connectionString, runId, WorkflowRunStatus.Failed, ex.Message, CancellationToken.None)
                 .ConfigureAwait(false);
-            await AfterRunJobAsync(connectionString, request, cancellationToken).ConfigureAwait(false);
+            await AfterRunJobAsync(connectionString, request, CancellationToken.None).ConfigureAwait(false);
             throw;
         }
         finally
         {
             ServerContext.OverrideThreadIdentity(null);
+            onFinished?.Invoke();
         }
     }
 
@@ -113,6 +189,32 @@ public sealed class WorkflowRuntimeRunStartService
         if (request.WorkflowTransactionId <= 0) throw new ArgumentException("WorkflowTransactionId must be positive.");
         if (string.IsNullOrWhiteSpace(request.IdempotencyKey)) throw new ArgumentException("IdempotencyKey is required.");
         if (request.IdempotencyKey.Length > 500) throw new ArgumentException("IdempotencyKey is too long.");
+    }
+
+    private static bool IsTerminalRunStatus(WorkflowRunStatus status) =>
+        status is WorkflowRunStatus.Succeeded
+            or WorkflowRunStatus.Failed
+            or WorkflowRunStatus.Cancelled
+            or WorkflowRunStatus.TimedOut
+            or WorkflowRunStatus.Blocked
+            or WorkflowRunStatus.Unknown
+            or WorkflowRunStatus.ReconciliationRequired;
+
+    private static string FormatWorkflowFailureMessage(OperationCallResult<TransactionCommandActionResultDto> result)
+    {
+        var items = result?.ValidationResult?.Items;
+        if (items == null || items.Count == 0)
+            return "Workflow runtime returned an unsuccessful result.";
+
+        var messages = items
+            .Select(item => item?.Message)
+            .Where(message => !string.IsNullOrWhiteSpace(message))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        return messages.Count > 0
+            ? string.Join(" | ", messages)
+            : "Workflow runtime returned an unsuccessful result.";
     }
 
     private static async Task ValidateAndNormalizeScheduledJobAsync(
@@ -160,7 +262,13 @@ WHERE JobId = @JobId;";
         WorkflowRunStartRequestDto request,
         CancellationToken cancellationToken)
     {
-        const string sql = @"
+        // Run Now must not stack concurrent executions for the same job (UI reopen can bypass client locks).
+        // Lock the job row, expire stale in-flight rows, then reject if another active run remains.
+        var exclusiveRunNow = request.TriggerSource == WorkflowTriggerSource.RunNow
+            && request.JobId.HasValue
+            && request.JobId.Value > 0;
+
+        const string insertSql = @"
 INSERT INTO dbo.AppWorkflowRun
     (RunId, JobId, TenantId, CompanyId, WorkflowTransactionId, WorkflowTransactionRId,
      TriggerSource, TriggerOccurrenceId, IdempotencyKey, CorrelationId, Status, WorkflowRevision, RequestedExecutionIdentity, StartedAtUtc)
@@ -168,9 +276,39 @@ VALUES
     (@RunId, @JobId, @TenantId, @CompanyId, @WorkflowTransactionId, @WorkflowTransactionRId,
      @TriggerSource, @TriggerOccurrenceId, @IdempotencyKey, @CorrelationId, @Status, N'LatestPublished', @RequestedExecutionIdentity, SYSUTCDATETIME());";
 
+        const string exclusiveSql = @"
+BEGIN TRANSACTION;
+SELECT JobId FROM dbo.AppWorkflowScheduleJob WITH (UPDLOCK, HOLDLOCK) WHERE JobId = @JobId;
+-- Previous process crash / restart: those rows cannot still be executing.
+UPDATE dbo.AppWorkflowRun
+SET Status = @TimedOutStatus,
+    ErrorMessage = N'Run marked timed out after host restart (was still in progress).',
+    CompletedAtUtc = SYSUTCDATETIME()
+WHERE JobId = @JobId
+  AND Status IN (@Requested, @Accepted, @Queued, @Running)
+  AND StartedAtUtc < @ProcessStartedUtc
+  AND CompletedAtUtc IS NULL;
+IF EXISTS (
+    SELECT 1
+    FROM dbo.AppWorkflowRun WITH (UPDLOCK, HOLDLOCK)
+    WHERE JobId = @JobId
+      AND Status IN (@Requested, @Accepted, @Queued, @Running)
+      AND CompletedAtUtc IS NULL)
+BEGIN
+    ROLLBACK TRANSACTION;
+    THROW 50002, 'A run is already in progress for this schedule job. Wait for it to finish, then try Run Now again.', 1;
+END
+INSERT INTO dbo.AppWorkflowRun
+    (RunId, JobId, TenantId, CompanyId, WorkflowTransactionId, WorkflowTransactionRId,
+     TriggerSource, TriggerOccurrenceId, IdempotencyKey, CorrelationId, Status, WorkflowRevision, RequestedExecutionIdentity, StartedAtUtc)
+VALUES
+    (@RunId, @JobId, @TenantId, @CompanyId, @WorkflowTransactionId, @WorkflowTransactionRId,
+     @TriggerSource, @TriggerOccurrenceId, @IdempotencyKey, @CorrelationId, @Status, N'LatestPublished', @RequestedExecutionIdentity, SYSUTCDATETIME());
+COMMIT TRANSACTION;";
+
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new SqlCommand(sql, connection);
+        await using var command = new SqlCommand(exclusiveRunNow ? exclusiveSql : insertSql, connection);
         command.Parameters.AddWithValue("@RunId", runId);
         command.Parameters.AddWithValue("@JobId", (object?)request.JobId ?? DBNull.Value);
         command.Parameters.AddWithValue("@TenantId", request.TenantId);
@@ -183,6 +321,15 @@ VALUES
         command.Parameters.AddWithValue("@CorrelationId", request.CorrelationId);
         command.Parameters.AddWithValue("@Status", (int)WorkflowRunStatus.Running);
         command.Parameters.AddWithValue("@RequestedExecutionIdentity", (object?)request.RequestedExecutionIdentity ?? DBNull.Value);
+        if (exclusiveRunNow)
+        {
+            command.Parameters.AddWithValue("@TimedOutStatus", (int)WorkflowRunStatus.TimedOut);
+            command.Parameters.AddWithValue("@Requested", (int)WorkflowRunStatus.Requested);
+            command.Parameters.AddWithValue("@Accepted", (int)WorkflowRunStatus.Accepted);
+            command.Parameters.AddWithValue("@Queued", (int)WorkflowRunStatus.Queued);
+            command.Parameters.AddWithValue("@Running", (int)WorkflowRunStatus.Running);
+            command.Parameters.AddWithValue("@ProcessStartedUtc", ProcessStartedUtc);
+        }
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 

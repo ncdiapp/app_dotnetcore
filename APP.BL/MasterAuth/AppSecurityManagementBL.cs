@@ -421,8 +421,21 @@ namespace App.BL
 
         #region  -- Transcation Security control
 
+        private static bool IsCompanyWinScheduleRunner() =>
+            ServerContext.Instance.CurrnetClientIdentity?.CurrentLoginUserType
+            == (int)EmAppUserType.CompanyWinScheduleUser;
+
         public static void ProcessCurrentUserTransactionAllSecurity(AppTransactionExDto appTransactionExDto, object rootStringPkId)
         {
+            // Scheduler / Run Now: no browser user/group — skip AppSecuritySysObjGroupUser entirely.
+            if (IsCompanyWinScheduleRunner())
+            {
+                appTransactionExDto.IsAllowAccess = true;
+                appTransactionExDto.RestrictedTransactionUserActionList = new List<int>();
+                appTransactionExDto.RestrictedTransactionCommandIdList = new List<int>();
+                return;
+            }
+
             ProcessCurrentUserTransactionLevelSecurity(appTransactionExDto);
 
 
@@ -486,11 +499,7 @@ namespace App.BL
         {
             var transactionId = appTransactionExDto.Id;
             bool isAdmin = AppSecurityUserBL.IsAdminUser();
-            // Backend scheduler / Run Now uses CompanyWinScheduleUser (no browser user row).
-            // Skip master privilege-table checks; tenant binding already happened at job setup.
-            bool isCompanyWinScheduleRunner =
-                ServerContext.Instance.CurrnetClientIdentity?.CurrentLoginUserType
-                == (int)EmAppUserType.CompanyWinScheduleUser;
+            bool isCompanyWinScheduleRunner = IsCompanyWinScheduleRunner();
 
             if (isAdmin
                 || isCompanyWinScheduleRunner

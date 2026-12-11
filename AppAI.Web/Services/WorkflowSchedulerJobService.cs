@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data.SqlClient;
 using System.Globalization;
 using System.Text.Json;
@@ -11,6 +12,8 @@ namespace AppAI.Web.Services;
 
 public sealed class WorkflowSchedulerJobService
 {
+    private static readonly ConcurrentDictionary<long, byte> RunNowInFlightByJobId = new();
+
     private readonly WorkflowRuntimeRunStartService _runStartService;
 
     public WorkflowSchedulerJobService(WorkflowRuntimeRunStartService runStartService)
@@ -149,14 +152,20 @@ WHERE CompanyId = @CompanyId
 ORDER BY JobId DESC;";
 
         var jobs = new List<WorkflowScheduleJobDto>();
-        await using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@CompanyId", companyId);
-        command.Parameters.AddWithValue("@WorkflowTransactionId", workflowTransactionId);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            jobs.Add(ReadJob(reader));
+        await using (var connection = new SqlConnection(connectionString))
+        {
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = new SqlCommand(sql, connection);
+            command.Parameters.AddWithValue("@CompanyId", companyId);
+            command.Parameters.AddWithValue("@WorkflowTransactionId", workflowTransactionId);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                jobs.Add(ReadJob(reader));
+        }
+
+        for (var i = 0; i < jobs.Count; i++)
+            jobs[i] = await HealOverdueNextRunAsync(connectionString, jobs[i], cancellationToken).ConfigureAwait(false);
+
         return jobs;
     }
 
@@ -179,15 +188,85 @@ SELECT JobId, TenantId, CompanyId, WorkflowTransactionId, WorkflowTransactionRId
 FROM dbo.AppWorkflowScheduleJob
 WHERE JobId = @JobId AND CompanyId = @CompanyId AND JobStatus <> 7;";
 
+        WorkflowScheduleJobDto job;
+        await using (var connection = new SqlConnection(connectionString))
+        {
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = new SqlCommand(sql, connection);
+            command.Parameters.AddWithValue("@JobId", jobId);
+            command.Parameters.AddWithValue("@CompanyId", companyId);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException("Workflow schedule job was not found.");
+            job = ReadJob(reader);
+        }
+
+        return await HealOverdueNextRunAsync(connectionString, job, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// If Active NextRunAtUtc is still in the past (scheduler was off, or occurrence completed
+    /// without advancing), jump Next to the next future tick so the UI is not stuck.
+    /// </summary>
+    private static async Task<WorkflowScheduleJobDto> HealOverdueNextRunAsync(
+        string connectionString,
+        WorkflowScheduleJobDto job,
+        CancellationToken cancellationToken)
+    {
+        if (job.Status != WorkflowScheduleJobStatus.Active)
+            return job;
+        if (!job.NextRunAtUtc.HasValue || job.NextRunAtUtc.Value > DateTimeOffset.UtcNow)
+            return job;
+
+        // A lease without an in-flight run is orphaned (host restart mid-occurrence).
+        // Do not treat it as "busy" — otherwise Next stays in the past and the UI disagrees with Upcoming.
+        const string gateSql = @"
+SELECT COUNT_BIG(1)
+FROM dbo.AppWorkflowRun r
+WHERE r.JobId = @JobId AND r.Status IN (1, 2, 3, 6);";
+
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@JobId", jobId);
-        command.Parameters.AddWithValue("@CompanyId", companyId);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            throw new InvalidOperationException("Workflow schedule job was not found.");
-        return ReadJob(reader);
+        long activeRuns;
+        await using (var gate = new SqlCommand(gateSql, connection))
+        {
+            gate.Parameters.AddWithValue("@JobId", job.JobId);
+            activeRuns = Convert.ToInt64(await gate.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
+        }
+
+        if (activeRuns > 0)
+            return job;
+
+        var preview = WorkflowScheduleCalculator.Preview(job.Schedule, DateTimeOffset.UtcNow, 1);
+        if (!preview.IsValid || preview.NextRunAtUtc.Count == 0)
+            return job;
+
+        var nextUtc = preview.NextRunAtUtc[0].UtcDateTime;
+        const string updateSql = @"
+UPDATE dbo.AppWorkflowScheduleJob
+SET NextRunAtUtc = @NextRunAtUtc,
+    LeaseId = NULL,
+    LeaseOwner = NULL,
+    LeaseUntilUtc = NULL,
+    ModifiedAtUtc = SYSUTCDATETIME()
+WHERE JobId = @JobId
+  AND JobStatus = 2
+  AND NextRunAtUtc IS NOT NULL
+  AND NextRunAtUtc <= SYSUTCDATETIME()
+  AND NOT EXISTS (
+        SELECT 1 FROM dbo.AppWorkflowRun r
+        WHERE r.JobId = @JobId AND r.Status IN (1, 2, 3, 6));";
+        await using (var update = new SqlCommand(updateSql, connection))
+        {
+            update.Parameters.AddWithValue("@JobId", job.JobId);
+            update.Parameters.AddWithValue("@NextRunAtUtc", nextUtc);
+            var rows = await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (rows <= 0)
+                return job;
+        }
+
+        job.NextRunAtUtc = preview.NextRunAtUtc[0];
+        return job;
     }
 
     public async Task<WorkflowScheduleJobDto> SetJobStatusAsync(
@@ -248,7 +327,33 @@ IF @@ROWCOUNT = 0 THROW 50001, 'Workflow schedule job was not found.', 1;";
         var companyId = RequireCompanyId(currentIdentity);
         var connectionString = ResolveTenantConnectionString(currentIdentity, companyId);
 
-        // Ensure the job belongs to this tenant before returning runs.
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        // Reconcile orphan in-flight rows BEFORE GetJob heal (heal skips while Status=Running).
+        const string reconcileSql = @"
+UPDATE dbo.AppWorkflowRun
+SET Status = @TimedOutStatus,
+    ErrorMessage = N'Run marked timed out after host restart (was still in progress).',
+    CompletedAtUtc = SYSUTCDATETIME()
+WHERE JobId = @JobId AND CompanyId = @CompanyId
+  AND Status IN (@Requested, @Accepted, @Queued, @Running)
+  AND StartedAtUtc < @ProcessStartedUtc
+  AND CompletedAtUtc IS NULL;";
+        await using (var reconcile = new SqlCommand(reconcileSql, connection))
+        {
+            reconcile.Parameters.AddWithValue("@JobId", jobId);
+            reconcile.Parameters.AddWithValue("@CompanyId", companyId);
+            reconcile.Parameters.AddWithValue("@TimedOutStatus", (int)WorkflowRunStatus.TimedOut);
+            reconcile.Parameters.AddWithValue("@Requested", (int)WorkflowRunStatus.Requested);
+            reconcile.Parameters.AddWithValue("@Accepted", (int)WorkflowRunStatus.Accepted);
+            reconcile.Parameters.AddWithValue("@Queued", (int)WorkflowRunStatus.Queued);
+            reconcile.Parameters.AddWithValue("@Running", (int)WorkflowRunStatus.Running);
+            reconcile.Parameters.AddWithValue("@ProcessStartedUtc", WorkflowRuntimeRunStartService.ProcessStartedUtc);
+            await reconcile.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        // Tenant check + overdue Next / orphan-lease heal.
         _ = await GetJobAsync(jobId, currentIdentity, cancellationToken).ConfigureAwait(false);
 
         const string sql = @"
@@ -260,8 +365,6 @@ WHERE JobId = @JobId AND CompanyId = @CompanyId
 ORDER BY CreatedAtUtc DESC;";
 
         var runs = new List<WorkflowScheduleRunDto>();
-        await using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new SqlCommand(sql, connection);
         command.Parameters.AddWithValue("@JobId", jobId);
         command.Parameters.AddWithValue("@CompanyId", companyId);
@@ -332,22 +435,40 @@ IF @@ROWCOUNT = 0 THROW 50001, 'Workflow schedule job was not found.', 1;";
         if (job.Status == WorkflowScheduleJobStatus.Deleted)
             throw new InvalidOperationException("The schedule job was deleted.");
 
-        var occurrenceId = $"runnow:{jobId}:{Guid.NewGuid():N}";
-        return await _runStartService.StartAsync(new WorkflowRunStartRequestDto
+        if (!RunNowInFlightByJobId.TryAdd(jobId, 0))
+            throw new InvalidOperationException(
+                "A run is already in progress for this schedule job. Wait for it to finish, then try Run Now again.");
+
+        try
         {
-            JobId = job.JobId,
-            TenantId = job.TenantId > 0 ? job.TenantId : job.CompanyId,
-            CompanyId = job.CompanyId,
-            WorkflowTransactionId = job.WorkflowTransactionId,
-            WorkflowTransactionRId = job.WorkflowTransactionRId,
-            TriggerSource = WorkflowTriggerSource.RunNow,
-            TriggerOccurrenceId = occurrenceId,
-            IdempotencyKey = occurrenceId,
-            CorrelationId = Guid.NewGuid().ToString("N"),
-            ParameterOverridesJson = job.ParameterSnapshotJson ?? "{}",
-            RequestedExecutionIdentity = job.RequestedExecutionIdentity,
-            ScheduledForUtc = DateTimeOffset.UtcNow
-        }, cancellationToken).ConfigureAwait(false);
+            var occurrenceId = $"runnow:{jobId}:{Guid.NewGuid():N}";
+            // Return Running immediately; execution continues in-process while the UI polls ListRuns
+            // (same cadence as manual Start Run / WorkflowExecutionMonitor).
+            return await _runStartService.StartAsync(
+                new WorkflowRunStartRequestDto
+                {
+                    JobId = job.JobId,
+                    TenantId = job.TenantId > 0 ? job.TenantId : job.CompanyId,
+                    CompanyId = job.CompanyId,
+                    WorkflowTransactionId = job.WorkflowTransactionId,
+                    WorkflowTransactionRId = null,
+                    TriggerSource = WorkflowTriggerSource.RunNow,
+                    TriggerOccurrenceId = occurrenceId,
+                    IdempotencyKey = occurrenceId,
+                    CorrelationId = Guid.NewGuid().ToString("N"),
+                    ParameterOverridesJson = job.ParameterSnapshotJson ?? "{}",
+                    RequestedExecutionIdentity = job.RequestedExecutionIdentity,
+                    ScheduledForUtc = DateTimeOffset.UtcNow
+                },
+                waitForCompletion: false,
+                onFinished: () => RunNowInFlightByJobId.TryRemove(jobId, out _),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            RunNowInFlightByJobId.TryRemove(jobId, out _);
+            throw;
+        }
     }
 
     private static void EnsureWorkflowBelongsToTenant(AppClientIdentity currentIdentity, int workflowTransactionId)

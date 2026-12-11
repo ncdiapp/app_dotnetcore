@@ -82,7 +82,14 @@ DECLARE @LeaseId UNIQUEIDENTIFIER = NEWID();
     WHERE job.JobStatus = 2
       AND job.NextRunAtUtc IS NOT NULL
       AND job.NextRunAtUtc <= @AsOfUtc
-      AND (job.LeaseUntilUtc IS NULL OR job.LeaseUntilUtc <= @AsOfUtc)
+      -- Lease without an in-flight run is orphaned after host restart; allow reclaim.
+      AND (
+            job.LeaseUntilUtc IS NULL
+         OR job.LeaseUntilUtc <= @AsOfUtc
+         OR NOT EXISTS (
+                SELECT 1 FROM dbo.AppWorkflowRun r
+                WHERE r.JobId = job.JobId AND r.Status IN (1, 2, 3, 6))
+          )
       AND (SELECT COUNT_BIG(1) FROM dbo.AppWorkflowRun r
            WHERE r.JobId = job.JobId AND r.Status IN (1, 2, 3, 6)) < @MaxQueuedRunsPerJob
       AND (SELECT COUNT_BIG(1) FROM dbo.AppWorkflowRun r
