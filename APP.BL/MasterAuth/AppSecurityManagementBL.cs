@@ -486,10 +486,15 @@ namespace App.BL
         {
             var transactionId = appTransactionExDto.Id;
             bool isAdmin = AppSecurityUserBL.IsAdminUser();
+            // Backend scheduler / Run Now uses CompanyWinScheduleUser (no browser user row).
+            // Skip master privilege-table checks; tenant binding already happened at job setup.
+            bool isCompanyWinScheduleRunner =
+                ServerContext.Instance.CurrnetClientIdentity?.CurrentLoginUserType
+                == (int)EmAppUserType.CompanyWinScheduleUser;
 
-
-
-            if (isAdmin || appTransactionExDto.IsForPublicAcesss.HasValue && appTransactionExDto.IsForPublicAcesss.Value)
+            if (isAdmin
+                || isCompanyWinScheduleRunner
+                || appTransactionExDto.IsForPublicAcesss.HasValue && appTransactionExDto.IsForPublicAcesss.Value)
             {
                 appTransactionExDto.IsAllowAccess = true;
 
@@ -505,7 +510,7 @@ namespace App.BL
 
             if (appTransactionExDto.IsAllowAccess)
             {
-                if (isAdmin)
+                if (isAdmin || isCompanyWinScheduleRunner)
                 {
                     appTransactionExDto.RestrictedTransactionUserActionList = new List<int>();
                     appTransactionExDto.RestrictedTransactionCommandIdList = new List<int>();

@@ -878,13 +878,18 @@ ELSE
         }
 
         /// <summary>Wipe MessagesJson for a chat but keep the SessionKey row (Clear conversation).</summary>
-        public static bool ClearBySessionKey(string sessionKey, string skillKey, int userId)
+        /// <remarks>
+        /// Must use the same tenant fixture as LoadBySessionKey/SaveSession (dataSourceId).
+        /// Default GetFixture() can target a different DB so Clear appears to succeed while
+        /// LoadChat still restores the transcript after tab remount.
+        /// </remarks>
+        public static bool ClearBySessionKey(string sessionKey, string skillKey, int userId, int dataSourceId = 0)
         {
             if (string.IsNullOrWhiteSpace(sessionKey) || string.IsNullOrWhiteSpace(skillKey) || userId <= 0)
                 return false;
             try
             {
-                var fixture = GetFixture();
+                var fixture = Fixture(dataSourceId);
                 if (fixture == null) return false;
                 if (!AppAgentLookup.TryResolveSessionAgentId(fixture, skillKey, out var agentId)) return false;
                 var n = fixture.ExecuteNonQueryResult(
@@ -917,13 +922,13 @@ ELSE
             }
         }
 
-        public static bool DeleteBySessionKey(string sessionKey, string skillKey, int userId)
+        public static bool DeleteBySessionKey(string sessionKey, string skillKey, int userId, int dataSourceId = 0)
         {
             if (string.IsNullOrWhiteSpace(sessionKey) || string.IsNullOrWhiteSpace(skillKey) || userId <= 0)
                 return false;
             try
             {
-                var fixture = GetFixture();
+                var fixture = Fixture(dataSourceId);
                 if (fixture == null) return false;
                 if (!AppAgentLookup.TryResolveSessionAgentId(fixture, skillKey, out var agentId)) return false;
                 var n = fixture.ExecuteNonQueryResult(

@@ -48,6 +48,145 @@ public sealed class WorkflowSchedulerController : SecureBaseController
             request, DateTimeOffset.UtcNow, 5));
     }
 
+    [HttpGet]
+    public async Task<ActionResult<IReadOnlyList<WorkflowScheduleJobDto>>> ListJobs(
+        [FromQuery] int workflowTransactionId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity identity)
+                return Unauthorized(new { Error = "An authenticated tenant session is required." });
+
+            return Ok(await _jobService.ListJobsAsync(workflowTransactionId, identity, cancellationToken)
+                .ConfigureAwait(false));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { Error = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return UnprocessableEntity(new { Error = ex.Message });
+        }
+    }
+
+    [HttpGet]
+    public async Task<ActionResult<WorkflowScheduleJobDto>> GetJob(
+        [FromQuery] long jobId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity identity)
+                return Unauthorized(new { Error = "An authenticated tenant session is required." });
+
+            return Ok(await _jobService.GetJobAsync(jobId, identity, cancellationToken).ConfigureAwait(false));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { Error = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return UnprocessableEntity(new { Error = ex.Message });
+        }
+    }
+
+    [HttpPost]
+    public async Task<ActionResult<WorkflowScheduleJobDto>> SetJobStatus(
+        [FromBody] WorkflowScheduleSetJobStatusRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity identity)
+                return Unauthorized(new { Error = "An authenticated tenant session is required." });
+
+            return Ok(await _jobService.SetJobStatusAsync(request, identity, cancellationToken).ConfigureAwait(false));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { Error = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return UnprocessableEntity(new { Error = ex.Message });
+        }
+    }
+
+    [HttpGet]
+    public async Task<ActionResult<IReadOnlyList<WorkflowScheduleRunDto>>> ListRuns(
+        [FromQuery] long jobId,
+        [FromQuery] int take = 20,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity identity)
+                return Unauthorized(new { Error = "An authenticated tenant session is required." });
+
+            return Ok(await _jobService.ListRunsAsync(jobId, take, identity, cancellationToken).ConfigureAwait(false));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { Error = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return UnprocessableEntity(new { Error = ex.Message });
+        }
+    }
+
+    [HttpPost]
+    public async Task<ActionResult<WorkflowRunAcceptedDto>> RunNow(
+        [FromBody] WorkflowScheduleJobIdRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity identity)
+                return Unauthorized(new { Error = "An authenticated tenant session is required." });
+
+            return Ok(await _jobService.RunNowAsync(request.JobId, identity, cancellationToken).ConfigureAwait(false));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { Error = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return UnprocessableEntity(new { Error = ex.Message });
+        }
+        catch (Exception ex)
+        {
+            return UnprocessableEntity(new { Error = ex.Message });
+        }
+    }
+
+    [HttpPost]
+    public async Task<ActionResult> DeleteJob(
+        [FromBody] WorkflowScheduleJobIdRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (ServerContext.Instance.CurrnetClientIdentity is not AppClientIdentity identity)
+                return Unauthorized(new { Error = "An authenticated tenant session is required." });
+
+            await _jobService.DeleteJobAsync(request.JobId, identity, cancellationToken).ConfigureAwait(false);
+            return Ok(new { IsSuccessful = true, JobId = request.JobId });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { Error = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return UnprocessableEntity(new { Error = ex.Message });
+        }
+    }
+
     /// <summary>
     /// Creates a harmless root-only workflow and schedules one run through the
     /// CompanyWinScheduleUser execution identity. This is intended for smoke tests.

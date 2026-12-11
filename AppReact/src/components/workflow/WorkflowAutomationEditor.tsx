@@ -1,7 +1,7 @@
 /**
  * Workflow Automation Editor – migrated from AngularJS workflowAutomationEditorCtrl + WorkflowAutomationEditor.cshtml.
  * Route: workflow-automation-editor/:param (param = JSON with id, transactionId, isCreateNewItem, modelName, etc.)
- * Header: Workflow Setting Name, Description, Refresh, Save, Save As New Workflow, Add To Main Menu, Windows Scheduler, Config Parameters, Close.
+ * Header: Workflow Setting Name, Description, Refresh, Save, Save As New Workflow, Add To Main Menu, Schedule, Config Parameters, Close.
  * Left: Tasks (tree grid). Right: Current Edit Task (form for selected task).
  */
 
@@ -29,9 +29,7 @@ import { schemaMetadataService } from '../../webapi/schemaMetaDataSvc';
 import { searchSvc } from '../../webapi/searchSvc';
 import ConfiguratorAgentDock from '../aiskill/ConfiguratorAgentDock';
 import { isAdminUserFromContext, isEnableConfigurationModeForUser } from '../../helper/adminPermissionHelper';
-import WorkflowWindowsSchedulerTaskPopup, {
-  type WorkflowSchedulerTaskDto,
-} from './WorkflowWindowsSchedulerTaskPopup';
+import WorkflowBackendSchedulePopup from './WorkflowBackendSchedulePopup';
 import WorkflowExecutionMonitor from './WorkflowExecutionMonitor';
 import { EmbeddedLinkedPopupFrame } from '../formMgt/EmbeddedLinkedPopupFrame';
 import { CommandEditor } from '../transaction/ApplicationFormBuilder/CommandEditor';
@@ -808,12 +806,7 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
   const [addExistingDropdownOpen, setAddExistingDropdownOpen] = useState(false);
   const [addToAppMenuPopupOpen, setAddToAppMenuPopupOpen] = useState(false);
   const [isOnWorkflowMainMenu, setIsOnWorkflowMainMenu] = useState(false);
-  const [windowsSchedulerMenuOpen, setWindowsSchedulerMenuOpen] = useState(false);
-  const [windowsSchedulerMenuPos, setWindowsSchedulerMenuPos] = useState<{ top: number; left: number } | null>(
-    null,
-  );
-  const [windowsSchedulerPopupOpen, setWindowsSchedulerPopupOpen] = useState(false);
-  const [schedulerTaskDto, setSchedulerTaskDto] = useState<WorkflowSchedulerTaskDto | null>(null);
+  const [schedulePopupOpen, setSchedulePopupOpen] = useState(false);
   const [internalSelectorOpen, setInternalSelectorOpen] = useState(false);
   const [externalSelectorOpen, setExternalSelectorOpen] = useState(false);
   const [availableChildActionList, setAvailableChildActionList] = useState<any[]>([]);
@@ -854,8 +847,6 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
   const paramsGridRef   = useRef<any>(null);
   const editorHeaderRef = useRef<HTMLDivElement>(null);
   const addExistingDropdownRef = useRef<HTMLDivElement>(null);
-  const windowsSchedulerButtonRef = useRef<HTMLButtonElement>(null);
-  const windowsSchedulerMenuPortalRef = useRef<HTMLUListElement>(null);
   const dictActionIdAndDtoRef = useRef<Record<number, any>>({});
   const activeCommandTreeNodeLogicIdRef = useRef<string | null>(null);
   const selectCommandForEditRef = useRef<(treeRow: any, action: any) => void>(() => {});
@@ -2764,87 +2755,22 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
       if (addExistingDropdownRef.current && !addExistingDropdownRef.current.contains(e.target as Node)) {
         setAddExistingDropdownOpen(false);
       }
-      const inSchedulerBtn = windowsSchedulerButtonRef.current?.contains(e.target as Node);
-      const inSchedulerMenu = windowsSchedulerMenuPortalRef.current?.contains(e.target as Node);
-      if (!inSchedulerBtn && !inSchedulerMenu) {
-        setWindowsSchedulerMenuOpen(false);
-        setWindowsSchedulerMenuPos(null);
-      }
     };
-    if (addExistingDropdownOpen || windowsSchedulerMenuOpen) document.addEventListener('click', handler);
+    if (addExistingDropdownOpen) document.addEventListener('click', handler);
     return () => document.removeEventListener('click', handler);
-  }, [addExistingDropdownOpen, windowsSchedulerMenuOpen]);
+  }, [addExistingDropdownOpen]);
 
-  const openWindowsSchedulerTaskCreatorPopup = useCallback(() => {
+  const openSchedulePopup = useCallback(() => {
     const tid =
       currentTransaction?.Id ??
       workflowTransactionIdRef.current ??
       routeWorkflowTransactionId(parsed);
-    if (tid == null) {
-      showError('Workflow must be saved before creating a scheduler task.');
+    if (tid == null || !(Number(tid) > 0)) {
+      showError('Workflow must be saved before configuring a schedule.');
       return;
     }
-    setWindowsSchedulerMenuOpen(false);
-    setWindowsSchedulerMenuPos(null);
-    setSchedulerTaskDto({
-      TransactionId: Number(tid),
-      TaskName: currentTransaction?.TransactionName ?? '',
-      StartTime: '09:00',
-      ScheduleType: 'DAILY',
-      RepeatEvery: 1,
-    });
-    setWindowsSchedulerPopupOpen(true);
-  }, [currentTransaction?.Id, currentTransaction?.TransactionName, parsed, showError]);
-
-  const createWorkflowWindowsSchedulerTask = useCallback(async () => {
-    if (!schedulerTaskDto?.TransactionId) return;
-    dispatch(setIsBusy());
-    try {
-      const payload = {
-        ...schedulerTaskDto,
-        RepeatEvery:
-          schedulerTaskDto.RepeatEvery != null && String(schedulerTaskDto.RepeatEvery).trim() !== ''
-            ? String(schedulerTaskDto.RepeatEvery)
-            : '',
-      };
-      const data = await appTransactionService.createWorkflowWindowsSchedulerTask(payload);
-      if (data?.ValidationResult?.Items?.length) {
-        showValidationMessages(data.ValidationResult, true);
-      }
-      if (data?.IsSuccessful) {
-        setWindowsSchedulerPopupOpen(false);
-        setSchedulerTaskDto(null);
-      }
-    } catch (e: any) {
-      showError(e?.message || 'Failed to create Windows scheduler task');
-    } finally {
-      dispatch(setIsNotBusy());
-    }
-  }, [schedulerTaskDto, dispatch, showError, showValidationMessages]);
-
-  const listWindowsSchedulerTasks = useCallback(async () => {
-    setWindowsSchedulerMenuOpen(false);
-    const tid = currentTransaction?.Id ?? workflowTransactionIdRef.current;
-    if (tid == null) {
-      showError('Save the Workflow before listing scheduled tasks.');
-      return;
-    }
-    dispatch(setIsBusy());
-    try {
-      const data = await appTransactionService.listWorkflowSchedulerTasks(Number(tid));
-      if (data?.ValidationResult?.Items?.length) showValidationMessages(data.ValidationResult, true);
-      const rows = Array.isArray(data?.Object) ? data.Object : [];
-      if (rows.length === 0) {
-        showInfo('No Windows scheduled task runs this Workflow.');
-        return;
-      }
-      showInfo(rows.map((row: any) => `${row.TaskName || ''}  ${row.Status || ''}  next ${row.NextRunTime || ''}`).join('\n'));
-    } catch (e: any) {
-      showError(e?.message || 'Failed to list scheduled tasks');
-    } finally {
-      dispatch(setIsNotBusy());
-    }
-  }, [currentTransaction?.Id, dispatch, showError, showInfo, showValidationMessages]);
+    setSchedulePopupOpen(true);
+  }, [currentTransaction?.Id, parsed, showError]);
 
   /** Publish to Workflow Automation sidebar. Needs Application only for Search/DataSet ownership. */
   const handleAddToMainMenuClick = useCallback(() => {
@@ -2936,66 +2862,14 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
             </button>
           )}
           {resolveWorkflowId() != null ? (
-            <>
-              <button
-                ref={windowsSchedulerButtonRef}
-                type="button"
-                onClick={() => {
-                  if (windowsSchedulerMenuOpen) {
-                    setWindowsSchedulerMenuOpen(false);
-                    setWindowsSchedulerMenuPos(null);
-                    return;
-                  }
-                  const btn = windowsSchedulerButtonRef.current;
-                  if (btn) {
-                    const r = btn.getBoundingClientRect();
-                    setWindowsSchedulerMenuPos({ top: r.bottom + 4, left: r.right });
-                  }
-                  setWindowsSchedulerMenuOpen(true);
-                }}
-                className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}
-              >
-                <i className="fa-solid fa-clock mr-1" aria-hidden /> Windows Scheduler <span className="caret" />
-              </button>
-              {windowsSchedulerMenuOpen &&
-                windowsSchedulerMenuPos &&
-                typeof document !== 'undefined' &&
-                createPortal(
-                  <ul
-                    ref={windowsSchedulerMenuPortalRef}
-                    className={`fixed z-[10050] min-w-[200px] overflow-hidden rounded border py-1 shadow-xl ${theme.mainContentSection} ${t('border_mainContentSection')}`}
-                    style={{
-                      top: windowsSchedulerMenuPos.top,
-                      left: windowsSchedulerMenuPos.left,
-                      transform: 'translateX(-100%)',
-                    }}
-                    role="menu"
-                    onMouseDown={(e) => e.stopPropagation()}
-                  >
-                    <li role="none">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className={`w-full min-w-0 px-3 py-2 text-left text-sm ${theme.contextMenu}`}
-                        onClick={openWindowsSchedulerTaskCreatorPopup}
-                      >
-                        Create Task
-                      </button>
-                    </li>
-                    <li role="none">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className={`w-full min-w-0 px-3 py-2 text-left text-sm ${theme.contextMenu}`}
-                        onClick={listWindowsSchedulerTasks}
-                      >
-                        Scheduled Tasks
-                      </button>
-                    </li>
-                  </ul>,
-                  document.body,
-                )}
-            </>
+            <button
+              type="button"
+              onClick={openSchedulePopup}
+              className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}
+              title="Configure and monitor backend schedule jobs for this Workflow"
+            >
+              <i className="fa-solid fa-clock mr-1" aria-hidden /> Schedule
+            </button>
           ) : null}
 
           {/* <button type="button" onClick={handleClose} className={`px-3 py-1.5 text-sm rounded-[4px] ${theme.button_default}`}>
@@ -3762,17 +3636,17 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
           document.body,
         )}
 
-      <WorkflowWindowsSchedulerTaskPopup
-        isOpen={windowsSchedulerPopupOpen}
-        task={schedulerTaskDto}
+      <WorkflowBackendSchedulePopup
+        isOpen={schedulePopupOpen}
+        workflowTransactionId={Number(
+          currentTransaction?.Id ?? workflowTransactionIdRef.current ?? routeWorkflowTransactionId(parsed) ?? 0,
+        )}
+        defaultJobName={currentTransaction?.TransactionName ?? 'Workflow Schedule'}
         theme={theme}
         borderClass={t('border_mainContentSection')}
-        onClose={() => {
-          setWindowsSchedulerPopupOpen(false);
-          setSchedulerTaskDto(null);
-        }}
-        onChange={(patch) => setSchedulerTaskDto((prev) => (prev ? { ...prev, ...patch } : prev))}
-        onSave={() => void createWorkflowWindowsSchedulerTask()}
+        onClose={() => setSchedulePopupOpen(false)}
+        onError={showError}
+        onInfo={showInfo}
       />
 
       {/* Save As modal */}

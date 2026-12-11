@@ -193,3 +193,30 @@ public sealed class WinScheduleUserSmokeTestResponseDto
     public string ExecutionIdentity { get; set; } = string.Empty;
     public string WorkflowKind { get; set; } = "Root-only no-op workflow";
 }
+
+public sealed class WorkflowScheduleSetJobStatusRequestDto
+{
+    public long JobId { get; set; }
+    public WorkflowScheduleJobStatus Status { get; set; }
+}
+
+public sealed class WorkflowScheduleJobIdRequestDto
+{
+    public long JobId { get; set; }
+}
+
+public sealed class WorkflowScheduleRunDto
+{
+    public Guid RunId { get; set; }
+    public long? JobId { get; set; }
+    public int WorkflowTransactionId { get; set; }
+    public WorkflowRunStatus Status { get; set; }
+    public WorkflowTriggerSource TriggerSource { get; set; }
+    public string? TriggerOccurrenceId { get; set; }
+    public string CorrelationId { get; set; } = string.Empty;
+    public string? RequestedExecutionIdentity { get; set; }
+    public string? ErrorMessage { get; set; }
+    public DateTimeOffset CreatedAtUtc { get; set; }
+    public DateTimeOffset? StartedAtUtc { get; set; }
+    public DateTimeOffset? CompletedAtUtc { get; set; }
+}

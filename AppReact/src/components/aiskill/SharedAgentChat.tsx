@@ -2575,15 +2575,28 @@ const SharedAgentChat: React.FC<Props> = ({
 
     const handleClear = async () => {
         genericAgentSvc.disconnect();
-        clearAgentChatTabCache(tabKeyRef.current ?? getActiveTabKey(), chatSessionKeyRef.current);
-        setIsRunning(false);
+        // Sync-clear refs before any await so App-tab switch cannot re-persist old history
+        // into Redux tab cache while ClearSession is in flight.
+        messagesRef.current = [];
+        turnActivitiesRef.current = [];
+        currentTurnIndexRef.current = 0;
         isRunningRef.current = false;
+        sessionIdRef.current = null;
+        pendingAskUserRef.current = null;
+        pendingPlanRef.current = null;
+        pendingSchemaRef.current = null;
+        askAnswersRef.current = {};
+        askSelectedIdsRef.current = [];
+        askFreeTextRef.current = '';
+        chatSavedSkillNameRef.current = null;
+        chatSavedSkillIdRef.current = 0;
+        clearAgentChatTabCache(tabKeyRef.current ?? getActiveTabKey(), chatSessionKeyRef.current);
+        persistSnapshotToTab();
+        setIsRunning(false);
         setMessages([]);
         setTurnActivities([]);
         setCurrentTurnIndex(0);
-        currentTurnIndexRef.current = 0;
         setSessionId(null);
-        sessionIdRef.current = null;
         setError(null);
         setPendingPlan(null);
         setPendingSchema(null);
@@ -2596,10 +2609,9 @@ const SharedAgentChat: React.FC<Props> = ({
         setOpenRenderKey(null);
         liveResultOpen.current = false;
         setRightTab('tools');
-        if (!testMode) await genericAgentSvc.ClearSession(skillKey, chatSessionKeyRef.current || undefined);
+        const clearKey = chatSessionKeyRef.current || undefined;
+        if (!testMode) await genericAgentSvc.ClearSession(skillKey, clearKey);
         sessionStartFiredRef.current = true;
-        chatSavedSkillNameRef.current = null;
-        chatSavedSkillIdRef.current = 0;
         // Same as New Chat: welcome chips only — no [session_start] agent turn.
     };
 

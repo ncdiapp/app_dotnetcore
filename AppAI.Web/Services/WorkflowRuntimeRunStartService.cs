@@ -90,8 +90,7 @@ public sealed class WorkflowRuntimeRunStartService
 
             await CompleteRunAsync(connectionString, runId, accepted.Status, result.IsSuccessful ? null : "Workflow runtime returned an unsuccessful result.", cancellationToken)
                 .ConfigureAwait(false);
-            await AdvanceJobAsync(connectionString, request.JobId, request.ScheduledForUtc ?? DateTimeOffset.UtcNow, cancellationToken)
-                .ConfigureAwait(false);
+            await AfterRunJobAsync(connectionString, request, cancellationToken).ConfigureAwait(false);
             return accepted;
         }
         catch (Exception ex)
@@ -99,8 +98,7 @@ public sealed class WorkflowRuntimeRunStartService
             _logger.LogError(ex, "Workflow run {RunId} failed for company {CompanyId}.", runId, request.CompanyId);
             await CompleteRunAsync(connectionString, runId, WorkflowRunStatus.Failed, ex.Message, cancellationToken)
                 .ConfigureAwait(false);
-            await AdvanceJobAsync(connectionString, request.JobId, request.ScheduledForUtc ?? DateTimeOffset.UtcNow, cancellationToken)
-                .ConfigureAwait(false);
+            await AfterRunJobAsync(connectionString, request, cancellationToken).ConfigureAwait(false);
             throw;
         }
         finally
@@ -238,6 +236,47 @@ WHERE RunId = @RunId;";
         command.Parameters.AddWithValue("@RunId", runId);
         command.Parameters.AddWithValue("@Status", (int)status);
         command.Parameters.AddWithValue("@ErrorMessage", (object?)errorMessage ?? DBNull.Value);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task AfterRunJobAsync(
+        string connectionString,
+        WorkflowRunStartRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        if (!request.JobId.HasValue || request.JobId.Value <= 0)
+            return;
+
+        // Run Now / API triggers must not rewrite the durable schedule's next occurrence.
+        if (request.TriggerSource != WorkflowTriggerSource.Scheduler)
+        {
+            await TouchJobLastRunAsync(connectionString, request.JobId.Value, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await AdvanceJobAsync(
+                connectionString,
+                request.JobId,
+                request.ScheduledForUtc ?? DateTimeOffset.UtcNow,
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static async Task TouchJobLastRunAsync(
+        string connectionString,
+        long jobId,
+        CancellationToken cancellationToken)
+    {
+        const string sql = @"
+UPDATE dbo.AppWorkflowScheduleJob
+SET LastRunAtUtc = SYSUTCDATETIME(),
+    ModifiedAtUtc = SYSUTCDATETIME()
+WHERE JobId = @JobId;";
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@JobId", jobId);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 

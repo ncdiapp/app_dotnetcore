@@ -1060,7 +1060,7 @@ public class SharedAgentController : SecureBaseController
                 // Memory extraction needs the transcript, so capture it before it is wiped.
                 var transcript = SessionBL.LoadBySessionKey(sessionKey, skillKey, userId, ai.DataSourceId)?.Messages;
                 AgentMemoryJob.QueueExtractOnClear(ai, skillKey, userId, sessionKey, ai.DataSourceId, transcript);
-                SessionBL.ClearBySessionKey(sessionKey, skillKey, userId);
+                SessionBL.ClearBySessionKey(sessionKey, skillKey, userId, ai.DataSourceId);
             }
             else
                 SessionBL.DeleteSession(skillKey, userId);
@@ -1075,7 +1075,8 @@ public class SharedAgentController : SecureBaseController
         var result = new OperationCallResult<bool>();
         var identity = ServerContext.Instance.CurrnetClientIdentity;
         if (identity is not AppClientIdentity ai || ai.UserId == null) return result;
-        result.Object = SessionBL.DeleteBySessionKey(sessionKey, skillKey, Convert.ToInt32(ai.UserId));
+        result.Object = SessionBL.DeleteBySessionKey(
+            sessionKey, skillKey, Convert.ToInt32(ai.UserId), ai.DataSourceId);
         return result;
     }
 
