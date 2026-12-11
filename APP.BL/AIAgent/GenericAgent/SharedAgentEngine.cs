@@ -179,7 +179,18 @@ A Specialist just returned (branch complete). YOU are the Workflow trunk owner a
 ✗ FORBIDDEN: propose_specialist_handoff to the SAME Specialist that just returned (empty Hand off ping-pong — platform REFUSES).
 ✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again unless Current is Import Setting.
 ✗ FORBIDDEN: re-run FilePath gate / bind Import Setting as if Import just returned (unless Current is still Bind).
-✗ FORBIDDEN: invent App Builder / Forms / Search / Scheduler unless the plan Current step asks for it.";
+✗ FORBIDDEN: invent App Builder / Forms / Search unless the plan Current step asks for it (or the user explicitly asks).
+✓ If the user asks to create/change a schedule, frequency, auto-run, or Run Now: do that NOW with workflow_get_scheduler / workflow_setup_scheduler / workflow_set_scheduler_status / workflow_run_scheduler_now — do NOT re-show the live-import Agent plan.";
+
+        private static readonly string WorkflowSchedulerRequestHardRule = @"
+
+## Scheduler request (platform hard rule — this turn)
+The user asked to create or change a BACKEND schedule (frequency / schedule job / auto-run / Run Now).
+✓ Do THAT now with: workflow_get_scheduler → workflow_setup_scheduler (Preview → ask_user → confirmed=true) → ask activateNow / workflow_set_scheduler_status → optional workflow_run_scheduler_now.
+✓ Target the Workflow open in this editor (omit workflowTransactionId) unless they named another id.
+✗ FORBIDDEN this turn: re-emit or re-approve the Live import / list→loop Agent plan Steps card.
+✗ FORBIDDEN: propose_specialist_handoff, create_workflow, or Import Setting work unless the user also asked for those.
+✗ FORBIDDEN: invent schtasks / Windows Task Scheduler / AppWinSchedule.exe — use AppWorkflowScheduleJob tools only.";
 
         private static readonly string StuckAfterImportBoundContinueTrunkHardRule = @"
 
@@ -464,7 +475,9 @@ A render button click arrives as a user message. If the user picked a row or a f
                     }
                 }
 
-                var workflowOwnedLive = AgentPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory);
+                var schedulerRequest = AgentPlanBL.LooksLikeSchedulerRequest(userMessage);
+                var workflowOwnedLive = !schedulerRequest
+                    && AgentPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory);
                 var isWorkflowSkill = string.Equals(
                     skillKey, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase);
                 var isImportSkill = string.Equals(
@@ -473,6 +486,10 @@ A render button click arrives as a user message. If the user picked a row or a f
                 // Always for Import Setting Agent: schema from user file only — never invent sampleJson.
                 if (isImportSkill)
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportSampleMustComeFromFileHardRule;
+
+                // Schedule create/change must bypass live-import Steps gate (history often still looks like import).
+                if (isWorkflowSkill && schedulerRequest)
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowSchedulerRequestHardRule;
 
                 if (isUniversal)
                 {
@@ -491,6 +508,10 @@ A render button click arrives as a user message. If the user picked a row or a f
                         await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
                         return;
                     }
+                }
+                else if (isWorkflowSkill && schedulerRequest)
+                {
+                    // Already injected WorkflowSchedulerRequestHardRule — skip import trunk / return branches.
                 }
                 else if (isWorkflowSkill && LooksLikeNonImportSpecialistBranchReturn(userMessage, chatHistory))
                 {
@@ -576,7 +597,8 @@ A render button click arrives as a user message. If the user picked a row or a f
 
                 // List→loop→detail: Workflow tree may already be complete while Steps stuck on Automate.
                 // Always reconcile for Workflow skill (not only when the latest user text still looks "live").
-                if (isWorkflowSkill)
+                // Skip early "plan Done" exit when the user explicitly asked to schedule this turn.
+                if (isWorkflowSkill && !schedulerRequest)
                 {
                     try
                     {

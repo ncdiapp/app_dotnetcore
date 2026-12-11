@@ -57,7 +57,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         [JsonProperty("filePath", NullValueHandling = NullValueHandling.Ignore)] public string FilePath { get; set; }
         /// <summary>add_param / set_param: "Mapping To Batch Log Description" (the value is part of the batch description).</summary>
         [JsonProperty("batchLogDescription", NullValueHandling = NullValueHandling.Ignore)] public bool? BatchLogDescription { get; set; }
-        /// <summary>upsert_start_trigger: HH:mm. The platform creates a Windows scheduled task; it does not accept an arbitrary command.</summary>
+        /// <summary>upsert_start_trigger: HH:mm. Creates a backend AppWorkflowScheduleJob; prefer workflow_setup_scheduler for full control.</summary>
         [JsonProperty("startTime", NullValueHandling = NullValueHandling.Ignore)] public string StartTime { get; set; }
         /// <summary>upsert_start_trigger: MINUTE | HOURLY | DAILY | WEEKLY | MONTHLY | ONCE.</summary>
         [JsonProperty("scheduleType", NullValueHandling = NullValueHandling.Ignore)] public string ScheduleType { get; set; }
@@ -301,9 +301,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 return "startTime is required as HH:mm (24-hour).";
             if (!string.IsNullOrWhiteSpace(op.RepeatEvery) && !Regex.IsMatch(op.RepeatEvery.Trim(), "^[1-9][0-9]{0,3}$"))
                 return "repeatEvery must be a positive integer up to 9999, or omitted.";
-            summary = $"Create a Windows scheduled task '{name}' ({schedule} at {op.StartTime.Trim()}" +
+            summary = $"Create/update a backend schedule job '{name}' ({schedule} at {op.StartTime.Trim()}" +
                       (string.IsNullOrWhiteSpace(op.RepeatEvery) ? "" : $", every {op.RepeatEvery.Trim()}") +
-                      "). It runs this Workflow; it does not start a run now.";
+                      "). Prefer workflow_setup_scheduler for full date/time zone control. Does not Run Now.";
             return null;
         }
 

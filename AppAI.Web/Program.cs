@@ -308,6 +308,18 @@ try
     // doesn't block for 2 minutes on a synchronous schema read.
     AppCacheManagerBL.StartCache();
 
+    // Workflow Config Agent → Run Now (scoped JobService; identity from ServerContext).
+    App.BL.WorkflowScheduler.WorkflowScheduleJobBL.ProcessStartedUtc =
+        AppAI.Web.Services.WorkflowRuntimeRunStartService.ProcessStartedUtc;
+    App.BL.WorkflowScheduler.WorkflowScheduleAgentBridge.RunNowAsync = async (jobId, ct) =>
+    {
+        using var scope = app.Services.CreateScope();
+        var jobService = scope.ServiceProvider.GetRequiredService<AppAI.Web.Services.WorkflowSchedulerJobService>();
+        if (APP.Framework.ServerContext.Instance.CurrnetClientIdentity is not APP.Components.Dto.AppClientIdentity identity)
+            throw new InvalidOperationException("An authenticated tenant session is required for Run Now.");
+        return await jobService.RunNowAsync(jobId, identity, ct).ConfigureAwait(false);
+    };
+
     app.Run();
 }
 catch (Exception ex)

@@ -6,7 +6,9 @@ using System.Threading.Tasks;
 using App.BL.AIAgent.GenericAgent.ApiProvider;
 using App.BL.AIAgent.GenericAgent.ConfigPlan;
 using App.BL.AIAgent.GenericAgent.WorkflowConfig;
+using App.BL.WorkflowScheduler;
 using APP.Components.Dto;
+using APP.Components.Dto.WorkflowScheduler;
 using APP.Components.EntityDto;
 using APP.Framework.Plugin;
 using Newtonsoft.Json;
@@ -40,7 +42,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | " +
             "set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name} | " +
             "remove_param {param} (deletes a temp parameter; refused while this Workflow's commands still use it) | set_binding {task,dataTransferSettingId} (bind an existing Execute Data Transfer 43 / Call API Operation 59 command to an existing Data Transfer setting) | add_param {key,name,defaultValue?,batchLogDescription?} (new temp parameter: text, no database column) | set_param {param,name?,defaultValue?,batchLogDescription?} (param = field id from workflow_get_tasks_hierarchy includeParameters=true, an add_param key, or the exact name; the formula token never changes; not available in a plan that creates the Workflow) | " +
-            "publish_to_menu {applicationId?} (after confirmation, same as editor Add To Main Menu — publish Form/Search under left Workflow Automation submenu; applicationId for Search ownership when Workflow has none) | upsert_start_trigger {name,scheduleType,startTime,repeatEvery?} (after confirmation, create a Windows scheduled task that starts THIS Workflow later; it does not start a run now; name is letters, digits, spaces, hyphens, underscores; scheduleType is MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY or ONCE; startTime is HH:mm). " +
+            "publish_to_menu {applicationId?} (after confirmation, same as editor Add To Main Menu — publish Form/Search under left Workflow Automation submenu; applicationId for Search ownership when Workflow has none) | upsert_start_trigger {name,scheduleType,startTime,repeatEvery?} (legacy plan op: creates a BACKEND schedule job; prefer dedicated tools workflow_setup_scheduler / workflow_run_scheduler_now for full date/TZ, activate, and Run Now; name is letters, digits, spaces, hyphens, underscores; scheduleType is MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY or ONCE; startTime is HH:mm). " +
             "parent omitted = root. Returns planRef, planHash, base revision, per-step preview and the validation result AFTER the change. " +
             "Plans that would introduce validation errors are rejected. Show the preview to the user, then call workflow_apply_configuration_plan.")]
         public string PlanConfiguration(
@@ -1509,20 +1511,23 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 {
                     var skey = "__sched:" + (op.Name ?? "").Trim();
                     if (created.ContainsKey(skey)) continue;
-                    var task = new AppWinSchedulerTaskDto
+                    // Backend AppWorkflowScheduleJob (not OS schtasks). Prefer dedicated workflow_setup_scheduler for full TZ/date control.
+                    if (!TryBuildLegacyStartTriggerJob(tid, op, out var schedReq, out var schedErr))
+                        return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial,
+                            "Creating the backend schedule job failed: " + schedErr);
+                    try
                     {
-                        TransactionId = tid,
-                        TaskName = (op.Name ?? "").Trim(),
-                        ScheduleType = (op.ScheduleType ?? "").Trim(),
-                        StartTime = (op.StartTime ?? "").Trim(),
-                        RepeatEvery = string.IsNullOrWhiteSpace(op.RepeatEvery) ? null : op.RepeatEvery.Trim()
-                    };
-                    var sch = AppTransactionCommandBL.CreateWorkflowWindowsSchedulerTask(task);
-                    if (sch == null || sch.ValidationResult.HasErrors)
-                        return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial, "Creating the scheduled task failed: " + FirstErrors(sch?.ValidationResult));
-                    wrote = true;
-                    created[skey] = tid;
-                    AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Applying, JsonConvert.SerializeObject(created), null);
+                        var identity = WorkflowScheduleJobBL.RequireCurrentIdentity();
+                        var saved = await WorkflowScheduleJobBL.SetupJobAsync(schedReq, identity).ConfigureAwait(false);
+                        wrote = true;
+                        created[skey] = (int)Math.Min(int.MaxValue, saved.JobId);
+                        AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Applying, JsonConvert.SerializeObject(created), null);
+                    }
+                    catch (Exception ex)
+                    {
+                        return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial,
+                            "Creating the backend schedule job failed: " + ex.Message);
+                    }
                 }
 
                 // Phase 3: read back and validate.
@@ -1949,6 +1954,87 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             if (row.UserId != context.UserId) { error = "Plan not found."; return null; } // do not reveal other users' plans
             if (!string.Equals(row.SkillKey ?? "", context.SkillKey ?? "", StringComparison.OrdinalIgnoreCase)) { error = "Plan not found."; return null; }
             return row;
+        }
+
+        /// <summary>
+        /// Maps legacy plan op upsert_start_trigger (HH:mm only) onto today's local date in the server time zone.
+        /// Dedicated workflow_setup_scheduler accepts full startAtLocal + timeZoneId.
+        /// </summary>
+        private static bool TryBuildLegacyStartTriggerJob(
+            int workflowTransactionId,
+            WorkflowChangeOp op,
+            out WorkflowScheduleJobDto request,
+            out string error)
+        {
+            request = null;
+            error = null;
+            var name = (op.Name ?? "").Trim();
+            if (name.Length == 0) { error = "name is required."; return false; }
+
+            var typeRaw = (op.ScheduleType ?? "").Trim().ToUpperInvariant();
+            WorkflowScheduleType type;
+            switch (typeRaw)
+            {
+                case "ONCE": type = WorkflowScheduleType.Once; break;
+                case "MINUTE": type = WorkflowScheduleType.Minute; break;
+                case "HOURLY": type = WorkflowScheduleType.Hourly; break;
+                case "DAILY": type = WorkflowScheduleType.Daily; break;
+                case "WEEKLY": type = WorkflowScheduleType.Weekly; break;
+                case "MONTHLY": type = WorkflowScheduleType.Monthly; break;
+                default:
+                    error = "scheduleType must be MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY or ONCE.";
+                    return false;
+            }
+
+            if (!TimeSpan.TryParseExact((op.StartTime ?? "").Trim(), @"hh\:mm",
+                    System.Globalization.CultureInfo.InvariantCulture, out var tod)
+                && !TimeSpan.TryParse((op.StartTime ?? "").Trim(),
+                    System.Globalization.CultureInfo.InvariantCulture, out tod))
+            {
+                error = "startTime is required as HH:mm.";
+                return false;
+            }
+
+            var repeat = 1;
+            if (!string.IsNullOrWhiteSpace(op.RepeatEvery)
+                && (!int.TryParse(op.RepeatEvery.Trim(), out repeat) || repeat <= 0))
+            {
+                error = "repeatEvery must be a positive integer.";
+                return false;
+            }
+
+            var startLocal = DateTime.SpecifyKind(DateTime.Today.Add(tod), DateTimeKind.Unspecified);
+            // If today's wall clock already passed for ONCE/near-term, bump one day so Preview has a next occurrence.
+            if (startLocal < DateTime.Now)
+                startLocal = startLocal.AddDays(1);
+
+            var weekDays = new List<DayOfWeek>();
+            if (type == WorkflowScheduleType.Weekly)
+                weekDays.Add(startLocal.DayOfWeek);
+            var monthDays = new List<int>();
+            if (type == WorkflowScheduleType.Monthly)
+                monthDays.Add(Math.Clamp(startLocal.Day, 1, 31));
+
+            request = new WorkflowScheduleJobDto
+            {
+                WorkflowTransactionId = workflowTransactionId,
+                JobName = name,
+                IsActive = true,
+                Schedule = new WorkflowScheduleDefinition
+                {
+                    ScheduleType = type,
+                    StartAtLocal = startLocal,
+                    TimeZoneId = TimeZoneInfo.Local.Id,
+                    RepeatEvery = repeat,
+                    WeekDays = weekDays,
+                    MonthDays = monthDays,
+                    OverlapPolicy = WorkflowOverlapPolicy.QueueOne,
+                    MisfirePolicy = WorkflowMisfirePolicy.RunOnce
+                },
+                RetryPolicy = WorkflowRetryPolicy.ManualOnly,
+                ParameterSnapshotJson = "{}"
+            };
+            return true;
         }
 
         private static List<WorkflowIssue> IntroducedErrors(

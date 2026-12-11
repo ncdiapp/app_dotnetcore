@@ -41,7 +41,17 @@ The separate worker must be able to reach the API base path, for example:
 }
 ```
 
-## 2a. UI path (preferred for learning)
+## 2a. Workflow Config Agent tools
+
+Inside the Workflow Configurator Agent chat (after applying migration `V117__Workflow_Scheduler_Agent_Tools_xhu.sql`):
+
+1. `workflow_get_scheduler` — list jobs for the current / specified Workflow.
+2. `workflow_setup_scheduler` — Preview → ask_user → `confirmed=true` to create/update (schedule type, `startAtLocal`, time zone, `activateNow`).
+3. Ask whether to turn auto-run on (`workflow_set_scheduler_status`) and/or run a one-off test (`workflow_run_scheduler_now` with confirm).
+
+These write `AppWorkflowScheduleJob` (same as the Schedule UI), not OS `schtasks`.
+
+## 2b. UI path (preferred for learning)
 
 1. Open a saved Workflow Automation in the editor.
 2. Click **Schedule** in the header (replaces the old Windows Scheduler menu).
@@ -53,7 +63,7 @@ The separate worker must be able to reach the API base path, for example:
 
 APIs used by the UI: `Preview`, `SetupJob`, `ListJobs`, `GetJob`, `SetJobStatus`, `ListRuns` under `/appai/webapi/WorkflowScheduler/`.
 
-## 2b. API smoke endpoint (no-op Workflow)
+## 2c. API smoke endpoint (no-op Workflow)
 
 Call this endpoint from the authenticated company session:
 

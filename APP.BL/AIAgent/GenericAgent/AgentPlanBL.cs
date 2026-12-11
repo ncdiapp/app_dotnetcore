@@ -79,11 +79,60 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         /// <summary>
+        /// User is asking about backend schedule jobs (create/change frequency / Run Now / auto-run).
+        /// Uses the CURRENT message only — must not be drowned out by prior live-import chat history.
+        /// </summary>
+        public static bool LooksLikeSchedulerRequest(string userMessage)
+        {
+            var hay = Normalize(userMessage ?? "");
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+
+            if (hay.IndexOf("scheduler", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("schedule job", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("scheduled job", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("setup job", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("run now", StringComparison.Ordinal) >= 0) return true;
+            if (hay.IndexOf("auto run", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("autorun", StringComparison.Ordinal) >= 0)
+                return true;
+
+            var hasScheduleWord =
+                hay.IndexOf("schedule", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("frequency", StringComparison.Ordinal) >= 0;
+            var hasCadence =
+                hay.IndexOf("every", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("hourly", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("daily", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("weekly", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("monthly", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("minute", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("hour", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("cron", StringComparison.Ordinal) >= 0;
+            if (hasScheduleWord && hasCadence) return true;
+
+            // "change the frequency to every one hour" / "every 30 minutes" without the word schedule
+            if (hay.IndexOf("frequency", StringComparison.Ordinal) >= 0 && hasCadence) return true;
+            if (hay.IndexOf("every", StringComparison.Ordinal) >= 0
+                && (hay.IndexOf("minute", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("hour", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("day", StringComparison.Ordinal) >= 0)
+                && (hay.IndexOf("job", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("run", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("trigger", StringComparison.Ordinal) >= 0))
+                return true;
+
+            return false;
+        }
+
+        /// <summary>
         /// Sample/structure → configure Import Setting → live load via Workflow Import tasks (+ optional Forms).
         /// Workflow Agent owns the trunk; Import Setting is a branch for mapping/staging only.
         /// </summary>
         public static bool LooksWorkflowOwnedLiveImport(string userMessage, List<JObject> chatHistory = null)
         {
+            // Explicit schedule work must not re-open the live-import Steps UI from chat history.
+            if (LooksLikeSchedulerRequest(userMessage)) return false;
+
             var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
             // API list→loop→detail is also a Workflow-owned trunk (show Steps UI on Workflow Agent).
             return IsApiListLoopDetailImport(hay) || IsWorkflowOwnedLiveImport(hay);

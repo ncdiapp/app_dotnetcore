@@ -328,6 +328,10 @@ public class WorkflowChangeSetTests
         Assert.Equal("implemented", Status("workflow_get_configuration_plan"));
         Assert.DoesNotContain(WorkflowContractCatalog.ToolInventory, t => t.Tool == "workflow_create_workflow");   // creation is an op of the plan, not a separate tool
         Assert.Equal("implemented", Status("workflow_config_one_task"));
+        Assert.Equal("implemented", Status("workflow_get_scheduler"));
+        Assert.Equal("implemented", Status("workflow_setup_scheduler"));
+        Assert.Equal("implemented", Status("workflow_set_scheduler_status"));
+        Assert.Equal("implemented", Status("workflow_run_scheduler_now"));
     }
 
     // ── create_workflow ────────────────────────────────────────────────────
