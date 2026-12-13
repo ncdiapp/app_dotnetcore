@@ -29,15 +29,20 @@ namespace App.BL
         // Run pending migrations against a single tenant connection string.
         // Returns count of newly applied scripts.
         public static int RunPendingMigrations(string tenantConnStr)
+            => RunPendingMigrations(tenantConnStr, GetMigrationsFolder(), null);
+
+        // Same runner for any folder of scripts (e.g. MasterMigrations/). `include` optionally filters
+        // scripts by version (file name without extension); null means all.
+        public static int RunPendingMigrations(string connStr, string folder, Func<string, bool> include)
         {
-            if (string.IsNullOrWhiteSpace(tenantConnStr))
+            if (string.IsNullOrWhiteSpace(connStr))
                 return 0;
 
-            string folder = GetMigrationsFolder();
-            if (!Directory.Exists(folder))
+            if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
                 return 0;
 
             var scripts = Directory.GetFiles(folder, "*.sql")
+                                   .Where(p => include == null || include(Path.GetFileNameWithoutExtension(p)))
                                    .OrderBy(Path.GetFileName)
                                    .ToList();
             if (scripts.Count == 0)
@@ -45,7 +50,7 @@ namespace App.BL
 
             int applied = 0;
 
-            using (var conn = new SqlConnection(tenantConnStr))
+            using (var conn = new SqlConnection(connStr))
             {
                 conn.Open();
 
@@ -91,6 +96,30 @@ namespace App.BL
 
             return applied;
         }
+
+        // Records versions as applied without running them (an existing install adopting the master baseline).
+        public static void MarkVersionsApplied(string connStr, IEnumerable<string> versions)
+        {
+            using (var conn = new SqlConnection(connStr))
+            {
+                conn.Open();
+                ExecuteBatch(CreateTrackingTable, conn);
+                foreach (var version in versions)
+                {
+                    using (var cmd = new SqlCommand(
+                        @"IF NOT EXISTS (SELECT 1 FROM dbo._SchemaMigrations WHERE Version = @v)
+                          INSERT INTO dbo._SchemaMigrations (Version, Script) VALUES (@v, @s)", conn))
+                    {
+                        cmd.Parameters.AddWithValue("@v", version);
+                        cmd.Parameters.AddWithValue("@s", version + ".sql");
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+            }
+        }
+
+        public static string GetMasterMigrationsFolder()
+            => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "MasterMigrations");
 
         // Run pending migrations against every company-master tenant DB (IsCompanyMasterDb).
         // Satellite data sources (ERP / DataWS / PLM / …) are skipped — AppAI schema scripts
@@ -192,7 +221,7 @@ namespace App.BL
                 .ToList();
         }
 
-        private static string GetMigrationsFolder()
+        public static string GetMigrationsFolder()
         {
 #if NETFRAMEWORK
             // TODO-PHASE4: Replace with IHttpContextAccessor

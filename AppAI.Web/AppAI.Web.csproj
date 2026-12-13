@@ -29,6 +29,7 @@
   <!-- Logging -->
   <ItemGroup>
     <PackageReference Include="NLog.Web.AspNetCore" Version="5.3.15" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.5" />
   </ItemGroup>
 
   <!-- Pin to resolve NU1107: EFCore.Design pulls CSharp 4.13.0 and CSharp.Workspaces 4.8.0, both needing different Common versions -->
@@ -83,6 +84,13 @@
   <!-- Tenant schema migrations — copied to output so AppTenantMigrationRunnerBL can apply them -->
   <ItemGroup>
     <Content Include="Migrations\*.sql">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <!-- Master schema migrations (self-hosted package) — copied to output -->
+  <ItemGroup>
+    <Content Include="MasterMigrations\*.sql">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

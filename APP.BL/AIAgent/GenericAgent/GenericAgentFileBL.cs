@@ -299,7 +299,7 @@ namespace App.BL.AIAgent.GenericAgent
             if (companyId <= 0)
                 throw new InvalidOperationException("Company id is required for agent files.");
 
-            var root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FileRepository", "Company_" + companyId, storeFolder);
+            var root = Path.Combine(AppPaths.FileRepository, "Company_" + companyId, storeFolder);
             Directory.CreateDirectory(root);
             return root;
         }

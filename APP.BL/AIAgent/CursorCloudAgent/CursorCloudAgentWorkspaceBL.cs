@@ -189,7 +189,7 @@ namespace App.BL.CursorCloudAgent
         private static string CompanyRoot(int? companyId)
         {
             var id = RequireCompanyId(companyId);
-            var root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FileRepository", "Company_" + id, FolderName);
+            var root = Path.Combine(AppPaths.FileRepository, "Company_" + id, FolderName);
             Directory.CreateDirectory(root);
             return root;
         }

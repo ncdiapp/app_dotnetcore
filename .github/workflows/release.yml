@@ -1,0 +1,80 @@
+# Builds the self-host (SelfHost) and multi-tenant (MultiTenant) Windows packages.
+# Runs on version tags (v1.2.3) and by hand. Packages are uploaded as workflow artifacts; distribution is manual.
+#
+# Signing: add repository secrets SIGNING_PFX_BASE64 (base64 of the .pfx) and SIGNING_PFX_PASSWORD.
+# Without them the build still runs but the packages are UNSIGNED and must not go to a customer.
+# Prefer a hardware token or a cloud signing service over a .pfx secret once the certificate is bought.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Package version (default: derived from the tag or date + commit)'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [SelfHost, MultiTenant]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: AppReact/package-lock.json
+
+      - name: Unit tests
+        run: dotnet test APP.BL.Tests --nologo -v q
+
+      - name: Import signing certificate
+        id: cert
+        shell: pwsh
+        env:
+          PFX_BASE64: ${{ secrets.SIGNING_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
+        run: |
+          if (-not $env:PFX_BASE64) { Write-Warning 'No signing certificate configured: package will be UNSIGNED.'; "thumbprint=" >> $env:GITHUB_OUTPUT; return }
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:PFX_PASSWORD -AsPlainText -Force)
+          Remove-Item $pfx -Force
+          "thumbprint=$($cert.Thumbprint)" >> $env:GITHUB_OUTPUT
+
+      - name: Build package
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          THUMBPRINT: ${{ steps.cert.outputs.thumbprint }}
+        run: |
+          $version = $env:INPUT_VERSION
+          if (-not $version -and $env:GITHUB_REF_TYPE -eq 'tag') { $version = $env:GITHUB_REF_NAME.TrimStart('v') }
+          $args = @('-Edition', '${{ matrix.edition }}', '-OutputDir', "$env:RUNNER_TEMP\out")
+          if ($version) { $args += @('-Version', $version) }
+          if ($env:THUMBPRINT) { $args += @('-SigningCertThumbprint', $env:THUMBPRINT, '-TimestampUrl', 'http://timestamp.digicert.com') }
+          & "$env:GITHUB_WORKSPACE\deploy\build-release.ps1" @args
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appai-${{ matrix.edition }}
+          path: |
+            ${{ runner.temp }}/out/*.zip
+            ${{ runner.temp }}/out/*.sha256
+          if-no-files-found: error
+          retention-days: 30

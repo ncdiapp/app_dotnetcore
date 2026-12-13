@@ -26,6 +26,13 @@ namespace App.BL
 
             try
             {
+                // A single-database install has exactly one company (its tenant tables share the master DB).
+                if (MasterDbBootstrapBL.GetConfiguredMode() == AppDatabaseMode.SingleDatabase)
+                {
+                    result.ErrorMessage = "This installation runs in single-database mode and supports one company only.";
+                    return result;
+                }
+
                 // ── Step 1: Validate ────────────────────────────────────────────────
                 if (string.IsNullOrWhiteSpace(request?.CompanyName)
                     || string.IsNullOrWhiteSpace(request.DomainToken)
@@ -108,7 +115,7 @@ namespace App.BL
 
         // ── Private helpers ────────────────────────────────────────────────────────
 
-        private static bool IsDomainTokenTaken(string domainToken)
+        internal static bool IsDomainTokenTaken(string domainToken)
         {
             const string sql = @"
                 SELECT COUNT(1) FROM AppDataSourceRegister
@@ -134,7 +141,7 @@ namespace App.BL
             return false;
         }
 
-        private static int CreateCompanyInMaster(string companyName, string domainToken)
+        internal static int CreateCompanyInMaster(string companyName, string domainToken)
         {
             using (var adapter = new DataAccessAdapter(AppCompanyBL.AppMasterDBConnectionString))
             {
@@ -185,7 +192,7 @@ namespace App.BL
             return builder.ToString();
         }
 
-        private static void CreateAdminUser(int companyId, string loginName, string password, string email)
+        internal static void CreateAdminUser(int companyId, string loginName, string password, string email)
         {
             string hashedPassword = AppSecurityPasswordHashBL.HashPassword(password);
 
@@ -240,7 +247,7 @@ namespace App.BL
             }
         }
 
-        private static int RegisterTenantDataSource(int companyId, string dbName, string plainConnStr, string domainToken)
+        internal static int RegisterTenantDataSource(int companyId, string dbName, string plainConnStr, string domainToken)
         {
             string encryptedConnStr = AppConnectionStringEncryptionBL.Encrypt(plainConnStr);
 
@@ -310,7 +317,7 @@ namespace App.BL
 
         // V007 seeds DataSourceFrom as NULL; after register, fill NULL → tenant DataSourceId
         // on every table that actually has that column.
-        private static void FillNullDataSourceFromReferences(string tenantConnStr, int newDataSourceId)
+        internal static void FillNullDataSourceFromReferences(string tenantConnStr, int newDataSourceId)
         {
             if (newDataSourceId <= 0) return;
 

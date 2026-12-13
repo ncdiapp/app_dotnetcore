@@ -36,7 +36,7 @@ namespace App.BL.DbGenie
                 try { return Path.Combine(HttpRuntime.AppDomainAppPath, "memory", "dbgenie"); }
                 catch { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "memory", "dbgenie"); }
 #else
-                return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "memory", "dbgenie");
+                return Path.Combine(APP.Framework.AppPaths.DataRoot, "memory", "dbgenie");
 #endif
             }
         }

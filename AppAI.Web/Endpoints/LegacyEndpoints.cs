@@ -471,10 +471,9 @@ public static class LegacyEndpoints
             if (!ValidateResourcePathForCurrentCompany(path)) return Results.Forbid();
             if (string.IsNullOrWhiteSpace(path)) return Results.BadRequest();
             string safePath = Path.GetFullPath(Path.Combine(
-                AppDomain.CurrentDomain.BaseDirectory, "FileRepository", path));
+                APP.Framework.AppPaths.FileRepository, path));
             // Guard against path traversal
-            string repoRoot = Path.GetFullPath(
-                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FileRepository"));
+            string repoRoot = Path.GetFullPath(APP.Framework.AppPaths.FileRepository);
             if (!safePath.StartsWith(repoRoot, StringComparison.OrdinalIgnoreCase))
                 return Results.BadRequest();
             if (!File.Exists(safePath)) return Results.NotFound();

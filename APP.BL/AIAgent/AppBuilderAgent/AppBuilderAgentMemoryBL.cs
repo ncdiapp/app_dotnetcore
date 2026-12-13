@@ -39,7 +39,7 @@ namespace App.BL.AppBuilderAgent
                     return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "memory", "appbuilder");
                 }
 #else
-                return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "memory", "appbuilder");
+                return Path.Combine(APP.Framework.AppPaths.DataRoot, "memory", "appbuilder");
 #endif
             }
         }

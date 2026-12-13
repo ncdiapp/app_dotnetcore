@@ -608,7 +608,7 @@ namespace App.BL
 
         public static string GetCompanyBackgroundImageFolderPath(int companyId)
         {
-            string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
+            string baseDirectory = AppPaths.DataRoot;
             return string.Format(@"{0}FileRepository\Company_{1}\Image\Background\", baseDirectory, companyId);
         }
 
@@ -622,7 +622,7 @@ namespace App.BL
 
         public static string GetCompanyLogoImageFolderPath(int companyId)
         {
-            string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
+            string baseDirectory = AppPaths.DataRoot;
             return string.Format(@"{0}FileRepository\Company_{1}\Image\Logo\", baseDirectory, companyId);
         }
 
@@ -1030,7 +1030,7 @@ namespace App.BL
         // ── Company file-system helpers ──────────────────────────────────────
 
         private static readonly string FileRepositoryPath =
-            AppDomain.CurrentDomain.BaseDirectory + @"FileRepository\";
+            AppPaths.DataRoot + @"FileRepository\";
 
         public static string GetMyCompanyImagePath()
         {

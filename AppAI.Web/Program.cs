@@ -15,6 +15,13 @@ using SD.LLBLGen.Pro.ORMSupportClasses;
 using AppAI.Web.Mcp;
 using APP.OAuth;
 
+// A Windows Service starts in System32; keep relative paths resolving against the app folder.
+if (Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService())
+    Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+
+// Log folder for NLog targets that use ${gdc:item=AppLogDir}; defaults to <app folder>\logs.
+GlobalDiagnosticsContext.Set("AppLogDir", Path.Combine(AppPaths.DataRoot, "logs"));
+
 // Early NLog init for startup logging
 var logger = LogManager.Setup().LoadConfigurationFromAppSettings().GetCurrentClassLogger();
 logger.Info("AppAI.Web starting — {0}", DateTime.UtcNow);
@@ -22,6 +29,34 @@ logger.Info("AppAI.Web starting — {0}", DateTime.UtcNow);
 try
 {
     var builder = WebApplication.CreateBuilder(args);
+
+    // Windows Service hosting (no effect when run from a console or in development).
+    builder.Host.UseWindowsService(options => options.ServiceName = "AppAI");
+
+    // Packaged installs keep settings outside the program folder so an upgrade never overwrites them.
+    // Environment variables and command-line arguments still win over the file.
+    var externalConfigDir = Environment.GetEnvironmentVariable("APPAI_CONFIG_DIR");
+    if (!string.IsNullOrWhiteSpace(externalConfigDir))
+    {
+        builder.Configuration.AddJsonFile(Path.Combine(externalConfigDir, "appai.settings.json"), optional: true, reloadOnChange: false);
+        builder.Configuration.AddEnvironmentVariables();
+        builder.Configuration.AddCommandLine(args);
+    }
+
+    // Values written as "dpapi:..." by appai.ps1 are opened here, so the rest of the app sees plain settings.
+    var protectedSettings = ConfigProtector.UnprotectAll(
+        builder.Configuration.AsEnumerable().Where(kv => kv.Value != null)!);
+    if (protectedSettings.Count > 0)
+        builder.Configuration.AddInMemoryCollection(protectedSettings!);
+
+    // Fail at startup, with one message, when a setting the app cannot run without is missing.
+    if (!builder.Environment.IsDevelopment())
+    {
+        var configProblems = StartupConfigValidator.FindProblems(key => builder.Configuration[key]);
+        if (configProblems.Count > 0)
+            throw new InvalidOperationException("AppAI cannot start; fix the configuration:"
+                + Environment.NewLine + string.Join(Environment.NewLine, configProblems.Select(p => " - " + p)));
+    }
 
     // ── Logging ───────────────────────────────────────────────────────────────
     builder.Logging.ClearProviders();
@@ -218,6 +253,28 @@ try
     // LLBLGen 5.x — mark saved entities as fetched (required for change tracking)
     EntityBase2.MarkSavedEntitiesAsFetched = true;
 
+    // `--bootstrap`: build the database and exit without starting the web host.
+    if (BootstrapCli.IsBootstrapRequest(args))
+    {
+        Environment.ExitCode = BootstrapCli.Run(args);
+        return;
+    }
+    // `--rotate-key [--dry-run]`: re-encrypt stored secrets under a new key and exit.
+    if (KeyRotationCli.IsRotateRequest(args))
+    {
+        Environment.ExitCode = KeyRotationCli.Run(args);
+        return;
+    }
+    // `--diagnose`: report program version, SQL connectivity and schema state, then exit.
+    if (DiagnoseCli.IsDiagnoseRequest(args))
+    {
+        Environment.ExitCode = DiagnoseCli.Run();
+        return;
+    }
+    // A packaged (single-database) install must not run against a database of another version.
+    if (!app.Environment.IsDevelopment())
+        SchemaStartupGuard.Verify();
+
     // GemBox licenses — read from config (moved from hardcoded Global.asax values).
     // Placeholders like SET_VIA_ENVIRONMENT are not valid keys; fall back to free limited mode.
     static string GemBoxKey(IConfiguration cfg, string path) =>
@@ -258,7 +315,7 @@ try
 
     app.UseSession();
     app.UseStaticFiles();
-    var fileRepository = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FileRepository");
+    var fileRepository = AppPaths.FileRepository;
     Directory.CreateDirectory(fileRepository);
     app.UseStaticFiles(new StaticFileOptions
     {
@@ -286,6 +343,7 @@ try
             var result = System.Text.Json.JsonSerializer.Serialize(new
             {
                 status = report.Status.ToString(),
+                version = DiagnoseCli.ProgramVersion(),
                 checks = report.Entries.Select(e => new
                 {
                     name = e.Key,

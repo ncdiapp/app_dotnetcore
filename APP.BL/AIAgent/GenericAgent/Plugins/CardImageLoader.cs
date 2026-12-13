@@ -359,7 +359,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         private static byte[] ReadRepository(string relative)
         {
-            var root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FileRepository"));
+            var root = Path.GetFullPath(APP.Framework.AppPaths.FileRepository);
             var full = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
             if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return null;
             if (!File.Exists(full)) return null;
