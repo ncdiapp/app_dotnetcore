@@ -7,6 +7,7 @@
 - A SQL Server you manage. AppAI does not ship one. (Tested so far on SQL Server 2025 LocalDB only; the supported minimum version must be confirmed before release.)
   - A login that can create a database (`CREATE ANY DATABASE`), **or** an empty database named exactly `AppMasterDB` that the login controls. Do not use `sa`.
   - The database **must be named `AppMasterDB`**.
+  - When SQL Server is on another machine: TCP/IP must be enabled on it, the firewall must allow its port (1433 by default) from this server, and you pass `-SqlServer "host"` or `"host\instance"` (add `,port` for a non-default port). The connection is encrypted and the server certificate is accepted as is.
 - A free TCP port (default 5000 for http, 443 for https).
 - For https: a certificate in the machine store (`Cert:\LocalMachine\My`) and its thumbprint.
 - About 2 GB of disk for the program plus room for your data.
@@ -19,19 +20,21 @@ You received a `.zip` and its SHA-256 by a separate route. Before extracting:
 (Get-FileHash .\appai-selfhost-<version>.zip -Algorithm SHA256).Hash
 ```
 
-The value must equal the one you were sent. Then extract (for example to `C:\Temp\appai`) and check the signature:
+The value must equal the one you were sent. Then extract it (for example to `C:\Temp`). The zip contains one folder, `appai-selfhost-<version>`; the rest of this guide calls it `<pkg>`, for example `C:\Temp\appai-selfhost-<version>`. Check the signature:
 
 ```powershell
-Get-AuthenticodeSignature C:\Temp\appai\app\AppAI.Web.exe | Format-List Status, SignerCertificate
+Get-AuthenticodeSignature <pkg>\app\AppAI.Web.exe | Format-List Status, SignerCertificate
 ```
 
 `Status` must be `Valid` and the signer must be the vendor. Stop if either differs.
 
+> **Test builds are unsigned.** A build the vendor marks as a test or trial build shows `NotSigned`. Continue only if the vendor told you so; the SHA-256 check above still applies.
+
 ## 2. Prepare
 
 ```powershell
-cd C:\Temp\appai\deploy
-Get-ChildItem C:\Temp\appai -Recurse | Unblock-File      # files from the internet are marked as blocked
+cd <pkg>\deploy
+Get-ChildItem <pkg> -Recurse | Unblock-File      # files from the internet are marked as blocked
 ```
 
 If PowerShell refuses to run the script, start it as `powershell -ExecutionPolicy Bypass -File .\appai.ps1 <command> ...`.
