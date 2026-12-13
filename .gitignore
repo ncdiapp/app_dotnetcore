@@ -267,3 +267,6 @@ ModelManifest.xml
 appsettings.Local.json
 appsettings.*.Local.json
 appsettings.Development.json
+
+# Playwright MCP session logs and screenshots
+.playwright-mcp/
