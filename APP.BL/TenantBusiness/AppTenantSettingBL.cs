@@ -23,6 +23,14 @@ namespace App.BL
         private static readonly ConcurrentDictionary<int, Dictionary<string, string>> _companyCache
             = new ConcurrentDictionary<int, Dictionary<string, string>>();
 
+        // Hosted: a company connection equal to the master connection is the SysAdmin session, and the master database
+        // has no AppTenantSetting table. Single-database install: every company uses the master database, which does.
+        private static bool IsMasterOnlyConnection(string connStr)
+        {
+            if (MasterDbBootstrapBL.GetConfiguredMode() == AppDatabaseMode.SingleDatabase) return false;
+            return string.Equals(connStr.Trim(), AppCompanyBL.AppMasterDBConnectionString?.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static Dictionary<string, string> GetOrLoadCache(int companyId)
         {
             return _companyCache.GetOrAdd(companyId, id =>
@@ -34,8 +42,7 @@ namespace App.BL
                     return dict;
 
                 // AppTenantSetting is tenant-only — AppMasterDB (SysAdmin) does not have this table.
-                if (string.Equals(connStr.Trim(), AppCompanyBL.AppMasterDBConnectionString?.Trim(),
-                        StringComparison.OrdinalIgnoreCase))
+                if (IsMasterOnlyConnection(connStr))
                     return dict;
 
                 using (var adapter = new DataAccessAdapter(connStr))
@@ -85,8 +92,7 @@ namespace App.BL
                 var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var connStr = identity.CurrentUserDbConnectionString;
                 if (string.IsNullOrEmpty(connStr)) return dict;
-                if (string.Equals(connStr.Trim(), AppCompanyBL.AppMasterDBConnectionString?.Trim(),
-                        StringComparison.OrdinalIgnoreCase))
+                if (IsMasterOnlyConnection(connStr))
                     return dict;
                 using (var adapter = new DataAccessAdapter(connStr))
                 {
