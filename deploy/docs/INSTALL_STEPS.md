@@ -2,10 +2,7 @@
 
 A short checklist for installing the SelfHost test package on another Windows machine. The full guide is `INSTALL.md`; settings are in `CONFIG_REFERENCE.md`.
 
-Package used in these steps: `appai-selfhost-2026.12.13-9658fb6.zip`
-SHA-256: `46987bd50545a81c2ca19f6dce97859a3da9ad37a9c329c28312cf8b42d9e204`
-
-Replace the file name and hash with those of the package you were given.
+In the commands below, `<version>` stands for the version in your zip file name, for example `2026.12.13-abc1234` in `appai-selfhost-2026.12.13-abc1234.zip`. The SHA-256 is the one you were sent with the package.
 
 ## Before you start
 
@@ -24,20 +21,25 @@ Open **PowerShell as administrator**:
 
 ```powershell
 cd C:\Temp
-(Get-FileHash .\appai-selfhost-2026.12.13-9658fb6.zip -Algorithm SHA256).Hash
+(Get-FileHash .\appai-selfhost-<version>.zip -Algorithm SHA256).Hash
 ```
 
-The value must equal the hash above (case does not matter). Stop if it differs.
+The value must equal the hash you were sent (case does not matter). Stop if it differs.
 
 This build is unsigned, so skip the signature check in `INSTALL.md`.
 
 ## 3. Extract and unblock
 
+Run the lines one at a time and wait for the prompt to return after each (extracting takes a while and prints nothing).
+
 ```powershell
-Expand-Archive .\appai-selfhost-2026.12.13-9658fb6.zip -DestinationPath C:\Temp
-cd C:\Temp\appai-selfhost-2026.12.13-9658fb6\deploy
-Get-ChildItem C:\Temp\appai-selfhost-2026.12.13-9658fb6 -Recurse | Unblock-File
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::ExtractToDirectory("C:\Temp\appai-selfhost-<version>.zip", "C:\Temp\appai")
+cd C:\Temp\appai\appai-selfhost-<version>\deploy
+Get-ChildItem C:\Temp\appai -Recurse | Unblock-File
 ```
+
+This extracts to `C:\Temp\appai\appai-selfhost-<version>` and stops with a visible error if something is wrong. `Expand-Archive` also works but gave no output when it failed.
 
 If PowerShell refuses to run the script, start each command below as `powershell -ExecutionPolicy Bypass -File .\appai.ps1 <command> ...`.
 
