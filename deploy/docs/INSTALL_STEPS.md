@@ -1,92 +1,179 @@
-# AppAI install steps (test package, unsigned)
+# Install AppAI on a test machine: step by step
 
-A short checklist for installing the SelfHost test package on another Windows machine. The full guide is `INSTALL.md`; settings are in `CONFIG_REFERENCE.md`.
+This walks you from "I have the zip file" to "I am signed in to AppAI", with what you should see after each step and what to do when it does not match. It takes about 20 minutes. The full reference is `INSTALL.md`.
 
-In the commands below, `<version>` stands for the version in your zip file name, for example `2026.12.13-abc1234` in `appai-selfhost-2026.12.13-abc1234.zip`. The SHA-256 is the one you were sent with the package.
+In the commands below, `<version>` is the version in your zip file name. For `appai-selfhost-2026.12.13-9f29afb.zip` it is `2026.12.13-9f29afb`.
 
-## Before you start
+**How to run the commands**
 
-- Windows Server 2016 or later, or Windows 10/11, with about 2 GB of free disk.
-- An administrator account on that machine.
-- A SQL Server you manage, reachable from that machine. Use a login that can create databases. Do not use `sa`. The database is named `AppMasterDB` unless you choose another name with `-DatabaseName` in step 4. If this SQL Server already has an `AppMasterDB` that you need, choose another name.
-- If SQL Server is on another machine: TCP/IP enabled, and its port (1433 by default) open in the firewall.
+- Open **PowerShell as administrator** (right-click PowerShell, Run as administrator).
+- Paste **one line at a time** and press Enter. Wait until the prompt (`PS ...>`) comes back before the next line. Some lines take a minute and print nothing while they work.
+- Copy only the commands. Do not copy the lines that start with three backticks.
 
-## 1. Copy the package
+---
 
-Copy the `.zip` and its `.sha256` file to the machine, for example into `C:\Temp`.
+## Step 1. Make a SQL login for AppAI (one time, about 2 minutes)
 
-## 2. Check the SHA-256
+AppAI runs as a Windows service. A service cannot use your Windows account to reach SQL Server, so give it a SQL login. Do this on the SQL Server that will hold the database.
 
-Open **PowerShell as administrator**:
+1. Open **SQL Server Management Studio** and connect to the server (for example `localhost`) with an account that can create logins.
+2. Click **New Query**, paste this, change the password, and click **Execute**:
+
+```sql
+CREATE LOGIN appai WITH PASSWORD = 'ChangeMe-123!', CHECK_POLICY = OFF;
+ALTER SERVER ROLE dbcreator ADD MEMBER appai;
+```
+
+You should see "Commands completed successfully."
+
+- If the next steps later say the login fails, check that the server allows SQL logins: right-click the server in SSMS, **Properties**, **Security**, and choose **SQL Server and Windows Authentication mode** (restart SQL Server after changing it).
+- The `dbcreator` role lets `appai` create the database and own it. It needs nothing else.
+- Do not use `sa`.
+
+## Step 2. Copy and check the package
+
+1. Copy the `.zip` (and the `.sha256` file) to the machine, for example into `C:\Temp`.
+2. Check the file is intact:
 
 ```powershell
 cd C:\Temp
 (Get-FileHash .\appai-selfhost-<version>.zip -Algorithm SHA256).Hash
 ```
 
-The value must equal the hash you were sent (case does not matter). Stop if it differs.
+The text printed must equal the hash you were sent (capital or small letters do not matter). If it differs, copy the file again.
 
-This build is unsigned, so skip the signature check in `INSTALL.md`.
+This test build is unsigned, so skip the signature check in `INSTALL.md`.
 
-## 3. Extract and unblock
-
-Run the lines one at a time and wait for the prompt to return after each (extracting takes a while and prints nothing).
+## Step 3. Extract
 
 ```powershell
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory("C:\Temp\appai-selfhost-<version>.zip", "C:\Temp\appai")
-cd C:\Temp\appai\appai-selfhost-<version>\deploy
-Get-ChildItem C:\Temp\appai -Recurse | Unblock-File
 ```
 
-This extracts to `C:\Temp\appai\appai-selfhost-<version>` and stops with a visible error if something is wrong. `Expand-Archive` also works but gave no output when it failed.
-
-If PowerShell refuses to run the script, start each command below as `powershell -ExecutionPolicy Bypass -File .\appai.ps1 <command> ...`.
-
-## 4. init: check the machine and write settings
+This takes up to a minute and prints nothing. When the prompt comes back, go into the folder and unblock the files:
 
 ```powershell
-.\appai.ps1 init -SqlServer "SQL01"                       # Windows authentication
-.\appai.ps1 init -SqlServer "SQL01\PROD" -SqlUser appai   # SQL login (asks for the password)
+cd C:\Temp\appai\appai-selfhost-<version>\deploy
+Get-ChildItem C:\Temp\appai -Recurse | Unblock-File
+dir
 ```
 
-Optional: `-DatabaseName Acme_AppAI` (default `AppMasterDB`; use a new name if `AppMasterDB` already exists on the server), `-Port 8080` (default 5000). Leave out `-HttpsCertThumbprint` for plain http.
+You should see `appai.ps1`, `appai-ops.ps1`, `appai-upgrade.ps1` and a `docs` folder.
 
-`init` writes `C:\ProgramData\AppAI\config\appai.settings.json` and refuses to overwrite existing settings.
+If PowerShell says scripts are disabled, allow them for this window only, then continue:
 
-## 5. install: program, database, service
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+## Step 4. `init`: check the machine and write settings
+
+Use your SQL Server name (`localhost` if it is this machine) and pick a database name. If the server already has an `AppMasterDB` you need, **choose a new name** such as `Acme_AppAI`; the default is `AppMasterDB`.
+
+```powershell
+.\appai.ps1 init -SqlServer "localhost" -SqlUser appai -DatabaseName Acme_AppAI
+```
+
+It asks for the password of the `appai` login (what you typed in step 1). You should see:
+
+```
+Checking prerequisites
+  - SQL Server: login can create Acme_AppAI
+  - Port 5000 is free
+  - Settings written to C:\ProgramData\AppAI\config\appai.settings.json ...
+Next: .\appai.ps1 install
+```
+
+Check that the first line names **your** database name. Other option: `-Port 8080` if port 5000 is used.
+
+**It says "Already initialised"?** An earlier `init` left settings behind, possibly with a different database name. If you have **not** run `install` yet on this machine, run the same command again with `-Force` at the end. If you have, see "Start over" at the bottom.
+
+## Step 5. `install`: program, database and service
 
 ```powershell
 .\appai.ps1 install
 ```
 
-Copies the program to `C:\Program Files\AppAI\<version>`, creates the database and tables, creates and starts the `AppAI` Windows Service, opens the firewall port and waits for a healthy response. It is safe to run again if it stops part-way.
+It copies the program, creates the database and its tables (about 100 scripts, takes a minute or two), creates the `AppAI` service and starts it. You should end with:
 
-## 6. admin: company and first administrator
+```
+Database schema is ready
+AppAI is running at http://localhost:5000/
+Next: .\appai.ps1 admin -Company ...
+```
+
+**It stops with an error?** See "If something goes wrong" below. It is safe to run `install` again after fixing the problem, except for "Service AppAI already exists" (see the table).
+
+## Step 6. `admin`: create your company and first user
+
+Choose your own values. The domain is 2 to 50 lowercase letters, digits or hyphens.
 
 ```powershell
 .\appai.ps1 admin -Company "Acme Fashion" -Domain acme -AdminEmail admin@acme.com -AdminLogin admin
 ```
 
-Use your own values. `-Domain` is 2-50 characters: lowercase letters, digits and hyphens. The command asks for the password twice.
+It asks for a password twice. You should see `Created company 'Acme Fashion' ... and admin 'admin'` and `Bootstrap completed.`
 
-## 7. Open and check
+## Step 7. Sign in
 
-- Browse to `http://<server>:5000/` (or your port) and sign in with the login and password from step 6.
-- `.\appai.ps1 status` checks the service and health.
-- `.\appai.ps1 diagnose` runs the full check (service, health, disk, certificate, database and schema).
+Open a browser on the same machine and go to `http://localhost:5000/`. Sign in with the login name (`admin`) and the password from step 6.
 
-## If something fails
+From another machine use `http://<server name>:5000/`. The installer opened the firewall port for you.
 
-| Symptom | What to do |
+## Step 8. Check that everything is healthy
+
+```powershell
+.\appai.ps1 status
+.\appai.ps1 diagnose
+```
+
+`status` should show `Service : Running` and `Health  : OK`. `diagnose` lists each check; send me its output if anything is marked as a problem.
+
+**Done.** The program is in `C:\Program Files\AppAI`, the settings, logs and files are in `C:\ProgramData\AppAI`, and the database is on your SQL Server.
+
+---
+
+## If something goes wrong
+
+| What you see | What to do |
 |---|---|
-| "cannot create databases" or "no control over <database>" | Grant the login the right to create databases, or create the empty database yourself and make the login its owner. |
-| "Port N is already in use" | Run `init` again with another `-Port` (add `-Force` only on a fresh install). |
-| "AppAI cannot start; fix the configuration" | The message names the missing setting; see `CONFIG_REFERENCE.md`. |
-| Service does not become healthy | Stop the service, run `.\appai.ps1 run` to see errors in the window, and read the logs in `C:\ProgramData\AppAI\logs`. |
+| `Already initialised ... -Force` | Settings from an earlier `init` exist. Run `init` again with `-Force` if you have not run `install` yet. Otherwise see "Start over". |
+| `cannot create databases` or `no control over <name>` | The login in step 1 lacks the `dbcreator` role, or a database with that name already exists that the login does not own. Fix the role, or use a different `-DatabaseName`. |
+| `Cannot open server`, `login failed`, `network-related error` | Check the server name, that SQL Server is running, that SQL logins are allowed (step 1) and, if the server is another machine, that TCP/IP is enabled and port 1433 is open. |
+| `Port 5000 is already in use` | Run `init` again with `-Port 8080 -Force`. |
+| `Run as administrator` / access denied | Reopen PowerShell as administrator. |
+| `Service AppAI already exists` | An earlier install made the service. If you only want to restart it: `Restart-Service AppAI`. To reinstall, see "Start over". |
+| `Service started but did not become healthy` | The program could not start. Read the newest file in `C:\ProgramData\AppAI\logs`, or stop the service and run `.\appai.ps1 run` to see the error in the window. The usual cause is the SQL login or password. Send me the last lines of the log. |
+| `AppAI cannot start; fix the configuration` | The message names the missing setting. See `CONFIG_REFERENCE.md`. |
 
-Please keep the output of `.\appai.ps1 diagnose` and any error text. The Windows Service install path has not been verified on a real machine yet.
+Please save the exact text of any error. This test is also the first time the Windows service part runs on a real machine, so problems there are worth reporting.
 
-## Removing
+## Start over (clean slate)
 
-`.\appai.ps1 uninstall` removes the service and the firewall rule. Settings, data files and the database stay; delete them yourself if you want them gone.
+Use this to repeat the test. It removes what the installer made on this machine; it does **not** touch any other database.
+
+```powershell
+.\appai.ps1 uninstall
+Remove-Item "C:\ProgramData\AppAI" -Recurse -Force
+Remove-Item "C:\Program Files\AppAI" -Recurse -Force
+```
+
+Then drop only the test database, in SSMS (right-click the database, **Delete**, tick **Close existing connections**) or with:
+
+```sql
+DROP DATABASE [Acme_AppAI];
+```
+
+Check the name before you run it. Never drop `AppMasterDB` unless you know it is the one this test created.
+
+## Using Windows authentication instead of a SQL login
+
+Possible, but the service runs as `NT SERVICE\AppAI`, which needs its own SQL login before the service can start. Create it on the SQL Server before `install`:
+
+```sql
+CREATE LOGIN [NT SERVICE\AppAI] FROM WINDOWS;
+ALTER SERVER ROLE dbcreator ADD MEMBER [NT SERVICE\AppAI];
+```
+
+Then run `init` without `-SqlUser`. For a first test the SQL login in step 1 is simpler.
