@@ -85,7 +85,7 @@ Checking prerequisites
 Next: .\appai.ps1 install
 ```
 
-Check that the first line names **your** database name. Other option: `-Port 8080` if port 5000 is used.
+Check that the first line names **your** database name. Other options: `-Port 8080` if port 5000 is used, and `-PublicHost crm.acme.com` if users reach the server by a name other than the computer name. `init` prints `Address users will use: ...`; `install` stores it in the application's System Settings (`ApplicationURL` and `InternalApiRestEndPoint`), so you do not have to edit them. A value you edited yourself is never overwritten.
 
 **It says "Already initialised"?** An earlier `init` left settings behind, possibly with a different database name. If you have **not** run `install` yet on this machine, run the same command again with `-Force` at the end. If you have, see "Start over" at the bottom.
 

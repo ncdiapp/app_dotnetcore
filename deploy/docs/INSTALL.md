@@ -47,7 +47,7 @@ If PowerShell refuses to run the script, start it as `powershell -ExecutionPolic
 .\appai.ps1 init -SqlServer "SQL01" -HttpsCertThumbprint ABCDEF...   # https on port 443
 ```
 
-It checks that SQL Server is reachable and the login can create the database, that the port is free, then generates this install's secret keys and writes `C:\ProgramData\AppAI\config\appai.settings.json` (secrets stored with Windows DPAPI). Options: `-DatabaseName` (default `AppMasterDB`), `-Port`, `-DataRoot` (default `C:\ProgramData\AppAI`), `-InstallRoot` (default `C:\Program Files\AppAI`).
+It checks that SQL Server is reachable and the login can create the database, that the port is free, then generates this install's secret keys and writes `C:\ProgramData\AppAI\config\appai.settings.json` (secrets stored with Windows DPAPI). Options: `-DatabaseName` (default `AppMasterDB`), `-PublicHost` (the server name users type in the browser; default this computer's name, or the certificate name for https), `-Port`, `-DataRoot` (default `C:\ProgramData\AppAI`), `-InstallRoot` (default `C:\Program Files\AppAI`).
 
 `init` refuses to overwrite existing settings. `-Force` generates **new** keys, which makes secrets already stored in the database unreadable; use it only on a database you are discarding.
 

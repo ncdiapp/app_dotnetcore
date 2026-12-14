@@ -23,6 +23,7 @@ param(
     [Parameter(Mandatory, Position = 0)][ValidateSet('init', 'install', 'admin', 'run', 'status', 'uninstall', 'backup', 'restore', 'rotate-key', 'upgrade', 'diagnose')][string]$Command,
     [string]$SqlServer,
     [string]$SqlUser,                       # omit for Windows authentication
+    [string]$PublicHost,                    # init: server name users type in the browser (default: this computer's name, or the certificate name for https)
     [string]$DatabaseName = 'AppMasterDB',  # init: name of the AppAI database (SelfHost: any valid name; MultiTenant: AppMasterDB)
     [int]$Port = 0,                         # default 5000 (http) or 443 (https)
     [string]$HttpsCertThumbprint,           # certificate in LocalMachine\My; omit for plain http
@@ -130,6 +131,17 @@ function Invoke-Init {
         $kestrel.Certificate = @{ Subject = $cert.GetNameInfo('SimpleName', $false); Store = 'My'; Location = 'LocalMachine' }
         Write-Step "HTTPS certificate: $($cert.Subject)"
     }
+    # Addresses written into the application's URL settings by install (see ServerUrlSettingsBL).
+    if (-not $PublicHost) {
+        $certName = if ($https -and $cert) { $cert.GetNameInfo('SimpleName', $false) } else { '' }
+        $PublicHost = if ($certName -and -not $certName.StartsWith('*')) { $certName } else { $env:COMPUTERNAME.ToLowerInvariant() }
+    }
+    $scheme = if ($https) { 'https' } else { 'http' }
+    $defaultPort = if ($https) { 443 } else { 80 }
+    $portPart = if ($Port -ne $defaultPort) { ":$Port" } else { '' }
+    $publicUrl = "${scheme}://${PublicHost}${portPart}"
+    $internalUrl = if ($https) { $publicUrl } else { "http://localhost:$Port" }
+    Write-Step "Address users will use: $publicUrl"
     $edition = Read-ReleaseFile 'edition.txt' 'SelfHost'
     $settings = [ordered]@{
         ConnectionStrings = @{ AppMasterDBConnectionString = $csb.ConnectionString }
@@ -149,7 +161,7 @@ function Invoke-Init {
         $settings | ConvertTo-Json -Depth 8 | Set-Content -Path $SettingsFile -Encoding UTF8
         Write-ProtectedSettings (Read-Settings)   # connection string, encryption key and runner key become dpapi:... values
         @{ version = (Read-ReleaseFile 'VERSION' 'dev'); edition = $edition; dataRoot = $DataRoot; configDir = $ConfigDir
-           installRoot = $InstallRoot; port = $Port; https = $https } | ConvertTo-Json | Set-Content -Path $StateFile -Encoding UTF8
+           installRoot = $InstallRoot; port = $Port; https = $https; publicUrl = $publicUrl; internalUrl = $internalUrl } | ConvertTo-Json | Set-Content -Path $StateFile -Encoding UTF8
         # Only Administrators, SYSTEM and the current user may read the settings (they hold secrets).
         & icacls $ConfigDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "$($env:USERNAME):(OI)(CI)F" | Out-Null
         Write-Step "Settings written to $SettingsFile (edition $edition, mode $($settings.Deployment.DatabaseMode))"
@@ -177,7 +189,9 @@ function Invoke-Install {
     }
     if ($PSCmdlet.ShouldProcess('database', 'build schema (appai --bootstrap)')) {
         $state = Read-State
-        $code = Invoke-AppExe $state @('--bootstrap')
+        $bootstrapArgs = @('--bootstrap')
+        if ($state.publicUrl) { $bootstrapArgs += @('--public-url', $state.publicUrl, '--internal-url', $state.internalUrl) }
+        $code = Invoke-AppExe $state $bootstrapArgs
         if ($code -ne 0) { throw "Database setup failed (exit code $code). Fix the problem shown above and run install again; it is safe to repeat." }
         Write-Step 'Database schema is ready'
     }

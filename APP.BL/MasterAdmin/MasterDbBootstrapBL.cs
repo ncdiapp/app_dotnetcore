@@ -23,6 +23,9 @@ namespace App.BL
         public string AdminEmail { get; set; }
         public string AdminLoginName { get; set; }
         public string AdminPassword { get; set; }
+        // Optional, SingleDatabase only: base addresses (http://server:5000) written to the seeded URL settings.
+        public string PublicUrl { get; set; }
+        public string InternalUrl { get; set; }
     }
 
     public class MasterBootstrapResult
@@ -127,6 +130,9 @@ namespace App.BL
                 result.Steps.Add("Mode: " + mode);
 
                 var builder = ParseConnection(connStr);
+                string urlProblem = ServerUrlSettingsBL.ValidateBaseUrl(request?.PublicUrl, "--public-url")
+                    ?? ServerUrlSettingsBL.ValidateBaseUrl(request?.InternalUrl, "--internal-url");
+                if (urlProblem != null) return Fail(result, urlProblem);
                 bool createCompany = mode == AppDatabaseMode.SingleDatabase && HasCompanyDetails(request);
                 if (createCompany)
                 {
@@ -154,6 +160,8 @@ namespace App.BL
                 result.MasterScriptsApplied = AppTenantMigrationRunnerBL.RunPendingMigrations(
                     connStr, AppTenantMigrationRunnerBL.GetMasterMigrationsFolder(), v => IsMasterScriptIncluded(mode, v));
                 result.Steps.Add("Master scripts applied: " + result.MasterScriptsApplied);
+                if (mode == AppDatabaseMode.SingleDatabase)
+                    ServerUrlSettingsBL.Apply(connStr, ServerUrlSettingsBL.Plan(request?.PublicUrl, request?.InternalUrl), result.Steps);
 
                 if (createCompany)
                     ProvisionHostCompany(request, connStr, builder.InitialCatalog, result);

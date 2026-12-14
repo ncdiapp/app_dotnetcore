@@ -5,6 +5,7 @@ namespace AppAI.Web.Services;
 // `AppAI.Web.exe --bootstrap --company "Acme" --domain acme --admin-email a@acme.com --admin-login admin`
 // Builds the database (see MasterDbBootstrapBL) and exits. The admin password is read from the
 // APPAI_ADMIN_PASSWORD environment variable, never from the command line.
+// Optional `--public-url http://server:5000 --internal-url http://localhost:5000` set the seeded URL settings (see ServerUrlSettingsBL).
 public static class BootstrapCli
 {
     public const string PasswordVariable = "APPAI_ADMIN_PASSWORD";
@@ -21,6 +22,8 @@ public static class BootstrapCli
             AdminEmail = Option(args, "--admin-email"),
             AdminLoginName = Option(args, "--admin-login"),
             AdminPassword = Environment.GetEnvironmentVariable(PasswordVariable),
+            PublicUrl = Option(args, "--public-url"),
+            InternalUrl = Option(args, "--internal-url"),
         };
 
         var result = MasterDbBootstrapBL.Bootstrap(request);
