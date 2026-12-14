@@ -191,7 +191,7 @@ function Invoke-Install {
         $envList = (Get-AppEnvironment $state).GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }
         Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" -Name Environment -Value ([string[]]$envList) -Type MultiString
         & icacls $state.configDir /grant "NT SERVICE\${ServiceName}:(OI)(CI)R" | Out-Null
-        foreach ($d in $state.dataRoot) { & icacls $d /grant "NT SERVICE\${ServiceName}:(OI)(CX)M" | Out-Null }
+        foreach ($d in $state.dataRoot) { & icacls $d /grant "NT SERVICE\${ServiceName}:(OI)(CI)M" | Out-Null }
         if (-not (Get-NetFirewallRule -DisplayName 'AppAI' -ErrorAction SilentlyContinue)) {
             New-NetFirewallRule -DisplayName 'AppAI' -Direction Inbound -Protocol TCP -LocalPort $state.port -Action Allow | Out-Null
         }

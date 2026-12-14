@@ -117,7 +117,7 @@ It asks for a password twice. You should see `Created company 'Acme Fashion' ...
 
 ## Step 7. Sign in
 
-Open a browser on the same machine and go to `http://localhost:5000/`. Sign in with the login name (`admin`) and the password from step 6.
+Open a browser on the same machine and go to `http://localhost:5000/` (it shows the sign-in page). Sign in with the login name (`admin`) and the password from step 6.
 
 From another machine use `http://<server name>:5000/`. The installer opened the firewall port for you.
 
@@ -145,6 +145,7 @@ From another machine use `http://<server name>:5000/`. The installer opened the 
 | `Run as administrator` / access denied | Reopen PowerShell as administrator. |
 | `Service AppAI already exists` | An earlier install made the service. If you only want to restart it: `Restart-Service AppAI`. To reinstall, see "Start over". |
 | `Service started but did not become healthy` | The program could not start. Read the newest file in `C:\ProgramData\AppAI\logs`, or stop the service and run `.\appai.ps1 run` to see the error in the window. The usual cause is the SQL login or password. Send me the last lines of the log. |
+| The browser jumps to `/appai/health` and shows text instead of the sign-in page | You are on an older build. Open `http://localhost:5000/login` instead. |
 | `AppAI cannot start; fix the configuration` | The message names the missing setting. See `CONFIG_REFERENCE.md`. |
 
 Please save the exact text of any error. This test is also the first time the Windows service part runs on a real machine, so problems there are worth reporting.

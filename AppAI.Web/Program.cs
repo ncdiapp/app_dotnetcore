@@ -207,8 +207,11 @@ try
     var app = builder.Build();
     MigrationStartup.Register(app);
 
-    // Redirect bare root → /appai/health so the host status is visible at localhost:<port>/
-    app.MapGet("/", () => Results.Redirect("/appai/health")).ExcludeFromDescription();
+    // Development only: bare root → /appai/health so the host status is visible at localhost:<port>/
+    // (the React dev server runs separately). Installed copies serve the React app at / instead,
+    // through the index.html fallback below; the status stays at /appai/health.
+    if (app.Environment.IsDevelopment())
+        app.MapGet("/", () => Results.Redirect("/appai/health")).ExcludeFromDescription();
 
     // Match the /appai path prefix used by the old IIS deployment and React proxy.
     // UseRouting MUST be called explicitly here — if omitted, ASP.NET Core auto-inserts it
