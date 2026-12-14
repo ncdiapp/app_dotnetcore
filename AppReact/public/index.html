@@ -53,16 +53,13 @@
       })();
     </script>
     <meta charset="utf-8" />
-    <!-- Add Google Fonts -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    
-    <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Configure Tailwind with Roboto font -->
-    
+    <!-- Roboto, Tailwind and Font Awesome are served from /vendor so the app works without internet (see vendor/README.md). -->
+    <link rel="stylesheet" href="%PUBLIC_URL%/vendor/roboto/roboto.css">
+
+    <script src="%PUBLIC_URL%/vendor/tailwind/tailwindcss-play.js"></script>
+
     <!-- FontAwesome Icons -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="%PUBLIC_URL%/vendor/fontawesome/css/all.min.css">
 
     <!-- DayPilot Gantt Library -->
     <script src="%PUBLIC_URL%/daypilot-all.min.js"></script>
