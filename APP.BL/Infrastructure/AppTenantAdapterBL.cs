@@ -7,7 +7,8 @@ namespace App.BL
 {
     internal static class AppTenantAdapterBL
     {
-        private const string DefaultCatalogName = "AppMasterDB";
+        // The catalog name the generated mappings use (see AppCatalog); tenant adapters rewrite it to the tenant database.
+        private static string DefaultCatalogName => AppCatalog.MasterName;
 
         // Returns a DataAccessAdapter connected to the current tenant DB.
         // Throws if called before the per-request identity is registered (e.g. during login).
@@ -66,9 +67,9 @@ namespace App.BL
 
             var adapter = new DataAccessAdapter(connStr);
 
-            // SysAdmin's dbName == DefaultCatalogName ("AppMasterDB") — queries already target
+            // SysAdmin's dbName == DefaultCatalogName (AppCatalog.MasterName) — queries already target
             // the right catalog, no rewrite needed.  For every other user, rewrite the
-            // LLBLGen-generated "AppMasterDB" prefix to the actual tenant DB name.
+            // LLBLGen-generated master catalog prefix to the actual tenant DB name.
             if (!string.Equals(dbName, DefaultCatalogName, StringComparison.OrdinalIgnoreCase))
                 adapter.CatalogNameOverwrites.Add(DefaultCatalogName, dbName);
 

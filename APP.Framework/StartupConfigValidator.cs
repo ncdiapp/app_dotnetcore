@@ -17,7 +17,7 @@ public static class StartupConfigValidator
         var problems = new List<string>();
 
         if (string.IsNullOrWhiteSpace(get("ConnectionStrings:AppMasterDBConnectionString")))
-            problems.Add("ConnectionStrings:AppMasterDBConnectionString is not set (the SQL Server connection string; the database must be named AppMasterDB).");
+            problems.Add("ConnectionStrings:AppMasterDBConnectionString is not set (the SQL Server connection string; hosted installs use the database AppMasterDB).");
 
         var key = get("AppConnectionStringEncryptionKey");
         if (string.IsNullOrWhiteSpace(key))

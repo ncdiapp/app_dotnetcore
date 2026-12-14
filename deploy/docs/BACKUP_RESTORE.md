@@ -12,7 +12,7 @@ Asks for a passphrase (12+ characters, entered twice) and writes `C:\ProgramData
 
 | File | Contents |
 |---|---|
-| `AppMasterDB.bak` | The database (SQL Server backup with checksums) |
+| `<database>.bak` (for example `AppMasterDB.bak`) | The database (SQL Server backup with checksums) |
 | `files.zip` | Uploaded files and agent plug-ins (not caches) |
 | `secrets.bin` | Your settings, **including the encryption key**, sealed with the passphrase |
 | `manifest.json` | Version and edition |
@@ -36,7 +36,7 @@ Expectations: the backup is a point in time; whatever was entered after it is lo
 .\appai.ps1 install
 ```
 
-`restore` asks for the passphrase, restores `AppMasterDB` (replacing any database with that name), unpacks the files, and writes the settings protected for this machine. `-SqlServer` points the install at the new SQL Server; leave it out to keep the original name. If the server already has AppAI settings, add `-Force`.
+`restore` asks for the passphrase, restores the database named in the backup (replacing any database with that name), unpacks the files, and writes the settings protected for this machine. `-SqlServer` points the install at the new SQL Server; leave it out to keep the original name. If the server already has AppAI settings, add `-Force`.
 
 `install` then copies the program, brings the database structure up to the package's version and starts the service. Sign in with your existing users.
 

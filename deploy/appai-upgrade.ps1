@@ -72,7 +72,7 @@ function Invoke-Upgrade {
             if (-not $NoService) { Stop-AppService }
             if ($databaseTouched) {
                 $bak = $manifest.databaseFile
-                if ($BackupSqlDir) { $bak = Join-Path $BackupSqlDir 'AppMasterDB.bak' }
+                if ($BackupSqlDir) { $bak = Join-Path $BackupSqlDir ((Get-DatabaseName $conn) + '.bak') }
                 Restore-MasterDatabase $conn $bak $false
             }
             if (-not $NoService) {

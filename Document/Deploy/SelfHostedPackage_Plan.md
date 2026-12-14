@@ -103,7 +103,7 @@ How it works: both the master connection string and the data-source register ent
 **Rules and limits:**
 - **One company per self-host install.** Every company needs its own copy of the same 183 tenant tables, so a second company cannot share the catalog. Customers needing several companies use `SplitDatabase`.
 - The customer supplies one SQL login (or the service account, if integrated authentication works) that can create and own the database; never `sa`.
-- **The database must be named `AppMasterDB`** (Phase 0 finding F1). All LLBLGen entities are mapped to that catalog and master queries are not rewritten. Package A names its single database `AppMasterDB`. A configurable name would need a default catalog overwrite in the `DataAccessAdapter` partial class; not in v1.
+- **The database name is configurable in Package A** (Phase 0 finding F1, superseded 2026-12-13). The generated mappings read one static `AppCatalog.MasterName` (`LLBL/DatabaseSpecific/AdapterExtend/AppCatalog.cs`). At startup `MasterDbBootstrapBL.ApplyMasterCatalogName()` sets it to the connection string's database in `SingleDatabase` mode; `SplitDatabase` (hosted) keeps `AppMasterDB`. `init -DatabaseName` chooses it (default `AppMasterDB`); the MultiTenant edition must keep `AppMasterDB`.
 - **AuditDb** (and `AppDeployMode`) are confirmed dead config: no code references them. Remove both from the shipped config.
 
 **Baseline rules for the merged schema (Phase 1):**
@@ -160,7 +160,7 @@ Note: existing installs must be unaffected. The baseline script must be skipped 
 | Single mode, no database beforehand | database created; 103 tenant + 2 master scripts (M001, M003); company, admin (company-admin role, hashed password), encrypted data-source row; 195 tables; one default language |
 | Single mode re-run | 0 scripts applied, "company already exists", exit 0 |
 | App started on that database from a `System32` working directory | no errors in the log; login with the admin returns a session, a wrong password is rejected |
-| Missing admin password; database not named `AppMasterDB` | clear error, exit code 1, nothing created |
+| Missing admin password; database name not allowed (empty, system database, odd characters) | clear error, exit code 1, nothing created |
 | Split mode, fresh | 19 tables (18 + history), M001–M003 applied, 8 roles, 350 time zones, 1 default language |
 | Split mode, existing master with no history table | the 3 master scripts marked applied, nothing re-run or re-seeded |
 | Unit tests (`MasterDbBootstrapTests`) | 20 pass |

@@ -5,8 +5,8 @@
 - Windows Server 2016 or later (or Windows 10/11 for a trial).
 - An elevated PowerShell (Run as administrator).
 - A SQL Server you manage. AppAI does not ship one. (Tested so far on SQL Server 2025 LocalDB only; the supported minimum version must be confirmed before release.)
-  - A login that can create a database (`CREATE ANY DATABASE`), **or** an empty database named exactly `AppMasterDB` that the login controls. Do not use `sa`.
-  - The database **must be named `AppMasterDB`**.
+  - A login that can create a database (`CREATE ANY DATABASE`), **or** an empty database with the name you will pass to `init -DatabaseName` that the login controls. Do not use `sa`.
+  - Choose the database name. The default is `AppMasterDB`; use `-DatabaseName` in step 3 for another (1-100 letters, digits, `_`, `-`, `.`). If the SQL Server already holds a different AppAI database, pick a different name instead of reusing it. The name cannot be changed after install.
   - When SQL Server is on another machine: TCP/IP must be enabled on it, the firewall must allow its port (1433 by default) from this server, and you pass `-SqlServer "host"` or `"host\instance"` (add `,port` for a non-default port). The connection is encrypted and the server certificate is accepted as is.
 - A free TCP port (default 5000 for http, 443 for https).
 - For https: a certificate in the machine store (`Cert:\LocalMachine\My`) and its thumbprint.
@@ -47,7 +47,7 @@ If PowerShell refuses to run the script, start it as `powershell -ExecutionPolic
 .\appai.ps1 init -SqlServer "SQL01" -HttpsCertThumbprint ABCDEF...   # https on port 443
 ```
 
-It checks that SQL Server is reachable and the login can create `AppMasterDB`, that the port is free, then generates this install's secret keys and writes `C:\ProgramData\AppAI\config\appai.settings.json` (secrets stored with Windows DPAPI). Options: `-Port`, `-DataRoot` (default `C:\ProgramData\AppAI`), `-InstallRoot` (default `C:\Program Files\AppAI`).
+It checks that SQL Server is reachable and the login can create the database, that the port is free, then generates this install's secret keys and writes `C:\ProgramData\AppAI\config\appai.settings.json` (secrets stored with Windows DPAPI). Options: `-DatabaseName` (default `AppMasterDB`), `-Port`, `-DataRoot` (default `C:\ProgramData\AppAI`), `-InstallRoot` (default `C:\Program Files\AppAI`).
 
 `init` refuses to overwrite existing settings. `-Force` generates **new** keys, which makes secrets already stored in the database unreadable; use it only on a database you are discarding.
 
@@ -80,7 +80,7 @@ Open `http://<server>:<port>/` (or https) and sign in with the login name and pa
 
 Common problems:
 
-- **"Database AppMasterDB exists but this login has no control over it" / "cannot create databases"** — grant the login the rights above, or create the empty `AppMasterDB` yourself and make the login its owner.
+- **"Database <name> exists but this login has no control over it" / "cannot create databases"** — grant the login the rights above, or create the empty database yourself and make the login its owner.
 - **"Port N is already in use"** — pass another `-Port`.
 - **"AppAI cannot start; fix the configuration"** — the message lists the missing setting; see CONFIG_REFERENCE.md.
 - **"The database was upgraded by a newer AppAI version"** — you started an older program against a newer database. Use the newer package, or restore a backup (BACKUP_RESTORE.md).

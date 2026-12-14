@@ -4,6 +4,7 @@ using System.Data.SqlClient;
 using System.Linq;
 using System.Text.RegularExpressions;
 using APP.Framework;
+using APP.LBL.DatabaseSpecific;
 
 namespace App.BL
 {
@@ -11,7 +12,7 @@ namespace App.BL
     {
         // AppMasterDB + one tenant database per company (hosted / multi-tenant package).
         SplitDatabase = 0,
-        // One database "AppMasterDB" holding master and tenant tables for exactly one company (self-host package).
+        // One database (any valid name, default AppMasterDB) holding master and tenant tables for exactly one company (self-host package).
         SingleDatabase = 1
     }
 
@@ -42,8 +43,38 @@ namespace App.BL
     // its admin. Safe to re-run: applied scripts are skipped and an existing company is left alone.
     public static class MasterDbBootstrapBL
     {
-        // Every LLBLGen entity is mapped to this catalog and master queries are not rewritten.
-        public const string RequiredDatabaseName = "AppMasterDB";
+        // Hosted installs always use this name; a single-database install may use any valid name.
+        public const string DefaultDatabaseName = AppCatalog.DefaultMasterName;
+
+        private static readonly Regex ValidDatabaseName = new Regex(@"^[A-Za-z0-9_.\-]{1,100}$", RegexOptions.Compiled);
+        private static readonly string[] SystemDatabases = { "master", "model", "msdb", "tempdb" };
+
+        public static string ValidateDatabaseName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "The database name is empty.";
+            if (!ValidDatabaseName.IsMatch(name))
+                return $"The database name \"{name}\" is not allowed: use 1-100 letters, digits, underscore, hyphen or dot.";
+            if (SystemDatabases.Contains(name, StringComparer.OrdinalIgnoreCase))
+                return $"\"{name}\" is a SQL Server system database.";
+            return null;
+        }
+
+        // Tells the data layer which database name the entity mappings point at. Call once at startup, after
+        // configuration is loaded and before the first query. SingleDatabase uses the name in the connection
+        // string; SplitDatabase keeps AppMasterDB.
+        public static string ApplyMasterCatalogName()
+        {
+            string name = DefaultDatabaseName;
+            if (GetConfiguredMode() == AppDatabaseMode.SingleDatabase)
+            {
+                name = new SqlConnectionStringBuilder(AppCompanyBL.AppMasterDBConnectionString).InitialCatalog;
+                string problem = ValidateDatabaseName(name);
+                if (problem != null)
+                    throw new InvalidOperationException("ConnectionStrings:AppMasterDBConnectionString: " + problem);
+            }
+            AppCatalog.MasterName = name;
+            return name;
+        }
 
         // M002 recreates tables the tenant scripts already create, so it only applies in split mode.
         private static readonly string[] SplitOnlyScriptPrefixes = { "M002__" };
@@ -153,9 +184,12 @@ namespace App.BL
             if (string.IsNullOrWhiteSpace(connStr))
                 throw new InvalidOperationException("ConnectionStrings:AppMasterDBConnectionString is not configured.");
             var builder = new SqlConnectionStringBuilder(connStr);
-            if (!string.Equals(builder.InitialCatalog, RequiredDatabaseName, StringComparison.OrdinalIgnoreCase))
+            string problem = ValidateDatabaseName(builder.InitialCatalog);
+            if (problem != null) throw new InvalidOperationException(problem);
+            if (!string.Equals(builder.InitialCatalog, AppCatalog.MasterName, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(
-                    $"The database must be named {RequiredDatabaseName} (found '{builder.InitialCatalog}'): all entity mappings use that catalog name.");
+                    $"The connection string names database '{builder.InitialCatalog}' but the data layer is set to '{AppCatalog.MasterName}'. " +
+                    "Hosted (split) installs must use AppMasterDB; call ApplyMasterCatalogName() at startup.");
             return builder;
         }
 

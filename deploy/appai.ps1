@@ -23,6 +23,7 @@ param(
     [Parameter(Mandatory, Position = 0)][ValidateSet('init', 'install', 'admin', 'run', 'status', 'uninstall', 'backup', 'restore', 'rotate-key', 'upgrade', 'diagnose')][string]$Command,
     [string]$SqlServer,
     [string]$SqlUser,                       # omit for Windows authentication
+    [string]$DatabaseName = 'AppMasterDB',  # init: name of the AppAI database (SelfHost: any valid name; MultiTenant: AppMasterDB)
     [int]$Port = 0,                         # default 5000 (http) or 443 (https)
     [string]$HttpsCertThumbprint,           # certificate in LocalMachine\My; omit for plain http
     [string]$DataRoot = (Join-Path $env:ProgramData 'AppAI'),
@@ -57,19 +58,20 @@ function ConvertTo-PlainText([securestring]$s) { [Runtime.InteropServices.Marsha
 function Read-State { if (-not (Test-Path $StateFile)) { throw "Not initialised: run '.\appai.ps1 init' first ($StateFile not found)." }; Get-Content $StateFile -Raw | ConvertFrom-Json }
 function Write-Step([string]$msg) { Write-Host "  - $msg" }
 
-function Test-SqlServer([string]$connStr) {
+function Test-SqlServer([string]$connStr, [string]$db) {
     $csb = New-Object System.Data.SqlClient.SqlConnectionStringBuilder($connStr)
     $csb['Initial Catalog'] = 'master'
     $conn = New-Object System.Data.SqlClient.SqlConnection($csb.ConnectionString)
     try {
         $conn.Open()
         $cmd = $conn.CreateCommand()
-        $cmd.CommandText = "SELECT ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,'CREATE ANY DATABASE'),0), CASE WHEN DB_ID('AppMasterDB') IS NULL THEN 0 ELSE ISNULL(HAS_PERMS_BY_NAME('AppMasterDB','DATABASE','CONTROL'),0) END, CASE WHEN DB_ID('AppMasterDB') IS NULL THEN 0 ELSE 1 END"
+        $cmd.CommandText = "SELECT ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,'CREATE ANY DATABASE'),0), CASE WHEN DB_ID(@db) IS NULL THEN 0 ELSE ISNULL(HAS_PERMS_BY_NAME(@db,'DATABASE','CONTROL'),0) END, CASE WHEN DB_ID(@db) IS NULL THEN 0 ELSE 1 END"
+        [void]$cmd.Parameters.AddWithValue('@db', $db)
         $r = $cmd.ExecuteReader(); [void]$r.Read()
         $canCreate = [int]$r[0] -eq 1; $canUseExisting = [int]$r[1] -eq 1; $exists = [int]$r[2] -eq 1; $r.Close()
-        if ($exists -and -not $canUseExisting) { throw 'Database AppMasterDB exists but this login has no control over it.' }
-        if (-not $exists -and -not $canCreate) { throw 'This login cannot create databases (needs CREATE ANY DATABASE, or create an empty AppMasterDB owned by it first).' }
-        return $(if ($exists) { 'AppMasterDB already exists and is usable' } else { 'login can create AppMasterDB' })
+        if ($exists -and -not $canUseExisting) { throw "Database $db exists but this login has no control over it." }
+        if (-not $exists -and -not $canCreate) { throw "This login cannot create databases (needs CREATE ANY DATABASE, or create an empty $db owned by it first)." }
+        return $(if ($exists) { "$db already exists and is usable" } else { "login can create $db" })
     } finally { $conn.Dispose() }
 }
 
@@ -98,11 +100,14 @@ function Invoke-Init {
         throw "Already initialised ($SettingsFile). -Force rewrites it and generates NEW keys, which makes stored connection strings unreadable."
     }
     if (-not $SqlServer) { $SqlServer = Read-Host 'SQL Server (host or host\instance)' }
+    if ($DatabaseName -notmatch '^[A-Za-z0-9_.\-]{1,100}$') { throw "Database name '$DatabaseName' is not allowed: use 1-100 letters, digits, underscore, hyphen or dot." }
+    if (@('master', 'model', 'msdb', 'tempdb') -contains $DatabaseName.ToLowerInvariant()) { throw "'$DatabaseName' is a SQL Server system database." }
+    if ((Read-ReleaseFile 'edition.txt' 'SelfHost') -ne 'SelfHost' -and $DatabaseName -ne 'AppMasterDB') { throw 'The MultiTenant edition must use the database name AppMasterDB.' }
     Write-Host 'Checking prerequisites'
     if ([Environment]::OSVersion.Version.Major -lt 10) { Write-Warning 'Windows Server 2016 / Windows 10 or later is required.' }
 
     $csb = New-Object System.Data.SqlClient.SqlConnectionStringBuilder
-    $csb['Data Source'] = $SqlServer; $csb['Initial Catalog'] = 'AppMasterDB'
+    $csb['Data Source'] = $SqlServer; $csb['Initial Catalog'] = $DatabaseName
     # SQL Server LocalDB cannot encrypt; every other server gets an encrypted connection.
     $isLocalDb = $SqlServer -like '(localdb)*'
     $csb['Encrypt'] = -not $isLocalDb; $csb['TrustServerCertificate'] = $true
@@ -110,7 +115,7 @@ function Invoke-Init {
         $pw = if ($env:APPAI_SQL_PASSWORD) { $env:APPAI_SQL_PASSWORD } else { ConvertTo-PlainText (Read-Host "Password for SQL login '$SqlUser'" -AsSecureString) }
         $csb['User ID'] = $SqlUser; $csb['Password'] = $pw
     } else { $csb['Integrated Security'] = $true }
-    Write-Step ('SQL Server: ' + (Test-SqlServer $csb.ConnectionString))
+    Write-Step ('SQL Server: ' + (Test-SqlServer $csb.ConnectionString $DatabaseName))
 
     $https = [bool]$HttpsCertThumbprint
     if ($Port -eq 0) { $Port = if ($https) { 443 } else { 5000 } }

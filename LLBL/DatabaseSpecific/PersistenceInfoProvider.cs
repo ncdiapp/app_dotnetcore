@@ -190,7 +190,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppApplicationAssetsItemEntity's mappings</summary>
 		private void InitAppApplicationAssetsItemEntityMappings()
 		{
-			this.AddElementMapping("AppApplicationAssetsItemEntity", @"AppMasterDB", @"dbo", "AppApplicationAssetsItem", 15, 0);
+			this.AddElementMapping("AppApplicationAssetsItemEntity", AppCatalog.MasterName, @"dbo", "AppApplicationAssetsItem", 15, 0);
 			this.AddElementFieldMapping("AppApplicationAssetsItemEntity", "AssetsItemId", "AssetsItemID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppApplicationAssetsItemEntity", "ApplicationId", "ApplicationID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppApplicationAssetsItemEntity", "Name", "Name", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -211,7 +211,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppBatchLogEntity's mappings</summary>
 		private void InitAppBatchLogEntityMappings()
 		{
-			this.AddElementMapping("AppBatchLogEntity", @"AppMasterDB", @"dbo", "AppBatchLog", 13, 0);
+			this.AddElementMapping("AppBatchLogEntity", AppCatalog.MasterName, @"dbo", "AppBatchLog", 13, 0);
 			this.AddElementFieldMapping("AppBatchLogEntity", "BatchLogId", "BatchLogId", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppBatchLogEntity", "BatchNumber", "BatchNumber", true, "NVarChar", 2000, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppBatchLogEntity", "Description", "Description", true, "NVarChar", 4000, 0, 0, false, "", null, typeof(System.String), 2);
@@ -230,7 +230,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppBusienssAssormentNavigationEntity's mappings</summary>
 		private void InitAppBusienssAssormentNavigationEntityMappings()
 		{
-			this.AddElementMapping("AppBusienssAssormentNavigationEntity", @"AppMasterDB", @"dbo", "AppBusienssAssormentNavigation", 10, 0);
+			this.AddElementMapping("AppBusienssAssormentNavigationEntity", AppCatalog.MasterName, @"dbo", "AppBusienssAssormentNavigation", 10, 0);
 			this.AddElementFieldMapping("AppBusienssAssormentNavigationEntity", "AssotmentnavigationId", "AssotmentnavigationID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppBusienssAssormentNavigationEntity", "AssormentName", "AssormentName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppBusienssAssormentNavigationEntity", "Description", "Description", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -246,7 +246,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppBusinessMgtScopeEntity's mappings</summary>
 		private void InitAppBusinessMgtScopeEntityMappings()
 		{
-			this.AddElementMapping("AppBusinessMgtScopeEntity", @"AppMasterDB", @"dbo", "AppBusinessMgtScope", 9, 0);
+			this.AddElementMapping("AppBusinessMgtScopeEntity", AppCatalog.MasterName, @"dbo", "AppBusinessMgtScope", 9, 0);
 			this.AddElementFieldMapping("AppBusinessMgtScopeEntity", "BusinessScopeId", "BusinessScopeID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppBusinessMgtScopeEntity", "ScopeName", "ScopeName", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppBusinessMgtScopeEntity", "Description", "Description", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -261,7 +261,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppBusinessPartnerEntity's mappings</summary>
 		private void InitAppBusinessPartnerEntityMappings()
 		{
-			this.AddElementMapping("AppBusinessPartnerEntity", @"AppMasterDB", @"dbo", "AppBusinessPartner", 28, 0);
+			this.AddElementMapping("AppBusinessPartnerEntity", AppCatalog.MasterName, @"dbo", "AppBusinessPartner", 28, 0);
 			this.AddElementFieldMapping("AppBusinessPartnerEntity", "AppBusinessPartnerId", "AppBusinessPartnerID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppBusinessPartnerEntity", "AppCompanyId", "AppCompanyID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppBusinessPartnerEntity", "Code", "Code", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 2);
@@ -295,7 +295,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppBusinessPartnerInviteUserEntity's mappings</summary>
 		private void InitAppBusinessPartnerInviteUserEntityMappings()
 		{
-			this.AddElementMapping("AppBusinessPartnerInviteUserEntity", @"AppMasterDB", @"dbo", "AppBusinessPartnerInviteUser", 10, 0);
+			this.AddElementMapping("AppBusinessPartnerInviteUserEntity", AppCatalog.MasterName, @"dbo", "AppBusinessPartnerInviteUser", 10, 0);
 			this.AddElementFieldMapping("AppBusinessPartnerInviteUserEntity", "ParternerInvitedUserId", "ParternerInvitedUserID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppBusinessPartnerInviteUserEntity", "AppBusinessPartnerId", "AppBusinessPartnerID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppBusinessPartnerInviteUserEntity", "UserId", "UserID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -311,7 +311,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppBusinessScopeTagEntity's mappings</summary>
 		private void InitAppBusinessScopeTagEntityMappings()
 		{
-			this.AddElementMapping("AppBusinessScopeTagEntity", @"AppMasterDB", @"dbo", "AppBusinessScopeTag", 9, 0);
+			this.AddElementMapping("AppBusinessScopeTagEntity", AppCatalog.MasterName, @"dbo", "AppBusinessScopeTag", 9, 0);
 			this.AddElementFieldMapping("AppBusinessScopeTagEntity", "ScopeTagId", "ScopeTagID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppBusinessScopeTagEntity", "TagName", "TagName", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppBusinessScopeTagEntity", "TagIconStyle", "TagIconStyle", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -326,7 +326,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppCalendarEntity's mappings</summary>
 		private void InitAppCalendarEntityMappings()
 		{
-			this.AddElementMapping("AppCalendarEntity", @"AppMasterDB", @"dbo", "AppCalendar", 11, 0);
+			this.AddElementMapping("AppCalendarEntity", AppCatalog.MasterName, @"dbo", "AppCalendar", 11, 0);
 			this.AddElementFieldMapping("AppCalendarEntity", "CalendarId", "CalendarID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppCalendarEntity", "Name", "Name", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppCalendarEntity", "Description", "Description", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -343,7 +343,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppCalendarBaseDateEntity's mappings</summary>
 		private void InitAppCalendarBaseDateEntityMappings()
 		{
-			this.AddElementMapping("AppCalendarBaseDateEntity", @"AppMasterDB", @"dbo", "AppCalendarBaseDate", 27, 0);
+			this.AddElementMapping("AppCalendarBaseDateEntity", AppCatalog.MasterName, @"dbo", "AppCalendarBaseDate", 27, 0);
 			this.AddElementFieldMapping("AppCalendarBaseDateEntity", "Day", "Day", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppCalendarBaseDateEntity", "DayDesc", "Day_Desc", true, "DateTime", 0, 0, 0, false, "", null, typeof(System.DateTime), 1);
 			this.AddElementFieldMapping("AppCalendarBaseDateEntity", "Week", "Week", true, "NVarChar", 255, 0, 0, false, "", null, typeof(System.String), 2);
@@ -376,7 +376,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppCalendarRecurringDayEntity's mappings</summary>
 		private void InitAppCalendarRecurringDayEntityMappings()
 		{
-			this.AddElementMapping("AppCalendarRecurringDayEntity", @"AppMasterDB", @"dbo", "AppCalendarRecurringDay", 17, 0);
+			this.AddElementMapping("AppCalendarRecurringDayEntity", AppCatalog.MasterName, @"dbo", "AppCalendarRecurringDay", 17, 0);
 			this.AddElementFieldMapping("AppCalendarRecurringDayEntity", "RecurringDayId", "RecurringDayID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppCalendarRecurringDayEntity", "CalendarId", "CalendarID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppCalendarRecurringDayEntity", "Name", "Name", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -399,7 +399,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppCalendarSpecificDayEntity's mappings</summary>
 		private void InitAppCalendarSpecificDayEntityMappings()
 		{
-			this.AddElementMapping("AppCalendarSpecificDayEntity", @"AppMasterDB", @"dbo", "AppCalendarSpecificDay", 18, 0);
+			this.AddElementMapping("AppCalendarSpecificDayEntity", AppCatalog.MasterName, @"dbo", "AppCalendarSpecificDay", 18, 0);
 			this.AddElementFieldMapping("AppCalendarSpecificDayEntity", "CalendarDayId", "CalendarDayID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppCalendarSpecificDayEntity", "CalendarId", "CalendarID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppCalendarSpecificDayEntity", "Name", "Name", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -423,7 +423,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppComOrganizationEntity's mappings</summary>
 		private void InitAppComOrganizationEntityMappings()
 		{
-			this.AddElementMapping("AppComOrganizationEntity", @"AppMasterDB", @"dbo", "AppComOrganization", 19, 0);
+			this.AddElementMapping("AppComOrganizationEntity", AppCatalog.MasterName, @"dbo", "AppComOrganization", 19, 0);
 			this.AddElementFieldMapping("AppComOrganizationEntity", "OrganizationId", "OrganizationID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppComOrganizationEntity", "AppCompanyId", "AppCompanyID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppComOrganizationEntity", "Code", "Code", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 2);
@@ -448,7 +448,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppComOrgLevelEntity's mappings</summary>
 		private void InitAppComOrgLevelEntityMappings()
 		{
-			this.AddElementMapping("AppComOrgLevelEntity", @"AppMasterDB", @"dbo", "AppComOrgLevel", 11, 0);
+			this.AddElementMapping("AppComOrgLevelEntity", AppCatalog.MasterName, @"dbo", "AppComOrgLevel", 11, 0);
 			this.AddElementFieldMapping("AppComOrgLevelEntity", "OrgLevelId", "OrgLevelID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppComOrgLevelEntity", "AppCompanyId", "AppCompanyID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppComOrgLevelEntity", "ClassificationLevel", "ClassificationLevel", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -465,7 +465,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppCompanyEntity's mappings</summary>
 		private void InitAppCompanyEntityMappings()
 		{
-			this.AddElementMapping("AppCompanyEntity", @"AppMasterDB", @"dbo", "AppCompany", 28, 0);
+			this.AddElementMapping("AppCompanyEntity", AppCatalog.MasterName, @"dbo", "AppCompany", 28, 0);
 			this.AddElementFieldMapping("AppCompanyEntity", "AppCompanyId", "AppCompanyID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppCompanyEntity", "Code", "Code", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppCompanyEntity", "ShortName", "ShortName", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -499,7 +499,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppCompanyOrderModuleEntity's mappings</summary>
 		private void InitAppCompanyOrderModuleEntityMappings()
 		{
-			this.AddElementMapping("AppCompanyOrderModuleEntity", @"AppMasterDB", @"dbo", "AppCompanyOrderModule", 11, 0);
+			this.AddElementMapping("AppCompanyOrderModuleEntity", AppCatalog.MasterName, @"dbo", "AppCompanyOrderModule", 11, 0);
 			this.AddElementFieldMapping("AppCompanyOrderModuleEntity", "OrderModuleId", "OrderModuleID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppCompanyOrderModuleEntity", "ModuleRegisterId", "ModuleRegisterID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppCompanyOrderModuleEntity", "StartTrialDate", "StartTrialDate", true, "Date", 0, 0, 0, false, "", null, typeof(System.DateTime), 2);
@@ -516,7 +516,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppCompanyUserTypeRegisterEntity's mappings</summary>
 		private void InitAppCompanyUserTypeRegisterEntityMappings()
 		{
-			this.AddElementMapping("AppCompanyUserTypeRegisterEntity", @"AppMasterDB", @"dbo", "AppCompanyUserTypeRegister", 10, 0);
+			this.AddElementMapping("AppCompanyUserTypeRegisterEntity", AppCatalog.MasterName, @"dbo", "AppCompanyUserTypeRegister", 10, 0);
 			this.AddElementFieldMapping("AppCompanyUserTypeRegisterEntity", "CompanyUserTypeRegisterId", "CompanyUserTypeRegisterID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppCompanyUserTypeRegisterEntity", "CompanyId", "CompanyID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppCompanyUserTypeRegisterEntity", "UserType", "UserType", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -532,7 +532,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppConditionalActionEntity's mappings</summary>
 		private void InitAppConditionalActionEntityMappings()
 		{
-			this.AddElementMapping("AppConditionalActionEntity", @"AppMasterDB", @"dbo", "AppConditionalAction", 19, 0);
+			this.AddElementMapping("AppConditionalActionEntity", AppCatalog.MasterName, @"dbo", "AppConditionalAction", 19, 0);
 			this.AddElementFieldMapping("AppConditionalActionEntity", "ActionId", "ActionID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppConditionalActionEntity", "Name", "Name", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppConditionalActionEntity", "TransactionId", "TransactionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -557,7 +557,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppCountryEntity's mappings</summary>
 		private void InitAppCountryEntityMappings()
 		{
-			this.AddElementMapping("AppCountryEntity", @"AppMasterDB", @"dbo", "AppCountry", 15, 0);
+			this.AddElementMapping("AppCountryEntity", AppCatalog.MasterName, @"dbo", "AppCountry", 15, 0);
 			this.AddElementFieldMapping("AppCountryEntity", "CountryId", "CountryID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppCountryEntity", "Name", "Name", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppCountryEntity", "Descriptoin", "Descriptoin", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -578,7 +578,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppCurrencyEntity's mappings</summary>
 		private void InitAppCurrencyEntityMappings()
 		{
-			this.AddElementMapping("AppCurrencyEntity", @"AppMasterDB", @"dbo", "AppCurrency", 8, 0);
+			this.AddElementMapping("AppCurrencyEntity", AppCatalog.MasterName, @"dbo", "AppCurrency", 8, 0);
 			this.AddElementFieldMapping("AppCurrencyEntity", "Code", "Code", true, "NVarChar", 5, 0, 0, false, "", null, typeof(System.String), 0);
 			this.AddElementFieldMapping("AppCurrencyEntity", "Description", "Description", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppCurrencyEntity", "CurrencyId", "CurrencyID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 2);
@@ -592,7 +592,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppCurrentUserFavouriteFolderOrFileEntity's mappings</summary>
 		private void InitAppCurrentUserFavouriteFolderOrFileEntityMappings()
 		{
-			this.AddElementMapping("AppCurrentUserFavouriteFolderOrFileEntity", @"AppMasterDB", @"dbo", "AppCurrentUserFavouriteFolderOrFile", 9, 0);
+			this.AddElementMapping("AppCurrentUserFavouriteFolderOrFileEntity", AppCatalog.MasterName, @"dbo", "AppCurrentUserFavouriteFolderOrFile", 9, 0);
 			this.AddElementFieldMapping("AppCurrentUserFavouriteFolderOrFileEntity", "FavouriteFileId", "FavouriteFileID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppCurrentUserFavouriteFolderOrFileEntity", "CurrentUserId", "CurrentUserID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppCurrentUserFavouriteFolderOrFileEntity", "FiledId", "FiledID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -607,7 +607,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppDatabaseDiagramEntity's mappings</summary>
 		private void InitAppDatabaseDiagramEntityMappings()
 		{
-			this.AddElementMapping("AppDatabaseDiagramEntity", @"AppMasterDB", @"dbo", "AppDatabaseDiagram", 8, 0);
+			this.AddElementMapping("AppDatabaseDiagramEntity", AppCatalog.MasterName, @"dbo", "AppDatabaseDiagram", 8, 0);
 			this.AddElementFieldMapping("AppDatabaseDiagramEntity", "DiagramId", "DiagramID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppDatabaseDiagramEntity", "DiagramName", "DiagramName", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppDatabaseDiagramEntity", "Description", "Description", true, "NVarChar", 2000, 0, 0, false, "", null, typeof(System.String), 2);
@@ -621,7 +621,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppDatabaseDiagramItemEntity's mappings</summary>
 		private void InitAppDatabaseDiagramItemEntityMappings()
 		{
-			this.AddElementMapping("AppDatabaseDiagramItemEntity", @"AppMasterDB", @"dbo", "AppDatabaseDiagramItem", 14, 0);
+			this.AddElementMapping("AppDatabaseDiagramItemEntity", AppCatalog.MasterName, @"dbo", "AppDatabaseDiagramItem", 14, 0);
 			this.AddElementFieldMapping("AppDatabaseDiagramItemEntity", "DiagramItemId", "DiagramItemID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppDatabaseDiagramItemEntity", "DiagramId", "DiagramID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppDatabaseDiagramItemEntity", "Name", "Name", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -641,7 +641,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppDataSetEntity's mappings</summary>
 		private void InitAppDataSetEntityMappings()
 		{
-			this.AddElementMapping("AppDataSetEntity", @"AppMasterDB", @"dbo", "AppDataSet", 20, 0);
+			this.AddElementMapping("AppDataSetEntity", AppCatalog.MasterName, @"dbo", "AppDataSet", 20, 0);
 			this.AddElementFieldMapping("AppDataSetEntity", "DataSetId", "DataSetID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppDataSetEntity", "DataSourceFrom", "DataSourceFrom", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppDataSetEntity", "Name", "Name", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 2);
@@ -667,7 +667,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppDataSetParameterEntity's mappings</summary>
 		private void InitAppDataSetParameterEntityMappings()
 		{
-			this.AddElementMapping("AppDataSetParameterEntity", @"AppMasterDB", @"dbo", "AppDataSetParameter", 11, 0);
+			this.AddElementMapping("AppDataSetParameterEntity", AppCatalog.MasterName, @"dbo", "AppDataSetParameter", 11, 0);
 			this.AddElementFieldMapping("AppDataSetParameterEntity", "ParameterId", "ParameterID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppDataSetParameterEntity", "DataSetId", "DataSetID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppDataSetParameterEntity", "ParameterName", "ParameterName", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 2);
@@ -684,7 +684,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppDataSourceRegisterEntity's mappings</summary>
 		private void InitAppDataSourceRegisterEntityMappings()
 		{
-			this.AddElementMapping("AppDataSourceRegisterEntity", @"AppMasterDB", @"dbo", "AppDataSourceRegister", 15, 0);
+			this.AddElementMapping("AppDataSourceRegisterEntity", AppCatalog.MasterName, @"dbo", "AppDataSourceRegister", 15, 0);
 			this.AddElementFieldMapping("AppDataSourceRegisterEntity", "DataSourceId", "DataSourceID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppDataSourceRegisterEntity", "DataSourceName", "DataSourceName", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppDataSourceRegisterEntity", "Description", "Description", true, "NVarChar", 300, 0, 0, false, "", null, typeof(System.String), 2);
@@ -705,7 +705,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppDateSetDataExtractViewEntity's mappings</summary>
 		private void InitAppDateSetDataExtractViewEntityMappings()
 		{
-			this.AddElementMapping("AppDateSetDataExtractViewEntity", @"AppMasterDB", @"dbo", "AppDateSetDataExtractView", 11, 0);
+			this.AddElementMapping("AppDateSetDataExtractViewEntity", AppCatalog.MasterName, @"dbo", "AppDateSetDataExtractView", 11, 0);
 			this.AddElementFieldMapping("AppDateSetDataExtractViewEntity", "ExtractViewId", "ExtractViewID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppDateSetDataExtractViewEntity", "Description", "Description", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppDateSetDataExtractViewEntity", "DataSetId", "DataSetID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -722,7 +722,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppDesktopEntity's mappings</summary>
 		private void InitAppDesktopEntityMappings()
 		{
-			this.AddElementMapping("AppDesktopEntity", @"AppMasterDB", @"dbo", "AppDesktop", 15, 0);
+			this.AddElementMapping("AppDesktopEntity", AppCatalog.MasterName, @"dbo", "AppDesktop", 15, 0);
 			this.AddElementFieldMapping("AppDesktopEntity", "DesktopId", "DesktopID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppDesktopEntity", "DesktopName", "DesktopName", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppDesktopEntity", "Description", "Description", true, "NVarChar", 2000, 0, 0, false, "", null, typeof(System.String), 2);
@@ -743,7 +743,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppDesktopItemEntity's mappings</summary>
 		private void InitAppDesktopItemEntityMappings()
 		{
-			this.AddElementMapping("AppDesktopItemEntity", @"AppMasterDB", @"dbo", "AppDesktopItem", 18, 0);
+			this.AddElementMapping("AppDesktopItemEntity", AppCatalog.MasterName, @"dbo", "AppDesktopItem", 18, 0);
 			this.AddElementFieldMapping("AppDesktopItemEntity", "DesktopItemId", "DesktopItemID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppDesktopItemEntity", "DesktopId", "DesktopID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppDesktopItemEntity", "WidgetItemType", "WidgetItemType", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -767,7 +767,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppEmployeeEntity's mappings</summary>
 		private void InitAppEmployeeEntityMappings()
 		{
-			this.AddElementMapping("AppEmployeeEntity", @"AppMasterDB", @"dbo", "AppEmployee", 16, 0);
+			this.AddElementMapping("AppEmployeeEntity", AppCatalog.MasterName, @"dbo", "AppEmployee", 16, 0);
 			this.AddElementFieldMapping("AppEmployeeEntity", "UserId", "UserID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppEmployeeEntity", "HireDate", "HireDate", true, "DateTime", 0, 0, 0, false, "", null, typeof(System.DateTime), 1);
 			this.AddElementFieldMapping("AppEmployeeEntity", "VacationHours", "VacationHours", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -789,7 +789,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppEntityEnumValueEntity's mappings</summary>
 		private void InitAppEntityEnumValueEntityMappings()
 		{
-			this.AddElementMapping("AppEntityEnumValueEntity", @"AppMasterDB", @"dbo", "AppEntityEnumValue", 9, 0);
+			this.AddElementMapping("AppEntityEnumValueEntity", AppCatalog.MasterName, @"dbo", "AppEntityEnumValue", 9, 0);
 			this.AddElementFieldMapping("AppEntityEnumValueEntity", "EnumValueId", "EnumValueID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppEntityEnumValueEntity", "EntityInfoId", "EntityInfoID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppEntityEnumValueEntity", "EnumKey", "EnumKey", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -804,7 +804,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppEntityInfoEntity's mappings</summary>
 		private void InitAppEntityInfoEntityMappings()
 		{
-			this.AddElementMapping("AppEntityInfoEntity", @"AppMasterDB", @"dbo", "AppEntityInfo", 25, 0);
+			this.AddElementMapping("AppEntityInfoEntity", AppCatalog.MasterName, @"dbo", "AppEntityInfo", 25, 0);
 			this.AddElementFieldMapping("AppEntityInfoEntity", "EntityInfoId", "EntityInfoID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppEntityInfoEntity", "EntityCode", "EntityCode", false, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppEntityInfoEntity", "Description", "Description", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -835,7 +835,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppEntitySimpleListValueEntity's mappings</summary>
 		private void InitAppEntitySimpleListValueEntityMappings()
 		{
-			this.AddElementMapping("AppEntitySimpleListValueEntity", @"AppMasterDB", @"dbo", "AppEntitySimpleListValue", 11, 0);
+			this.AddElementMapping("AppEntitySimpleListValueEntity", AppCatalog.MasterName, @"dbo", "AppEntitySimpleListValue", 11, 0);
 			this.AddElementFieldMapping("AppEntitySimpleListValueEntity", "SimpleListValueId", "SimpleListValueID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppEntitySimpleListValueEntity", "EntityInfoId", "EntityInfoID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppEntitySimpleListValueEntity", "Sort", "Sort", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -852,7 +852,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppEsiteEntity's mappings</summary>
 		private void InitAppEsiteEntityMappings()
 		{
-			this.AddElementMapping("AppEsiteEntity", @"AppMasterDB", @"dbo", "AppEsite", 59, 0);
+			this.AddElementMapping("AppEsiteEntity", AppCatalog.MasterName, @"dbo", "AppEsite", 59, 0);
 			this.AddElementFieldMapping("AppEsiteEntity", "EsiteId", "EsiteID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppEsiteEntity", "Sort", "Sort", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppEsiteEntity", "Name", "Name", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -917,7 +917,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppEsiteCatalogueEntity's mappings</summary>
 		private void InitAppEsiteCatalogueEntityMappings()
 		{
-			this.AddElementMapping("AppEsiteCatalogueEntity", @"AppMasterDB", @"dbo", "AppEsiteCatalogue", 18, 0);
+			this.AddElementMapping("AppEsiteCatalogueEntity", AppCatalog.MasterName, @"dbo", "AppEsiteCatalogue", 18, 0);
 			this.AddElementFieldMapping("AppEsiteCatalogueEntity", "EsiteCatalogueId", "EsiteCatalogueID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppEsiteCatalogueEntity", "EsiteId", "EsiteID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppEsiteCatalogueEntity", "Sort", "Sort", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -941,7 +941,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppEsitePagesEntity's mappings</summary>
 		private void InitAppEsitePagesEntityMappings()
 		{
-			this.AddElementMapping("AppEsitePagesEntity", @"AppMasterDB", @"dbo", "AppESitePages", 25, 0);
+			this.AddElementMapping("AppEsitePagesEntity", AppCatalog.MasterName, @"dbo", "AppESitePages", 25, 0);
 			this.AddElementFieldMapping("AppEsitePagesEntity", "PageId", "PageID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppEsitePagesEntity", "EsiteId", "EsiteID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppEsitePagesEntity", "Title", "Title", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 2);
@@ -972,7 +972,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppExternalMethodRegisterEntity's mappings</summary>
 		private void InitAppExternalMethodRegisterEntityMappings()
 		{
-			this.AddElementMapping("AppExternalMethodRegisterEntity", @"AppMasterDB", @"dbo", "AppExternalMethodRegister", 11, 0);
+			this.AddElementMapping("AppExternalMethodRegisterEntity", AppCatalog.MasterName, @"dbo", "AppExternalMethodRegister", 11, 0);
 			this.AddElementFieldMapping("AppExternalMethodRegisterEntity", "MethodRegisterId", "MethodRegisterID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppExternalMethodRegisterEntity", "MethodDisplayName", "MethodDisplayName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppExternalMethodRegisterEntity", "AssemblyName", "AssemblyName", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -989,7 +989,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppFileEntity's mappings</summary>
 		private void InitAppFileEntityMappings()
 		{
-			this.AddElementMapping("AppFileEntity", @"AppMasterDB", @"dbo", "AppFile", 20, 0);
+			this.AddElementMapping("AppFileEntity", AppCatalog.MasterName, @"dbo", "AppFile", 20, 0);
 			this.AddElementFieldMapping("AppFileEntity", "FileId", "FileID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppFileEntity", "FileCode", "FileCode", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppFileEntity", "Description", "Description", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1015,7 +1015,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppFileOrFolderShareToOtherEntity's mappings</summary>
 		private void InitAppFileOrFolderShareToOtherEntityMappings()
 		{
-			this.AddElementMapping("AppFileOrFolderShareToOtherEntity", @"AppMasterDB", @"dbo", "AppFileOrFolderShareToOther", 11, 0);
+			this.AddElementMapping("AppFileOrFolderShareToOtherEntity", AppCatalog.MasterName, @"dbo", "AppFileOrFolderShareToOther", 11, 0);
 			this.AddElementFieldMapping("AppFileOrFolderShareToOtherEntity", "SharingId", "SharingID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppFileOrFolderShareToOtherEntity", "FolderId", "FolderID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppFileOrFolderShareToOtherEntity", "FileId", "FileID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1032,7 +1032,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppFormEntity's mappings</summary>
 		private void InitAppFormEntityMappings()
 		{
-			this.AddElementMapping("AppFormEntity", @"AppMasterDB", @"dbo", "AppForm", 18, 0);
+			this.AddElementMapping("AppFormEntity", AppCatalog.MasterName, @"dbo", "AppForm", 18, 0);
 			this.AddElementFieldMapping("AppFormEntity", "FormId", "FormID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppFormEntity", "Name", "Name", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppFormEntity", "Description", "Description", true, "NVarChar", 1000, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1056,7 +1056,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppFormGridLayoutItemBindFieldEntity's mappings</summary>
 		private void InitAppFormGridLayoutItemBindFieldEntityMappings()
 		{
-			this.AddElementMapping("AppFormGridLayoutItemBindFieldEntity", @"AppMasterDB", @"dbo", "AppFormGridLayoutItemBindField", 14, 0);
+			this.AddElementMapping("AppFormGridLayoutItemBindFieldEntity", AppCatalog.MasterName, @"dbo", "AppFormGridLayoutItemBindField", 14, 0);
 			this.AddElementFieldMapping("AppFormGridLayoutItemBindFieldEntity", "LayoutBindFieldId", "LayoutBindFieldID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppFormGridLayoutItemBindFieldEntity", "FormLayoutId", "FormLayoutID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppFormGridLayoutItemBindFieldEntity", "TransactionField", "TransactionField", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1076,7 +1076,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppFormGroupEntity's mappings</summary>
 		private void InitAppFormGroupEntityMappings()
 		{
-			this.AddElementMapping("AppFormGroupEntity", @"AppMasterDB", @"dbo", "AppFormGroup", 8, 0);
+			this.AddElementMapping("AppFormGroupEntity", AppCatalog.MasterName, @"dbo", "AppFormGroup", 8, 0);
 			this.AddElementFieldMapping("AppFormGroupEntity", "FormGroupId", "FormGroupID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppFormGroupEntity", "GroupName", "GroupName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppFormGroupEntity", "Description", "Description", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1090,7 +1090,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppFormGroupItemEntity's mappings</summary>
 		private void InitAppFormGroupItemEntityMappings()
 		{
-			this.AddElementMapping("AppFormGroupItemEntity", @"AppMasterDB", @"dbo", "AppFormGroupItem", 9, 0);
+			this.AddElementMapping("AppFormGroupItemEntity", AppCatalog.MasterName, @"dbo", "AppFormGroupItem", 9, 0);
 			this.AddElementFieldMapping("AppFormGroupItemEntity", "GroupItemId", "GroupItemID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppFormGroupItemEntity", "FromGroupId", "FromGroupID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppFormGroupItemEntity", "TransactionId", "FormID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1105,7 +1105,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppFormLayoutItemEntity's mappings</summary>
 		private void InitAppFormLayoutItemEntityMappings()
 		{
-			this.AddElementMapping("AppFormLayoutItemEntity", @"AppMasterDB", @"dbo", "AppFormLayoutItem", 24, 0);
+			this.AddElementMapping("AppFormLayoutItemEntity", AppCatalog.MasterName, @"dbo", "AppFormLayoutItem", 24, 0);
 			this.AddElementFieldMapping("AppFormLayoutItemEntity", "FormLayoutItemId", "FormLayoutItemID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppFormLayoutItemEntity", "FormId", "FormID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppFormLayoutItemEntity", "WidgetItemType", "WidgetItemType", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1135,7 +1135,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppFormLinkTargetEntity's mappings</summary>
 		private void InitAppFormLinkTargetEntityMappings()
 		{
-			this.AddElementMapping("AppFormLinkTargetEntity", @"AppMasterDB", @"dbo", "AppFormLinkTarget", 45, 0);
+			this.AddElementMapping("AppFormLinkTargetEntity", AppCatalog.MasterName, @"dbo", "AppFormLinkTarget", 45, 0);
 			this.AddElementFieldMapping("AppFormLinkTargetEntity", "LinkTargetId", "LinkTargetID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppFormLinkTargetEntity", "SearchViewId", "SearchViewID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppFormLinkTargetEntity", "TransactionUnitId", "TransactionUnitID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1186,7 +1186,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppIntergrationSettingEntity's mappings</summary>
 		private void InitAppIntergrationSettingEntityMappings()
 		{
-			this.AddElementMapping("AppIntergrationSettingEntity", @"AppMasterDB", @"dbo", "AppIntergrationSetting", 13, 0);
+			this.AddElementMapping("AppIntergrationSettingEntity", AppCatalog.MasterName, @"dbo", "AppIntergrationSetting", 13, 0);
 			this.AddElementFieldMapping("AppIntergrationSettingEntity", "IntergrationSettingId", "IntergrationSettingID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppIntergrationSettingEntity", "Name", "Name", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppIntergrationSettingEntity", "InternalCode", "InternalCode", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1205,7 +1205,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppIntergrationSettingParameterEntity's mappings</summary>
 		private void InitAppIntergrationSettingParameterEntityMappings()
 		{
-			this.AddElementMapping("AppIntergrationSettingParameterEntity", @"AppMasterDB", @"dbo", "AppIntergrationSettingParameter", 28, 0);
+			this.AddElementMapping("AppIntergrationSettingParameterEntity", AppCatalog.MasterName, @"dbo", "AppIntergrationSettingParameter", 28, 0);
 			this.AddElementFieldMapping("AppIntergrationSettingParameterEntity", "SettingParameterId", "SettingParameterID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppIntergrationSettingParameterEntity", "IntergrationSettingId", "IntergrationSettingID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppIntergrationSettingParameterEntity", "MappingInternalCode", "MappingInternalCode", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1239,7 +1239,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppItemBaseEntity's mappings</summary>
 		private void InitAppItemBaseEntityMappings()
 		{
-			this.AddElementMapping("AppItemBaseEntity", @"AppMasterDB", @"dbo", "AppItemBase", 13, 0);
+			this.AddElementMapping("AppItemBaseEntity", AppCatalog.MasterName, @"dbo", "AppItemBase", 13, 0);
 			this.AddElementFieldMapping("AppItemBaseEntity", "ItemBaseId", "ItemBaseID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppItemBaseEntity", "Code", "Code", false, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppItemBaseEntity", "Desc1", "Desc1", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1258,7 +1258,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppLanguageEntity's mappings</summary>
 		private void InitAppLanguageEntityMappings()
 		{
-			this.AddElementMapping("AppLanguageEntity", @"AppMasterDB", @"dbo", "AppLanguage", 11, 0);
+			this.AddElementMapping("AppLanguageEntity", AppCatalog.MasterName, @"dbo", "AppLanguage", 11, 0);
 			this.AddElementFieldMapping("AppLanguageEntity", "LanguageId", "LanguageID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppLanguageEntity", "Name", "Name", false, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppLanguageEntity", "Description", "Description", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1275,7 +1275,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppLanguageKeyEntity's mappings</summary>
 		private void InitAppLanguageKeyEntityMappings()
 		{
-			this.AddElementMapping("AppLanguageKeyEntity", @"AppMasterDB", @"dbo", "AppLanguageKey", 11, 0);
+			this.AddElementMapping("AppLanguageKeyEntity", AppCatalog.MasterName, @"dbo", "AppLanguageKey", 11, 0);
 			this.AddElementFieldMapping("AppLanguageKeyEntity", "LanguageKeyId", "LanguageKeyID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppLanguageKeyEntity", "ResourceKey", "ResourceKey", false, "NVarChar", 400, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppLanguageKeyEntity", "LanguageId", "LanguageID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1292,7 +1292,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppListMenuEntity's mappings</summary>
 		private void InitAppListMenuEntityMappings()
 		{
-			this.AddElementMapping("AppListMenuEntity", @"AppMasterDB", @"dbo", "AppListMenu", 22, 0);
+			this.AddElementMapping("AppListMenuEntity", AppCatalog.MasterName, @"dbo", "AppListMenu", 22, 0);
 			this.AddElementFieldMapping("AppListMenuEntity", "MenuId", "MenuID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppListMenuEntity", "ParentId", "ParentID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppListMenuEntity", "Name", "Name", false, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1320,7 +1320,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppLogTrackEntity's mappings</summary>
 		private void InitAppLogTrackEntityMappings()
 		{
-			this.AddElementMapping("AppLogTrackEntity", @"AppMasterDB", @"dbo", "AppLogTrack", 17, 0);
+			this.AddElementMapping("AppLogTrackEntity", AppCatalog.MasterName, @"dbo", "AppLogTrack", 17, 0);
 			this.AddElementFieldMapping("AppLogTrackEntity", "TrackId", "TrackID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppLogTrackEntity", "Catalogue", "Catalogue", true, "NVarChar", 4000, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppLogTrackEntity", "Description", "Description", true, "NVarChar", 4000, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1343,7 +1343,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppMessageEntity's mappings</summary>
 		private void InitAppMessageEntityMappings()
 		{
-			this.AddElementMapping("AppMessageEntity", @"AppMasterDB", @"dbo", "AppMessage", 28, 0);
+			this.AddElementMapping("AppMessageEntity", AppCatalog.MasterName, @"dbo", "AppMessage", 28, 0);
 			this.AddElementFieldMapping("AppMessageEntity", "MessageId", "MessageID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppMessageEntity", "Subject", "Subject", false, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppMessageEntity", "Message", "Message", true, "NVarChar", 2147483647, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1377,7 +1377,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppMessageDeletedEntity's mappings</summary>
 		private void InitAppMessageDeletedEntityMappings()
 		{
-			this.AddElementMapping("AppMessageDeletedEntity", @"AppMasterDB", @"dbo", "AppMessageDeleted", 9, 0);
+			this.AddElementMapping("AppMessageDeletedEntity", AppCatalog.MasterName, @"dbo", "AppMessageDeleted", 9, 0);
 			this.AddElementFieldMapping("AppMessageDeletedEntity", "DeleteMessageId", "DeleteMessageID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppMessageDeletedEntity", "MessageId", "MessageID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppMessageDeletedEntity", "SenderEmail", "SenderEmail", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1392,7 +1392,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppmessageNotificationSettingEntity's mappings</summary>
 		private void InitAppmessageNotificationSettingEntityMappings()
 		{
-			this.AddElementMapping("AppmessageNotificationSettingEntity", @"AppMasterDB", @"dbo", "APPMessageNotificationSetting", 16, 0);
+			this.AddElementMapping("AppmessageNotificationSettingEntity", AppCatalog.MasterName, @"dbo", "APPMessageNotificationSetting", 16, 0);
 			this.AddElementFieldMapping("AppmessageNotificationSettingEntity", "NotificationSettingId", "NotificationSettingID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppmessageNotificationSettingEntity", "TranscationId", "TranscationID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppmessageNotificationSettingEntity", "ProejctId", "ProejctID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1414,7 +1414,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppMessageUserReceivedEntity's mappings</summary>
 		private void InitAppMessageUserReceivedEntityMappings()
 		{
-			this.AddElementMapping("AppMessageUserReceivedEntity", @"AppMasterDB", @"dbo", "AppMessageUserReceived", 11, 0);
+			this.AddElementMapping("AppMessageUserReceivedEntity", AppCatalog.MasterName, @"dbo", "AppMessageUserReceived", 11, 0);
 			this.AddElementFieldMapping("AppMessageUserReceivedEntity", "MessageUserReceivedId", "MessageUserReceivedID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppMessageUserReceivedEntity", "MessageId", "MessageID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppMessageUserReceivedEntity", "ReadDate", "ReadDate", true, "DateTime", 0, 0, 0, false, "", null, typeof(System.DateTime), 2);
@@ -1431,7 +1431,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppModuleLibRegisterEntity's mappings</summary>
 		private void InitAppModuleLibRegisterEntityMappings()
 		{
-			this.AddElementMapping("AppModuleLibRegisterEntity", @"AppMasterDB", @"dbo", "AppModuleLibRegister", 8, 0);
+			this.AddElementMapping("AppModuleLibRegisterEntity", AppCatalog.MasterName, @"dbo", "AppModuleLibRegister", 8, 0);
 			this.AddElementFieldMapping("AppModuleLibRegisterEntity", "ModuleRegisterId", "ModuleRegisterID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppModuleLibRegisterEntity", "ModuleName", "ModuleName", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppModuleLibRegisterEntity", "FeatureDescption", "FeatureDescption", true, "NVarChar", 2000, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1445,7 +1445,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppPorjectWorkFlowTaskTimeSheetEntity's mappings</summary>
 		private void InitAppPorjectWorkFlowTaskTimeSheetEntityMappings()
 		{
-			this.AddElementMapping("AppPorjectWorkFlowTaskTimeSheetEntity", @"AppMasterDB", @"dbo", "AppPorjectWorkFlowTaskTimeSheet", 16, 0);
+			this.AddElementMapping("AppPorjectWorkFlowTaskTimeSheetEntity", AppCatalog.MasterName, @"dbo", "AppPorjectWorkFlowTaskTimeSheet", 16, 0);
 			this.AddElementFieldMapping("AppPorjectWorkFlowTaskTimeSheetEntity", "FlowTaskTimeSheetId", "FlowTaskTimeSheetID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppPorjectWorkFlowTaskTimeSheetEntity", "ProjectWorkFlowTaskId", "ProjectWorkFlowTaskID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppPorjectWorkFlowTaskTimeSheetEntity", "StartTime", "StartTime", true, "Time", 0, 0, 0, false, "", null, typeof(System.TimeSpan), 2);
@@ -1467,7 +1467,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectOrTaskTranscationEntity's mappings</summary>
 		private void InitAppProjectOrTaskTranscationEntityMappings()
 		{
-			this.AddElementMapping("AppProjectOrTaskTranscationEntity", @"AppMasterDB", @"dbo", "AppProjectOrTaskTranscation", 10, 0);
+			this.AddElementMapping("AppProjectOrTaskTranscationEntity", AppCatalog.MasterName, @"dbo", "AppProjectOrTaskTranscation", 10, 0);
 			this.AddElementFieldMapping("AppProjectOrTaskTranscationEntity", "ProejctTaskTranscationId", "ProejctTaskTranscationID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectOrTaskTranscationEntity", "ProejctId", "ProejctID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectOrTaskTranscationEntity", "ProjectTaskId", "ProjectTaskID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1483,7 +1483,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectOrWorkFlowEntity's mappings</summary>
 		private void InitAppProjectOrWorkFlowEntityMappings()
 		{
-			this.AddElementMapping("AppProjectOrWorkFlowEntity", @"AppMasterDB", @"dbo", "AppProjectOrWorkFlow", 51, 0);
+			this.AddElementMapping("AppProjectOrWorkFlowEntity", AppCatalog.MasterName, @"dbo", "AppProjectOrWorkFlow", 51, 0);
 			this.AddElementFieldMapping("AppProjectOrWorkFlowEntity", "ProjectId", "ProjectID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectOrWorkFlowEntity", "Name", "Name", false, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppProjectOrWorkFlowEntity", "Description", "Description", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1540,7 +1540,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectPerspectiveTaskEntity's mappings</summary>
 		private void InitAppProjectPerspectiveTaskEntityMappings()
 		{
-			this.AddElementMapping("AppProjectPerspectiveTaskEntity", @"AppMasterDB", @"dbo", "AppProjectPerspectiveTask", 11, 0);
+			this.AddElementMapping("AppProjectPerspectiveTaskEntity", AppCatalog.MasterName, @"dbo", "AppProjectPerspectiveTask", 11, 0);
 			this.AddElementFieldMapping("AppProjectPerspectiveTaskEntity", "PerspectiveTaskId", "PerspectiveTaskID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectPerspectiveTaskEntity", "PerspectiveSectionId", "PerspectiveSectionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectPerspectiveTaskEntity", "ProjectWorkFlowTaskId", "ProjectWorkFlowTaskID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1557,7 +1557,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectPerspectiveViewEntity's mappings</summary>
 		private void InitAppProjectPerspectiveViewEntityMappings()
 		{
-			this.AddElementMapping("AppProjectPerspectiveViewEntity", @"AppMasterDB", @"dbo", "AppProjectPerspectiveView", 10, 0);
+			this.AddElementMapping("AppProjectPerspectiveViewEntity", AppCatalog.MasterName, @"dbo", "AppProjectPerspectiveView", 10, 0);
 			this.AddElementFieldMapping("AppProjectPerspectiveViewEntity", "PerspectiveSectionId", "PerspectiveSectionID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectPerspectiveViewEntity", "ProjectId", "ProjectID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectPerspectiveViewEntity", "ViewSectionName", "ViewSectionName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1573,7 +1573,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectPortfolioEntity's mappings</summary>
 		private void InitAppProjectPortfolioEntityMappings()
 		{
-			this.AddElementMapping("AppProjectPortfolioEntity", @"AppMasterDB", @"dbo", "AppProjectPortfolio", 8, 0);
+			this.AddElementMapping("AppProjectPortfolioEntity", AppCatalog.MasterName, @"dbo", "AppProjectPortfolio", 8, 0);
 			this.AddElementFieldMapping("AppProjectPortfolioEntity", "PortfolioId", "PortfolioID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectPortfolioEntity", "PortfilioName", "PortfilioName", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppProjectPortfolioEntity", "Description", "Description", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1587,7 +1587,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectPortfolioBoardEntity's mappings</summary>
 		private void InitAppProjectPortfolioBoardEntityMappings()
 		{
-			this.AddElementMapping("AppProjectPortfolioBoardEntity", @"AppMasterDB", @"dbo", "AppProjectPortfolioBoard", 8, 0);
+			this.AddElementMapping("AppProjectPortfolioBoardEntity", AppCatalog.MasterName, @"dbo", "AppProjectPortfolioBoard", 8, 0);
 			this.AddElementFieldMapping("AppProjectPortfolioBoardEntity", "BoardItmeId", "BoardItmeID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectPortfolioBoardEntity", "PortfolioId", "PortfolioID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectPortfolioBoardEntity", "SummaryProjectId", "SummaryProjectID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1601,7 +1601,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectPrivacyEntity's mappings</summary>
 		private void InitAppProjectPrivacyEntityMappings()
 		{
-			this.AddElementMapping("AppProjectPrivacyEntity", @"AppMasterDB", @"dbo", "AppProjectPrivacy", 11, 0);
+			this.AddElementMapping("AppProjectPrivacyEntity", AppCatalog.MasterName, @"dbo", "AppProjectPrivacy", 11, 0);
 			this.AddElementFieldMapping("AppProjectPrivacyEntity", "ProvacyId", "ProvacyID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectPrivacyEntity", "ProjectId", "ProjectID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectPrivacyEntity", "UserId", "UserID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1618,7 +1618,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectPrivilegeLibraryEntity's mappings</summary>
 		private void InitAppProjectPrivilegeLibraryEntityMappings()
 		{
-			this.AddElementMapping("AppProjectPrivilegeLibraryEntity", @"AppMasterDB", @"dbo", "AppProjectPrivilegeLibrary", 8, 0);
+			this.AddElementMapping("AppProjectPrivilegeLibraryEntity", AppCatalog.MasterName, @"dbo", "AppProjectPrivilegeLibrary", 8, 0);
 			this.AddElementFieldMapping("AppProjectPrivilegeLibraryEntity", "ProjectPrivilegeId", "ProjectPrivilegeID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectPrivilegeLibraryEntity", "EmAppProjectPrivilegeCode", "EmAppProjectPrivilegeCode", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppProjectPrivilegeLibraryEntity", "Description", "Description", true, "NVarChar", 2000, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1632,7 +1632,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectRoleEntity's mappings</summary>
 		private void InitAppProjectRoleEntityMappings()
 		{
-			this.AddElementMapping("AppProjectRoleEntity", @"AppMasterDB", @"dbo", "AppProjectRole", 10, 0);
+			this.AddElementMapping("AppProjectRoleEntity", AppCatalog.MasterName, @"dbo", "AppProjectRole", 10, 0);
 			this.AddElementFieldMapping("AppProjectRoleEntity", "ProjectRoleId", "ProjectRoleID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectRoleEntity", "RoleName", "RoleName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppProjectRoleEntity", "Description", "Description", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1648,7 +1648,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectRolePrivilegeEntity's mappings</summary>
 		private void InitAppProjectRolePrivilegeEntityMappings()
 		{
-			this.AddElementMapping("AppProjectRolePrivilegeEntity", @"AppMasterDB", @"dbo", "AppProjectRolePrivilege", 9, 0);
+			this.AddElementMapping("AppProjectRolePrivilegeEntity", AppCatalog.MasterName, @"dbo", "AppProjectRolePrivilege", 9, 0);
 			this.AddElementFieldMapping("AppProjectRolePrivilegeEntity", "ProjectRoleActionId", "ProjectRoleActionID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectRolePrivilegeEntity", "ProjectRoleId", "ProjectRoleID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectRolePrivilegeEntity", "ProjectPrivilegeId", "ProjectPrivilegeID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1663,7 +1663,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectSnapshotEntity's mappings</summary>
 		private void InitAppProjectSnapshotEntityMappings()
 		{
-			this.AddElementMapping("AppProjectSnapshotEntity", @"AppMasterDB", @"dbo", "AppProjectSnapshot", 9, 0);
+			this.AddElementMapping("AppProjectSnapshotEntity", AppCatalog.MasterName, @"dbo", "AppProjectSnapshot", 9, 0);
 			this.AddElementFieldMapping("AppProjectSnapshotEntity", "ProjectSnapshotId", "ProjectSnapshotID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectSnapshotEntity", "ManProejctId", "ManProejctID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectSnapshotEntity", "SnapshotName", "SnapshotName", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1678,7 +1678,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectTaskCheckListEntity's mappings</summary>
 		private void InitAppProjectTaskCheckListEntityMappings()
 		{
-			this.AddElementMapping("AppProjectTaskCheckListEntity", @"AppMasterDB", @"dbo", "AppProjectTaskCheckList", 10, 0);
+			this.AddElementMapping("AppProjectTaskCheckListEntity", AppCatalog.MasterName, @"dbo", "AppProjectTaskCheckList", 10, 0);
 			this.AddElementFieldMapping("AppProjectTaskCheckListEntity", "TaskCheckListId", "TaskCheckListID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectTaskCheckListEntity", "ProjectTaskId", "ProjectTaskID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectTaskCheckListEntity", "CheckItemDesc", "CheckItemDesc", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1694,7 +1694,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectTaskExpenseEntity's mappings</summary>
 		private void InitAppProjectTaskExpenseEntityMappings()
 		{
-			this.AddElementMapping("AppProjectTaskExpenseEntity", @"AppMasterDB", @"dbo", "AppProjectTaskExpense", 11, 0);
+			this.AddElementMapping("AppProjectTaskExpenseEntity", AppCatalog.MasterName, @"dbo", "AppProjectTaskExpense", 11, 0);
 			this.AddElementFieldMapping("AppProjectTaskExpenseEntity", "TaskExpenseId", "TaskExpenseID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectTaskExpenseEntity", "ProjectTaskId", "ProjectTaskID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectTaskExpenseEntity", "Category", "Category", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1711,7 +1711,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectTaskPredecessorEntity's mappings</summary>
 		private void InitAppProjectTaskPredecessorEntityMappings()
 		{
-			this.AddElementMapping("AppProjectTaskPredecessorEntity", @"AppMasterDB", @"dbo", "AppProjectTaskPredecessor", 9, 0);
+			this.AddElementMapping("AppProjectTaskPredecessorEntity", AppCatalog.MasterName, @"dbo", "AppProjectTaskPredecessor", 9, 0);
 			this.AddElementFieldMapping("AppProjectTaskPredecessorEntity", "ProjectActivityPredecessorId", "ProjectActivityPredecessorID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectTaskPredecessorEntity", "ProjectWorkFlowTaskId", "ProjectWorkFlowTaskID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectTaskPredecessorEntity", "PredecessorId", "PredecessorID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1726,7 +1726,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectTaskResourceEntity's mappings</summary>
 		private void InitAppProjectTaskResourceEntityMappings()
 		{
-			this.AddElementMapping("AppProjectTaskResourceEntity", @"AppMasterDB", @"dbo", "AppProjectTaskResource", 10, 0);
+			this.AddElementMapping("AppProjectTaskResourceEntity", AppCatalog.MasterName, @"dbo", "AppProjectTaskResource", 10, 0);
 			this.AddElementFieldMapping("AppProjectTaskResourceEntity", "TaskResourceId", "TaskResourceID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectTaskResourceEntity", "ProjectWorkFlowTaskId", "ProjectWorkFlowTaskID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectTaskResourceEntity", "UserId", "UserID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1742,7 +1742,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectTaskResourcePlannedHoursEntity's mappings</summary>
 		private void InitAppProjectTaskResourcePlannedHoursEntityMappings()
 		{
-			this.AddElementMapping("AppProjectTaskResourcePlannedHoursEntity", @"AppMasterDB", @"dbo", "AppProjectTaskResourcePlannedHours", 11, 0);
+			this.AddElementMapping("AppProjectTaskResourcePlannedHoursEntity", AppCatalog.MasterName, @"dbo", "AppProjectTaskResourcePlannedHours", 11, 0);
 			this.AddElementFieldMapping("AppProjectTaskResourcePlannedHoursEntity", "PlannedWorkHourId", "PlannedWorkHourID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectTaskResourcePlannedHoursEntity", "TaskResourceId", "TaskResourceID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectTaskResourcePlannedHoursEntity", "DateId", "DateID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1759,7 +1759,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectTaskTagEntity's mappings</summary>
 		private void InitAppProjectTaskTagEntityMappings()
 		{
-			this.AddElementMapping("AppProjectTaskTagEntity", @"AppMasterDB", @"dbo", "AppProjectTaskTag", 8, 0);
+			this.AddElementMapping("AppProjectTaskTagEntity", AppCatalog.MasterName, @"dbo", "AppProjectTaskTag", 8, 0);
 			this.AddElementFieldMapping("AppProjectTaskTagEntity", "TaskTagId", "TaskTagID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectTaskTagEntity", "ProjectWorkFlowTaskId", "ProjectWorkFlowTaskID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectTaskTagEntity", "ScopeTagId", "ScopeTagID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1773,7 +1773,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectTaskTimeLogEntity's mappings</summary>
 		private void InitAppProjectTaskTimeLogEntityMappings()
 		{
-			this.AddElementMapping("AppProjectTaskTimeLogEntity", @"AppMasterDB", @"dbo", "AppProjectTaskTimeLog", 11, 0);
+			this.AddElementMapping("AppProjectTaskTimeLogEntity", AppCatalog.MasterName, @"dbo", "AppProjectTaskTimeLog", 11, 0);
 			this.AddElementFieldMapping("AppProjectTaskTimeLogEntity", "TaksTimeLogId", "TaksTimeLogID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectTaskTimeLogEntity", "ProjectTaskId", "ProjectTaskID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectTaskTimeLogEntity", "TeamMemberId", "TeamMemberID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1790,7 +1790,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectTeamEntity's mappings</summary>
 		private void InitAppProjectTeamEntityMappings()
 		{
-			this.AddElementMapping("AppProjectTeamEntity", @"AppMasterDB", @"dbo", "AppProjectTeam", 11, 0);
+			this.AddElementMapping("AppProjectTeamEntity", AppCatalog.MasterName, @"dbo", "AppProjectTeam", 11, 0);
 			this.AddElementFieldMapping("AppProjectTeamEntity", "ProejctTeamId", "ProejctTeamID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectTeamEntity", "TeamName", "TeamName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppProjectTeamEntity", "Description", "Description", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1807,7 +1807,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectTeamMemberEntity's mappings</summary>
 		private void InitAppProjectTeamMemberEntityMappings()
 		{
-			this.AddElementMapping("AppProjectTeamMemberEntity", @"AppMasterDB", @"dbo", "AppProjectTeamMember", 12, 0);
+			this.AddElementMapping("AppProjectTeamMemberEntity", AppCatalog.MasterName, @"dbo", "AppProjectTeamMember", 12, 0);
 			this.AddElementFieldMapping("AppProjectTeamMemberEntity", "TeamMemberId", "TeamMemberID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectTeamMemberEntity", "ProjectTeamId", "ProjectTeamID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectTeamMemberEntity", "ProjectId", "ProjectID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1825,7 +1825,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectTeamMemberRoleEntity's mappings</summary>
 		private void InitAppProjectTeamMemberRoleEntityMappings()
 		{
-			this.AddElementMapping("AppProjectTeamMemberRoleEntity", @"AppMasterDB", @"dbo", "AppProjectTeamMemberRole", 9, 0);
+			this.AddElementMapping("AppProjectTeamMemberRoleEntity", AppCatalog.MasterName, @"dbo", "AppProjectTeamMemberRole", 9, 0);
 			this.AddElementFieldMapping("AppProjectTeamMemberRoleEntity", "TeamMemberRoleId", "TeamMemberRoleID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectTeamMemberRoleEntity", "TeamMemberId", "TeamMemberID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectTeamMemberRoleEntity", "ProjectRoleId", "ProjectRoleID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1840,7 +1840,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectTemplateResourceEntity's mappings</summary>
 		private void InitAppProjectTemplateResourceEntityMappings()
 		{
-			this.AddElementMapping("AppProjectTemplateResourceEntity", @"AppMasterDB", @"dbo", "AppProjectTemplateResource", 9, 0);
+			this.AddElementMapping("AppProjectTemplateResourceEntity", AppCatalog.MasterName, @"dbo", "AppProjectTemplateResource", 9, 0);
 			this.AddElementFieldMapping("AppProjectTemplateResourceEntity", "TemplateResouceId", "TemplateResouceID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectTemplateResourceEntity", "ProejctId", "ProejctID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectTemplateResourceEntity", "ResourceName", "ResourceName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 2);
@@ -1855,7 +1855,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectWorkFlowActionEntity's mappings</summary>
 		private void InitAppProjectWorkFlowActionEntityMappings()
 		{
-			this.AddElementMapping("AppProjectWorkFlowActionEntity", @"AppMasterDB", @"dbo", "AppProjectWorkFlowAction", 44, 0);
+			this.AddElementMapping("AppProjectWorkFlowActionEntity", AppCatalog.MasterName, @"dbo", "AppProjectWorkFlowAction", 44, 0);
 			this.AddElementFieldMapping("AppProjectWorkFlowActionEntity", "WorkFlowActionId", "WorkFlowActionID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectWorkFlowActionEntity", "WorkFlowConditionId", "WorkFlowConditionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectWorkFlowActionEntity", "CommandTransactionId", "CommandTransactionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1905,7 +1905,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectWorkFlowConditionEntity's mappings</summary>
 		private void InitAppProjectWorkFlowConditionEntityMappings()
 		{
-			this.AddElementMapping("AppProjectWorkFlowConditionEntity", @"AppMasterDB", @"dbo", "AppProjectWorkFlowCondition", 18, 0);
+			this.AddElementMapping("AppProjectWorkFlowConditionEntity", AppCatalog.MasterName, @"dbo", "AppProjectWorkFlowCondition", 18, 0);
 			this.AddElementFieldMapping("AppProjectWorkFlowConditionEntity", "WorkFlowConditionId", "WorkFlowConditionID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectWorkFlowConditionEntity", "ProjectWorkFlowTaskId", "ProjectWorkFlowTaskID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectWorkFlowConditionEntity", "ProjectId", "ProjectID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -1929,7 +1929,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppProjectWorkFlowTaskEntity's mappings</summary>
 		private void InitAppProjectWorkFlowTaskEntityMappings()
 		{
-			this.AddElementMapping("AppProjectWorkFlowTaskEntity", @"AppMasterDB", @"dbo", "AppProjectWorkFlowTask", 66, 0);
+			this.AddElementMapping("AppProjectWorkFlowTaskEntity", AppCatalog.MasterName, @"dbo", "AppProjectWorkFlowTask", 66, 0);
 			this.AddElementFieldMapping("AppProjectWorkFlowTaskEntity", "ProjectWorkFlowTaskId", "ProjectWorkFlowTaskID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppProjectWorkFlowTaskEntity", "ProjectSectionId", "ProjectSectionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppProjectWorkFlowTaskEntity", "ProjectId", "ProjectID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2001,7 +2001,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppReportEntity's mappings</summary>
 		private void InitAppReportEntityMappings()
 		{
-			this.AddElementMapping("AppReportEntity", @"AppMasterDB", @"dbo", "AppReport", 13, 0);
+			this.AddElementMapping("AppReportEntity", AppCatalog.MasterName, @"dbo", "AppReport", 13, 0);
 			this.AddElementFieldMapping("AppReportEntity", "ReportId", "ReportID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppReportEntity", "DataSourceId", "DataSourceID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppReportEntity", "ReportName", "ReportName", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2020,7 +2020,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppRouteStateEntity's mappings</summary>
 		private void InitAppRouteStateEntityMappings()
 		{
-			this.AddElementMapping("AppRouteStateEntity", @"AppMasterDB", @"dbo", "AppRouteState", 11, 0);
+			this.AddElementMapping("AppRouteStateEntity", AppCatalog.MasterName, @"dbo", "AppRouteState", 11, 0);
 			this.AddElementFieldMapping("AppRouteStateEntity", "RouteStateId", "RouteStateID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppRouteStateEntity", "StateCode", "StateCode", true, "NVarChar", 150, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppRouteStateEntity", "PageRelativeUrl", "PageRelativeUrl", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2037,7 +2037,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSearchEntity's mappings</summary>
 		private void InitAppSearchEntityMappings()
 		{
-			this.AddElementMapping("AppSearchEntity", @"AppMasterDB", @"dbo", "AppSearch", 23, 0);
+			this.AddElementMapping("AppSearchEntity", AppCatalog.MasterName, @"dbo", "AppSearch", 23, 0);
 			this.AddElementFieldMapping("AppSearchEntity", "SearchId", "SearchID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSearchEntity", "Name", "Name", false, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppSearchEntity", "Description", "Description", true, "NVarChar", 250, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2066,7 +2066,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSearchFieldEntity's mappings</summary>
 		private void InitAppSearchFieldEntityMappings()
 		{
-			this.AddElementMapping("AppSearchFieldEntity", @"AppMasterDB", @"dbo", "AppSearchField", 43, 0);
+			this.AddElementMapping("AppSearchFieldEntity", AppCatalog.MasterName, @"dbo", "AppSearchField", 43, 0);
 			this.AddElementFieldMapping("AppSearchFieldEntity", "SearchFielDid", "SearchFieldID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSearchFieldEntity", "SearchId", "SearchID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSearchFieldEntity", "Sort", "Sort", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2115,7 +2115,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSearchParameterEntity's mappings</summary>
 		private void InitAppSearchParameterEntityMappings()
 		{
-			this.AddElementMapping("AppSearchParameterEntity", @"AppMasterDB", @"dbo", "AppSearchParameter", 10, 0);
+			this.AddElementMapping("AppSearchParameterEntity", AppCatalog.MasterName, @"dbo", "AppSearchParameter", 10, 0);
 			this.AddElementFieldMapping("AppSearchParameterEntity", "SearchparameterId", "SearchparameterID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSearchParameterEntity", "ParameterId", "ParameterID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSearchParameterEntity", "SearchFieldId", "SearchFieldID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2131,7 +2131,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSearchSavedEntity's mappings</summary>
 		private void InitAppSearchSavedEntityMappings()
 		{
-			this.AddElementMapping("AppSearchSavedEntity", @"AppMasterDB", @"dbo", "AppSearchSaved", 14, 0);
+			this.AddElementMapping("AppSearchSavedEntity", AppCatalog.MasterName, @"dbo", "AppSearchSaved", 14, 0);
 			this.AddElementFieldMapping("AppSearchSavedEntity", "SearchSavedId", "SearchSavedID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSearchSavedEntity", "SearchId", "SearchID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSearchSavedEntity", "SavedSearchName", "SavedSearchName", false, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2151,7 +2151,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSearchSavedValueEntity's mappings</summary>
 		private void InitAppSearchSavedValueEntityMappings()
 		{
-			this.AddElementMapping("AppSearchSavedValueEntity", @"AppMasterDB", @"dbo", "AppSearchSavedValue", 10, 0);
+			this.AddElementMapping("AppSearchSavedValueEntity", AppCatalog.MasterName, @"dbo", "AppSearchSavedValue", 10, 0);
 			this.AddElementFieldMapping("AppSearchSavedValueEntity", "SearchSavedValueId", "SearchSavedValueID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSearchSavedValueEntity", "SearchSavedId", "SearchSavedID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSearchSavedValueEntity", "SearchFieldId", "SearchFieldID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2167,7 +2167,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSearchViewEntity's mappings</summary>
 		private void InitAppSearchViewEntityMappings()
 		{
-			this.AddElementMapping("AppSearchViewEntity", @"AppMasterDB", @"dbo", "AppSearchView", 49, 0);
+			this.AddElementMapping("AppSearchViewEntity", AppCatalog.MasterName, @"dbo", "AppSearchView", 49, 0);
 			this.AddElementFieldMapping("AppSearchViewEntity", "SearchViewId", "SearchViewID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSearchViewEntity", "Name", "Name", false, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppSearchViewEntity", "Description", "Description", true, "NVarChar", 2500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2222,7 +2222,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSearchViewFieldEntity's mappings</summary>
 		private void InitAppSearchViewFieldEntityMappings()
 		{
-			this.AddElementMapping("AppSearchViewFieldEntity", @"AppMasterDB", @"dbo", "AppSearchViewField", 46, 0);
+			this.AddElementMapping("AppSearchViewFieldEntity", AppCatalog.MasterName, @"dbo", "AppSearchViewField", 46, 0);
 			this.AddElementFieldMapping("AppSearchViewFieldEntity", "SearchViewFieldId", "SearchViewFieldID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSearchViewFieldEntity", "SearchViewId", "SearchViewID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSearchViewFieldEntity", "IsVisible", "IsVisible", false, "Bit", 0, 0, 0, false, "", null, typeof(System.Boolean), 2);
@@ -2274,7 +2274,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSearchViewReportEntity's mappings</summary>
 		private void InitAppSearchViewReportEntityMappings()
 		{
-			this.AddElementMapping("AppSearchViewReportEntity", @"AppMasterDB", @"dbo", "AppSearchViewReport", 9, 0);
+			this.AddElementMapping("AppSearchViewReportEntity", AppCatalog.MasterName, @"dbo", "AppSearchViewReport", 9, 0);
 			this.AddElementFieldMapping("AppSearchViewReportEntity", "SearchViewReportId", "SearchViewReportID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSearchViewReportEntity", "SearchViewId", "SearchViewID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSearchViewReportEntity", "ReportId", "ReportID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2289,7 +2289,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSearchViewReportParamterMappingEntity's mappings</summary>
 		private void InitAppSearchViewReportParamterMappingEntityMappings()
 		{
-			this.AddElementMapping("AppSearchViewReportParamterMappingEntity", @"AppMasterDB", @"dbo", "AppSearchViewReportParamterMapping", 9, 0);
+			this.AddElementMapping("AppSearchViewReportParamterMappingEntity", AppCatalog.MasterName, @"dbo", "AppSearchViewReportParamterMapping", 9, 0);
 			this.AddElementFieldMapping("AppSearchViewReportParamterMappingEntity", "ParamterMappingId", "ParamterMappingID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSearchViewReportParamterMappingEntity", "SearchViewReportId", "SearchViewReportID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSearchViewReportParamterMappingEntity", "SearchViewFieldId", "SearchViewFieldID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2304,7 +2304,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityEntityActionEntity's mappings</summary>
 		private void InitAppSecurityEntityActionEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityEntityActionEntity", @"AppMasterDB", @"dbo", "AppSecurityEntityAction", 12, 0);
+			this.AddElementMapping("AppSecurityEntityActionEntity", AppCatalog.MasterName, @"dbo", "AppSecurityEntityAction", 12, 0);
 			this.AddElementFieldMapping("AppSecurityEntityActionEntity", "EntityActionId", "EntityActionID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityEntityActionEntity", "ActionCode", "ActionCode", false, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppSecurityEntityActionEntity", "Description", "Description", true, "NVarChar", 150, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2322,7 +2322,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityGroupEntity's mappings</summary>
 		private void InitAppSecurityGroupEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityGroupEntity", @"AppMasterDB", @"dbo", "AppSecurityGroup", 17, 0);
+			this.AddElementMapping("AppSecurityGroupEntity", AppCatalog.MasterName, @"dbo", "AppSecurityGroup", 17, 0);
 			this.AddElementFieldMapping("AppSecurityGroupEntity", "GroupId", "GroupID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityGroupEntity", "GroupName", "GroupName", false, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppSecurityGroupEntity", "Description", "Description", true, "NVarChar", 250, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2345,7 +2345,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityGroupMemberEntity's mappings</summary>
 		private void InitAppSecurityGroupMemberEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityGroupMemberEntity", @"AppMasterDB", @"dbo", "AppSecurityGroupMember", 9, 0);
+			this.AddElementMapping("AppSecurityGroupMemberEntity", AppCatalog.MasterName, @"dbo", "AppSecurityGroupMember", 9, 0);
 			this.AddElementFieldMapping("AppSecurityGroupMemberEntity", "RoleMemberId", "RoleMemberID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityGroupMemberEntity", "GroupId", "GroupID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSecurityGroupMemberEntity", "UserId", "UserID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2360,7 +2360,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityLoginAuditorEntity's mappings</summary>
 		private void InitAppSecurityLoginAuditorEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityLoginAuditorEntity", @"AppMasterDB", @"dbo", "AppSecurityLoginAuditor", 11, 0);
+			this.AddElementMapping("AppSecurityLoginAuditorEntity", AppCatalog.MasterName, @"dbo", "AppSecurityLoginAuditor", 11, 0);
 			this.AddElementFieldMapping("AppSecurityLoginAuditorEntity", "LogId", "LogID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityLoginAuditorEntity", "LoginName", "LoginName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppSecurityLoginAuditorEntity", "Password", "Password", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2377,7 +2377,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityRegDomainEntity's mappings</summary>
 		private void InitAppSecurityRegDomainEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityRegDomainEntity", @"AppMasterDB", @"dbo", "AppSecurityRegDomain", 11, 0);
+			this.AddElementMapping("AppSecurityRegDomainEntity", AppCatalog.MasterName, @"dbo", "AppSecurityRegDomain", 11, 0);
 			this.AddElementFieldMapping("AppSecurityRegDomainEntity", "DomainId", "DomainID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityRegDomainEntity", "DomainCode", "DomainCode", false, "NVarChar", 30, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppSecurityRegDomainEntity", "DomainType", "DomainType", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2394,7 +2394,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityRegDomainListMenuEntity's mappings</summary>
 		private void InitAppSecurityRegDomainListMenuEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityRegDomainListMenuEntity", @"AppMasterDB", @"dbo", "AppSecurityRegDomainListMenu", 10, 0);
+			this.AddElementMapping("AppSecurityRegDomainListMenuEntity", AppCatalog.MasterName, @"dbo", "AppSecurityRegDomainListMenu", 10, 0);
 			this.AddElementFieldMapping("AppSecurityRegDomainListMenuEntity", "DomainMenuId", "DomainMenuID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityRegDomainListMenuEntity", "MenuId", "MenuID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSecurityRegDomainListMenuEntity", "DomainId", "DomainID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2410,7 +2410,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecuritySysObjGroupUserEntity's mappings</summary>
 		private void InitAppSecuritySysObjGroupUserEntityMappings()
 		{
-			this.AddElementMapping("AppSecuritySysObjGroupUserEntity", @"AppMasterDB", @"dbo", "AppSecuritySysObjGroupUser", 31, 0);
+			this.AddElementMapping("AppSecuritySysObjGroupUserEntity", AppCatalog.MasterName, @"dbo", "AppSecuritySysObjGroupUser", 31, 0);
 			this.AddElementFieldMapping("AppSecuritySysObjGroupUserEntity", "SecurityRightId", "SecurityRightID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecuritySysObjGroupUserEntity", "GroupId", "GroupID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSecuritySysObjGroupUserEntity", "UserId", "UserID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2447,7 +2447,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityTransactionActionEntity's mappings</summary>
 		private void InitAppSecurityTransactionActionEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityTransactionActionEntity", @"AppMasterDB", @"dbo", "AppSecurityTransactionAction", 11, 0);
+			this.AddElementMapping("AppSecurityTransactionActionEntity", AppCatalog.MasterName, @"dbo", "AppSecurityTransactionAction", 11, 0);
 			this.AddElementFieldMapping("AppSecurityTransactionActionEntity", "TransactionActionId", "TransactionActionID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityTransactionActionEntity", "Name", "Name", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppSecurityTransactionActionEntity", "Description", "Description", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2464,7 +2464,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityTransactionActionResourceEntity's mappings</summary>
 		private void InitAppSecurityTransactionActionResourceEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityTransactionActionResourceEntity", @"AppMasterDB", @"dbo", "AppSecurityTransactionActionResource", 9, 0);
+			this.AddElementMapping("AppSecurityTransactionActionResourceEntity", AppCatalog.MasterName, @"dbo", "AppSecurityTransactionActionResource", 9, 0);
 			this.AddElementFieldMapping("AppSecurityTransactionActionResourceEntity", "AppFormActionResourceId", "AppTransactionActionResourceID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityTransactionActionResourceEntity", "TransactionActionId", "TransactionActionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSecurityTransactionActionResourceEntity", "GroupId", "GroupID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2479,7 +2479,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityUserEntity's mappings</summary>
 		private void InitAppSecurityUserEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityUserEntity", @"AppMasterDB", @"dbo", "AppSecurityUser", 38, 0);
+			this.AddElementMapping("AppSecurityUserEntity", AppCatalog.MasterName, @"dbo", "AppSecurityUser", 38, 0);
 			this.AddElementFieldMapping("AppSecurityUserEntity", "UserId", "UserID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityUserEntity", "LoginName", "LoginName", false, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppSecurityUserEntity", "UserName", "UserName", false, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2523,7 +2523,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityUserContactEntity's mappings</summary>
 		private void InitAppSecurityUserContactEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityUserContactEntity", @"AppMasterDB", @"dbo", "AppSecurityUserContact", 12, 0);
+			this.AddElementMapping("AppSecurityUserContactEntity", AppCatalog.MasterName, @"dbo", "AppSecurityUserContact", 12, 0);
 			this.AddElementFieldMapping("AppSecurityUserContactEntity", "ContactId", "ContactID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityUserContactEntity", "UserId", "UserID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSecurityUserContactEntity", "ContactType", "ContactType", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2541,7 +2541,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityUserInvitationEntity's mappings</summary>
 		private void InitAppSecurityUserInvitationEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityUserInvitationEntity", @"AppMasterDB", @"dbo", "AppSecurityUserInvitation", 12, 0);
+			this.AddElementMapping("AppSecurityUserInvitationEntity", AppCatalog.MasterName, @"dbo", "AppSecurityUserInvitation", 12, 0);
 			this.AddElementFieldMapping("AppSecurityUserInvitationEntity", "InvitationId", "InvitationID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityUserInvitationEntity", "InvitingUserId", "InvitingUserID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSecurityUserInvitationEntity", "InvitingOrgId", "InvitingOrgID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2559,7 +2559,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityUserListMenuEntity's mappings</summary>
 		private void InitAppSecurityUserListMenuEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityUserListMenuEntity", @"AppMasterDB", @"dbo", "AppSecurityUserListMenu", 9, 0);
+			this.AddElementMapping("AppSecurityUserListMenuEntity", AppCatalog.MasterName, @"dbo", "AppSecurityUserListMenu", 9, 0);
 			this.AddElementFieldMapping("AppSecurityUserListMenuEntity", "UserMenuId", "UserMenuID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityUserListMenuEntity", "UserId", "UserID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSecurityUserListMenuEntity", "GroupId", "GroupID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2574,7 +2574,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityUserRolePrevilegeEntity's mappings</summary>
 		private void InitAppSecurityUserRolePrevilegeEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityUserRolePrevilegeEntity", @"AppMasterDB", @"dbo", "AppSecurityUserRolePrevilege", 9, 0);
+			this.AddElementMapping("AppSecurityUserRolePrevilegeEntity", AppCatalog.MasterName, @"dbo", "AppSecurityUserRolePrevilege", 9, 0);
 			this.AddElementFieldMapping("AppSecurityUserRolePrevilegeEntity", "UserPrevilegeId", "UserPrevilegeID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityUserRolePrevilegeEntity", "UserId", "UserID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSecurityUserRolePrevilegeEntity", "RoleId", "RoleID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2589,7 +2589,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSecurityUserSessionEntity's mappings</summary>
 		private void InitAppSecurityUserSessionEntityMappings()
 		{
-			this.AddElementMapping("AppSecurityUserSessionEntity", @"AppMasterDB", @"dbo", "AppSecurityUserSession", 12, 0);
+			this.AddElementMapping("AppSecurityUserSessionEntity", AppCatalog.MasterName, @"dbo", "AppSecurityUserSession", 12, 0);
 			this.AddElementFieldMapping("AppSecurityUserSessionEntity", "UserSessionId", "UserSessionID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSecurityUserSessionEntity", "UserId", "UserID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSecurityUserSessionEntity", "ExpirationDate", "ExpirationDate", false, "DateTime", 0, 0, 0, false, "", null, typeof(System.DateTime), 2);
@@ -2607,7 +2607,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSefolderEntity's mappings</summary>
 		private void InitAppSefolderEntityMappings()
 		{
-			this.AddElementMapping("AppSefolderEntity", @"AppMasterDB", @"dbo", "AppSEFolder", 14, 0);
+			this.AddElementMapping("AppSefolderEntity", AppCatalog.MasterName, @"dbo", "AppSEFolder", 14, 0);
 			this.AddElementFieldMapping("AppSefolderEntity", "FolderId", "FolderID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSefolderEntity", "FolderType", "FolderType", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSefolderEntity", "Name", "Name", false, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2627,7 +2627,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSefolderResourceEntity's mappings</summary>
 		private void InitAppSefolderResourceEntityMappings()
 		{
-			this.AddElementMapping("AppSefolderResourceEntity", @"AppMasterDB", @"dbo", "AppSEFolderResource", 12, 0);
+			this.AddElementMapping("AppSefolderResourceEntity", AppCatalog.MasterName, @"dbo", "AppSEFolderResource", 12, 0);
 			this.AddElementFieldMapping("AppSefolderResourceEntity", "FolderResourceId", "FolderResourceID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSefolderResourceEntity", "UserId", "UserID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSefolderResourceEntity", "RoleId", "RoleID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2645,7 +2645,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSetupEntity's mappings</summary>
 		private void InitAppSetupEntityMappings()
 		{
-			this.AddElementMapping("AppSetupEntity", @"AppMasterDB", @"dbo", "AppSetup", 12, 0);
+			this.AddElementMapping("AppSetupEntity", AppCatalog.MasterName, @"dbo", "AppSetup", 12, 0);
 			this.AddElementFieldMapping("AppSetupEntity", "SetupId", "SetupID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSetupEntity", "SetupCode", "setupCode", false, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppSetupEntity", "SetupValue", "SetupValue", false, "NVarChar", 2147483647, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2663,7 +2663,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppSysLabelLanguageEntity's mappings</summary>
 		private void InitAppSysLabelLanguageEntityMappings()
 		{
-			this.AddElementMapping("AppSysLabelLanguageEntity", @"AppMasterDB", @"dbo", "AppSysLabelLanguage", 19, 0);
+			this.AddElementMapping("AppSysLabelLanguageEntity", AppCatalog.MasterName, @"dbo", "AppSysLabelLanguage", 19, 0);
 			this.AddElementFieldMapping("AppSysLabelLanguageEntity", "SysLableLanguageId", "SysLableLanguageID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppSysLabelLanguageEntity", "LanguageId", "LanguageID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppSysLabelLanguageEntity", "MenuId", "MenuID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2688,7 +2688,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionEntity's mappings</summary>
 		private void InitAppTransactionEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionEntity", @"AppMasterDB", @"dbo", "AppTransaction", 44, 0);
+			this.AddElementMapping("AppTransactionEntity", AppCatalog.MasterName, @"dbo", "AppTransaction", 44, 0);
 			this.AddElementFieldMapping("AppTransactionEntity", "TransactionId", "TransactionID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionEntity", "DataSourceFrom", "DataSourceFrom", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionEntity", "TransactionName", "TransactionName", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2738,7 +2738,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionDataLoadEntity's mappings</summary>
 		private void InitAppTransactionDataLoadEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionDataLoadEntity", @"AppMasterDB", @"dbo", "AppTransactionDataLoad", 14, 0);
+			this.AddElementMapping("AppTransactionDataLoadEntity", AppCatalog.MasterName, @"dbo", "AppTransactionDataLoad", 14, 0);
 			this.AddElementFieldMapping("AppTransactionDataLoadEntity", "DataLoadId", "DataLoadID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionDataLoadEntity", "DataSetId", "DataSetID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionDataLoadEntity", "TransactionUnitId", "TransactionUnitID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2758,7 +2758,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionDataTransferSettingEntity's mappings</summary>
 		private void InitAppTransactionDataTransferSettingEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionDataTransferSettingEntity", @"AppMasterDB", @"dbo", "AppTransactionDataTransferSetting", 11, 0);
+			this.AddElementMapping("AppTransactionDataTransferSettingEntity", AppCatalog.MasterName, @"dbo", "AppTransactionDataTransferSetting", 11, 0);
 			this.AddElementFieldMapping("AppTransactionDataTransferSettingEntity", "DataTransferSettingId", "DataTransferSettingID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionDataTransferSettingEntity", "TransferTypeId", "TransferTypeID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionDataTransferSettingEntity", "TransactionId", "TransactionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2775,7 +2775,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionFieldEntity's mappings</summary>
 		private void InitAppTransactionFieldEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionFieldEntity", @"AppMasterDB", @"dbo", "AppTransactionField", 79, 0);
+			this.AddElementMapping("AppTransactionFieldEntity", AppCatalog.MasterName, @"dbo", "AppTransactionField", 79, 0);
 			this.AddElementFieldMapping("AppTransactionFieldEntity", "TransactionFieldId", "TransactionFieldID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionFieldEntity", "TransactionUnitId", "TransactionUnitID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionFieldEntity", "DisplayName", "DisplayName", false, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2860,7 +2860,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionFieldAggFunctionEntity's mappings</summary>
 		private void InitAppTransactionFieldAggFunctionEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionFieldAggFunctionEntity", @"AppMasterDB", @"dbo", "AppTransactionFieldAggFunction", 8, 0);
+			this.AddElementMapping("AppTransactionFieldAggFunctionEntity", AppCatalog.MasterName, @"dbo", "AppTransactionFieldAggFunction", 8, 0);
 			this.AddElementFieldMapping("AppTransactionFieldAggFunctionEntity", "FieldAggFunctionId", "FieldAggFunctionID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionFieldAggFunctionEntity", "AggregationFunctionType", "AggregationFunctionType", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionFieldAggFunctionEntity", "TransactionFieldId", "TransactionFieldID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2874,7 +2874,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionGroupEntity's mappings</summary>
 		private void InitAppTransactionGroupEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionGroupEntity", @"AppMasterDB", @"dbo", "AppTransactionGroup", 13, 0);
+			this.AddElementMapping("AppTransactionGroupEntity", AppCatalog.MasterName, @"dbo", "AppTransactionGroup", 13, 0);
 			this.AddElementFieldMapping("AppTransactionGroupEntity", "TransactionGroupId", "TransactionGroupID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionGroupEntity", "AssotmentnavigationId", "AssotmentnavigationID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionGroupEntity", "GroupName", "GroupName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2893,7 +2893,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionGroupItemEntity's mappings</summary>
 		private void InitAppTransactionGroupItemEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionGroupItemEntity", @"AppMasterDB", @"dbo", "AppTransactionGroupItem", 12, 0);
+			this.AddElementMapping("AppTransactionGroupItemEntity", AppCatalog.MasterName, @"dbo", "AppTransactionGroupItem", 12, 0);
 			this.AddElementFieldMapping("AppTransactionGroupItemEntity", "GroupItemId", "GroupItemID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionGroupItemEntity", "TransactionGroupId", "TransactionGroupID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionGroupItemEntity", "TransactionId", "TransactionItemID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2911,7 +2911,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionGroupSessionEntity's mappings</summary>
 		private void InitAppTransactionGroupSessionEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionGroupSessionEntity", @"AppMasterDB", @"dbo", "AppTransactionGroupSession", 10, 0);
+			this.AddElementMapping("AppTransactionGroupSessionEntity", AppCatalog.MasterName, @"dbo", "AppTransactionGroupSession", 10, 0);
 			this.AddElementFieldMapping("AppTransactionGroupSessionEntity", "TransactionGroupSessionId", "TransactionGroupSessionID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionGroupSessionEntity", "TransactionGroupId", "TransactionGroupID", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionGroupSessionEntity", "SessionGroupName", "SessionGroupName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2927,7 +2927,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionItemEntity's mappings</summary>
 		private void InitAppTransactionItemEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionItemEntity", @"AppMasterDB", @"dbo", "AppTransactionItem", 11, 0);
+			this.AddElementMapping("AppTransactionItemEntity", AppCatalog.MasterName, @"dbo", "AppTransactionItem", 11, 0);
 			this.AddElementFieldMapping("AppTransactionItemEntity", "AppTransactionItemId", "AppTransactionItemID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionItemEntity", "TransactionId", "TransactionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionItemEntity", "TransactionItemName", "TransactionItemName", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -2944,7 +2944,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionNavigationEntity's mappings</summary>
 		private void InitAppTransactionNavigationEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionNavigationEntity", @"AppMasterDB", @"dbo", "AppTransactionNavigation", 10, 0);
+			this.AddElementMapping("AppTransactionNavigationEntity", AppCatalog.MasterName, @"dbo", "AppTransactionNavigation", 10, 0);
 			this.AddElementFieldMapping("AppTransactionNavigationEntity", "TransNavigationId", "TransNavigationID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionNavigationEntity", "TransactionId", "TransactionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionNavigationEntity", "QuickSearchId", "QuickSearchID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2960,7 +2960,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionPostProcessEntity's mappings</summary>
 		private void InitAppTransactionPostProcessEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionPostProcessEntity", @"AppMasterDB", @"dbo", "AppTransactionPostProcess", 14, 0);
+			this.AddElementMapping("AppTransactionPostProcessEntity", AppCatalog.MasterName, @"dbo", "AppTransactionPostProcess", 14, 0);
 			this.AddElementFieldMapping("AppTransactionPostProcessEntity", "PostProcessId", "PostProcessID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionPostProcessEntity", "Name", "Name", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppTransactionPostProcessEntity", "TransactionId", "TransactionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -2980,7 +2980,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionSaveAsMappingEntity's mappings</summary>
 		private void InitAppTransactionSaveAsMappingEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionSaveAsMappingEntity", @"AppMasterDB", @"dbo", "AppTransactionSaveAsMapping", 14, 0);
+			this.AddElementMapping("AppTransactionSaveAsMappingEntity", AppCatalog.MasterName, @"dbo", "AppTransactionSaveAsMapping", 14, 0);
 			this.AddElementFieldMapping("AppTransactionSaveAsMappingEntity", "MappingId", "MappingID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionSaveAsMappingEntity", "DataTransferSettingId", "DataTransferSettingID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionSaveAsMappingEntity", "Name", "Name", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -3000,7 +3000,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionUnitEntity's mappings</summary>
 		private void InitAppTransactionUnitEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionUnitEntity", @"AppMasterDB", @"dbo", "AppTransactionUnit", 35, 0);
+			this.AddElementMapping("AppTransactionUnitEntity", AppCatalog.MasterName, @"dbo", "AppTransactionUnit", 35, 0);
 			this.AddElementFieldMapping("AppTransactionUnitEntity", "TransactionUnitId", "TransactionUnitID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionUnitEntity", "TransactionId", "TransactionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionUnitEntity", "UnitDisplayName", "UnitDisplayName", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -3041,7 +3041,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionUnitDeleteFlowEntity's mappings</summary>
 		private void InitAppTransactionUnitDeleteFlowEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionUnitDeleteFlowEntity", @"AppMasterDB", @"dbo", "AppTransactionUnitDeleteFlow", 17, 0);
+			this.AddElementMapping("AppTransactionUnitDeleteFlowEntity", AppCatalog.MasterName, @"dbo", "AppTransactionUnitDeleteFlow", 17, 0);
 			this.AddElementFieldMapping("AppTransactionUnitDeleteFlowEntity", "DeleteFlowId", "DeleteFlowID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionUnitDeleteFlowEntity", "TransactionUnitId", "TransactionUnitID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionUnitDeleteFlowEntity", "RelativeTableName", "RelativeTableName", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -3064,7 +3064,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionUnitExtendFieldValueEntity's mappings</summary>
 		private void InitAppTransactionUnitExtendFieldValueEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionUnitExtendFieldValueEntity", @"AppMasterDB", @"dbo", "AppTransactionUnitExtendFieldValue", 10, 0);
+			this.AddElementMapping("AppTransactionUnitExtendFieldValueEntity", AppCatalog.MasterName, @"dbo", "AppTransactionUnitExtendFieldValue", 10, 0);
 			this.AddElementFieldMapping("AppTransactionUnitExtendFieldValueEntity", "UnitExtendFieldValueId", "UnitExtendFieldValueID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionUnitExtendFieldValueEntity", "TransactionUnitId", "TransactionUnitID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionUnitExtendFieldValueEntity", "UnitExtendFiledId", "UnitExtendFiledID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3080,7 +3080,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionUnitFormulaEntity's mappings</summary>
 		private void InitAppTransactionUnitFormulaEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionUnitFormulaEntity", @"AppMasterDB", @"dbo", "AppTransactionUnitFormula", 21, 0);
+			this.AddElementMapping("AppTransactionUnitFormulaEntity", AppCatalog.MasterName, @"dbo", "AppTransactionUnitFormula", 21, 0);
 			this.AddElementFieldMapping("AppTransactionUnitFormulaEntity", "TransactionUnitFormulaId", "TransactionUnitFormulaID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionUnitFormulaEntity", "TransactionUnitId", "TransactionUnitID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionUnitFormulaEntity", "CaculationFlowSort", "CaculationFlowSort", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3107,7 +3107,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionUnitLinkedSearchEntity's mappings</summary>
 		private void InitAppTransactionUnitLinkedSearchEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionUnitLinkedSearchEntity", @"AppMasterDB", @"dbo", "AppTransactionUnitLinkedSearch", 28, 0);
+			this.AddElementMapping("AppTransactionUnitLinkedSearchEntity", AppCatalog.MasterName, @"dbo", "AppTransactionUnitLinkedSearch", 28, 0);
 			this.AddElementFieldMapping("AppTransactionUnitLinkedSearchEntity", "TransactionUnitLinkedSearchId", "TransactionUnitLinkedSearchId", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionUnitLinkedSearchEntity", "TransactionUnitId", "TransactionUnitId", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionUnitLinkedSearchEntity", "SearchId", "SearchId", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3141,7 +3141,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionUnitSearchFieldMappingEntity's mappings</summary>
 		private void InitAppTransactionUnitSearchFieldMappingEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionUnitSearchFieldMappingEntity", @"AppMasterDB", @"dbo", "AppTransactionUnitSearchFieldMapping", 11, 0);
+			this.AddElementMapping("AppTransactionUnitSearchFieldMappingEntity", AppCatalog.MasterName, @"dbo", "AppTransactionUnitSearchFieldMapping", 11, 0);
 			this.AddElementFieldMapping("AppTransactionUnitSearchFieldMappingEntity", "TransactionUnitSearchFieldMappingId", "TransactionUnitSearchFieldMappingId", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionUnitSearchFieldMappingEntity", "TransactionUnitLinkedSearchId", "TransactionUnitLinkedSearchId", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionUnitSearchFieldMappingEntity", "TransactionFieldId", "TransactionFieldId", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3158,7 +3158,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransactionUnitSearchViewFieldMappingEntity's mappings</summary>
 		private void InitAppTransactionUnitSearchViewFieldMappingEntityMappings()
 		{
-			this.AddElementMapping("AppTransactionUnitSearchViewFieldMappingEntity", @"AppMasterDB", @"dbo", "AppTransactionUnitSearchViewFieldMapping", 13, 0);
+			this.AddElementMapping("AppTransactionUnitSearchViewFieldMappingEntity", AppCatalog.MasterName, @"dbo", "AppTransactionUnitSearchViewFieldMapping", 13, 0);
 			this.AddElementFieldMapping("AppTransactionUnitSearchViewFieldMappingEntity", "TransactionUnitSearchViewFieldMappingId", "TransactionUnitSearchViewFieldMappingId", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransactionUnitSearchViewFieldMappingEntity", "TransactionUnitLinkedSearchId", "TransactionUnitLinkedSearchId", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransactionUnitSearchViewFieldMappingEntity", "TransactionFieldId", "TransactionFieldId", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3177,7 +3177,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTransAuditTrailLogEntity's mappings</summary>
 		private void InitAppTransAuditTrailLogEntityMappings()
 		{
-			this.AddElementMapping("AppTransAuditTrailLogEntity", @"AppMasterDB", @"dbo", "AppTransAuditTrailLog", 17, 0);
+			this.AddElementMapping("AppTransAuditTrailLogEntity", AppCatalog.MasterName, @"dbo", "AppTransAuditTrailLog", 17, 0);
 			this.AddElementFieldMapping("AppTransAuditTrailLogEntity", "AuditTrailLogId", "AuditTrailLogID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTransAuditTrailLogEntity", "TransactionId", "TransactionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTransAuditTrailLogEntity", "RootValueId", "RootValueID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3200,7 +3200,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTranscationDataLoadFieldMappingEntity's mappings</summary>
 		private void InitAppTranscationDataLoadFieldMappingEntityMappings()
 		{
-			this.AddElementMapping("AppTranscationDataLoadFieldMappingEntity", @"AppMasterDB", @"dbo", "AppTranscationDataLoadFieldMapping", 11, 0);
+			this.AddElementMapping("AppTranscationDataLoadFieldMappingEntity", AppCatalog.MasterName, @"dbo", "AppTranscationDataLoadFieldMapping", 11, 0);
 			this.AddElementFieldMapping("AppTranscationDataLoadFieldMappingEntity", "FieldMappingId", "FieldMappingID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTranscationDataLoadFieldMappingEntity", "DataLoadId", "DataLoadID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTranscationDataLoadFieldMappingEntity", "TransactionFieldId", "TransactionFieldID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3217,7 +3217,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTranscationReportEntity's mappings</summary>
 		private void InitAppTranscationReportEntityMappings()
 		{
-			this.AddElementMapping("AppTranscationReportEntity", @"AppMasterDB", @"dbo", "AppTranscationReport", 9, 0);
+			this.AddElementMapping("AppTranscationReportEntity", AppCatalog.MasterName, @"dbo", "AppTranscationReport", 9, 0);
 			this.AddElementFieldMapping("AppTranscationReportEntity", "TransctionReportId", "TransctionReportID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTranscationReportEntity", "TranscationId", "TranscationID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTranscationReportEntity", "ReportId", "ReportID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3232,7 +3232,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTrasactionSnapShotEntity's mappings</summary>
 		private void InitAppTrasactionSnapShotEntityMappings()
 		{
-			this.AddElementMapping("AppTrasactionSnapShotEntity", @"AppMasterDB", @"dbo", "AppTrasactionSnapShot", 14, 0);
+			this.AddElementMapping("AppTrasactionSnapShotEntity", AppCatalog.MasterName, @"dbo", "AppTrasactionSnapShot", 14, 0);
 			this.AddElementFieldMapping("AppTrasactionSnapShotEntity", "TrasactionSnapShotId", "TrasactionSnapShotID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTrasactionSnapShotEntity", "TransactionId", "TransactionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTrasactionSnapShotEntity", "RootValueId", "RootValueID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3252,7 +3252,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppTrascationRecycleBinEntity's mappings</summary>
 		private void InitAppTrascationRecycleBinEntityMappings()
 		{
-			this.AddElementMapping("AppTrascationRecycleBinEntity", @"AppMasterDB", @"dbo", "AppTrascationRecycleBin", 8, 0);
+			this.AddElementMapping("AppTrascationRecycleBinEntity", AppCatalog.MasterName, @"dbo", "AppTrascationRecycleBin", 8, 0);
 			this.AddElementFieldMapping("AppTrascationRecycleBinEntity", "RecycleBinId", "RecycleBinID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppTrascationRecycleBinEntity", "TranscationId", "TranscationID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppTrascationRecycleBinEntity", "RootKeyValueId", "RootKeyValueID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3266,7 +3266,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppUserAppointmentEntity's mappings</summary>
 		private void InitAppUserAppointmentEntityMappings()
 		{
-			this.AddElementMapping("AppUserAppointmentEntity", @"AppMasterDB", @"dbo", "AppUserAppointment", 17, 0);
+			this.AddElementMapping("AppUserAppointmentEntity", AppCatalog.MasterName, @"dbo", "AppUserAppointment", 17, 0);
 			this.AddElementFieldMapping("AppUserAppointmentEntity", "UserAppointmentId", "UserAppointmentId", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppUserAppointmentEntity", "UserId", "UserId", false, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppUserAppointmentEntity", "Subject", "Subject", true, "NVarChar", 300, 0, 0, false, "", null, typeof(System.String), 2);
@@ -3289,7 +3289,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppUserMessgeFollowupEntity's mappings</summary>
 		private void InitAppUserMessgeFollowupEntityMappings()
 		{
-			this.AddElementMapping("AppUserMessgeFollowupEntity", @"AppMasterDB", @"dbo", "AppUserMessgeFollowup", 13, 0);
+			this.AddElementMapping("AppUserMessgeFollowupEntity", AppCatalog.MasterName, @"dbo", "AppUserMessgeFollowup", 13, 0);
 			this.AddElementFieldMapping("AppUserMessgeFollowupEntity", "MessageFollowupId", "MessageFollowupID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppUserMessgeFollowupEntity", "UserId", "UserID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppUserMessgeFollowupEntity", "TransactionId", "TransactionID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3308,7 +3308,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppUserSkillEntity's mappings</summary>
 		private void InitAppUserSkillEntityMappings()
 		{
-			this.AddElementMapping("AppUserSkillEntity", @"AppMasterDB", @"dbo", "AppUserSkill", 8, 0);
+			this.AddElementMapping("AppUserSkillEntity", AppCatalog.MasterName, @"dbo", "AppUserSkill", 8, 0);
 			this.AddElementFieldMapping("AppUserSkillEntity", "UserSkillId", "UserSkillID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppUserSkillEntity", "SkillItemId", "SkillItemID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppUserSkillEntity", "UserId", "UserID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3322,7 +3322,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppUserSkillListEntity's mappings</summary>
 		private void InitAppUserSkillListEntityMappings()
 		{
-			this.AddElementMapping("AppUserSkillListEntity", @"AppMasterDB", @"dbo", "AppUserSkillList", 10, 0);
+			this.AddElementMapping("AppUserSkillListEntity", AppCatalog.MasterName, @"dbo", "AppUserSkillList", 10, 0);
 			this.AddElementFieldMapping("AppUserSkillListEntity", "SkillItemId", "SkillItemID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppUserSkillListEntity", "SkillName", "SkillName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppUserSkillListEntity", "Description", "Description", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -3338,7 +3338,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppVersionEditionModuleEntity's mappings</summary>
 		private void InitAppVersionEditionModuleEntityMappings()
 		{
-			this.AddElementMapping("AppVersionEditionModuleEntity", @"AppMasterDB", @"dbo", "AppVersionEditionModule", 8, 0);
+			this.AddElementMapping("AppVersionEditionModuleEntity", AppCatalog.MasterName, @"dbo", "AppVersionEditionModule", 8, 0);
 			this.AddElementFieldMapping("AppVersionEditionModuleEntity", "EditionModuleItemId", "EditionModuleItemID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppVersionEditionModuleEntity", "MenuId", "MenuID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppVersionEditionModuleEntity", "EmApplicationVersionEdition", "EmApplicationVersionEdition", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3352,7 +3352,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppViewFiledSearchFiledMappingEntity's mappings</summary>
 		private void InitAppViewFiledSearchFiledMappingEntityMappings()
 		{
-			this.AddElementMapping("AppViewFiledSearchFiledMappingEntity", @"AppMasterDB", @"dbo", "AppViewFiledSearchFiledMapping", 10, 0);
+			this.AddElementMapping("AppViewFiledSearchFiledMappingEntity", AppCatalog.MasterName, @"dbo", "AppViewFiledSearchFiledMapping", 10, 0);
 			this.AddElementFieldMapping("AppViewFiledSearchFiledMappingEntity", "MappingId", "MappingID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppViewFiledSearchFiledMappingEntity", "SearchViewId", "SearchViewID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppViewFiledSearchFiledMappingEntity", "SearchViewFiledId", "SearchViewFiledID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3368,7 +3368,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppViewLinkedSeaechOrUrlEntity's mappings</summary>
 		private void InitAppViewLinkedSeaechOrUrlEntityMappings()
 		{
-			this.AddElementMapping("AppViewLinkedSeaechOrUrlEntity", @"AppMasterDB", @"dbo", "AppViewLinkedSeaechOrUrl", 25, 0);
+			this.AddElementMapping("AppViewLinkedSeaechOrUrlEntity", AppCatalog.MasterName, @"dbo", "AppViewLinkedSeaechOrUrl", 25, 0);
 			this.AddElementFieldMapping("AppViewLinkedSeaechOrUrlEntity", "SearchViewLinkSearchId", "SearchViewLinkSearchID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppViewLinkedSeaechOrUrlEntity", "SearchViewId", "SearchViewID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppViewLinkedSeaechOrUrlEntity", "LinkTargetUrlOrRouteCode", "LinkTargetUrlOrRouteCode", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -3399,7 +3399,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppWebApiConfigEntity's mappings</summary>
 		private void InitAppWebApiConfigEntityMappings()
 		{
-			this.AddElementMapping("AppWebApiConfigEntity", @"AppMasterDB", @"dbo", "AppWebApiConfig", 13, 0);
+			this.AddElementMapping("AppWebApiConfigEntity", AppCatalog.MasterName, @"dbo", "AppWebApiConfig", 13, 0);
 			this.AddElementFieldMapping("AppWebApiConfigEntity", "WebApiConfigId", "WebApiConfigID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppWebApiConfigEntity", "WebApiName", "WebApiName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppWebApiConfigEntity", "Description", "Description", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -3418,7 +3418,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppWebApiParamsHeaderSettigEntity's mappings</summary>
 		private void InitAppWebApiParamsHeaderSettigEntityMappings()
 		{
-			this.AddElementMapping("AppWebApiParamsHeaderSettigEntity", @"AppMasterDB", @"dbo", "AppWebApiParamsHeaderSettig", 10, 0);
+			this.AddElementMapping("AppWebApiParamsHeaderSettigEntity", AppCatalog.MasterName, @"dbo", "AppWebApiParamsHeaderSettig", 10, 0);
 			this.AddElementFieldMapping("AppWebApiParamsHeaderSettigEntity", "ParamHeaderId", "ParamHeaderID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppWebApiParamsHeaderSettigEntity", "WebApiConfigId", "WebApiConfigID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppWebApiParamsHeaderSettigEntity", "KeyValueType", "KeyValueType", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 2);
@@ -3434,7 +3434,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppWebApiProviderEntity's mappings</summary>
 		private void InitAppWebApiProviderEntityMappings()
 		{
-			this.AddElementMapping("AppWebApiProviderEntity", @"AppMasterDB", @"dbo", "AppWebApiProvider", 11, 0);
+			this.AddElementMapping("AppWebApiProviderEntity", AppCatalog.MasterName, @"dbo", "AppWebApiProvider", 11, 0);
 			this.AddElementFieldMapping("AppWebApiProviderEntity", "WebApiPorviderId", "WebApiPorviderID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppWebApiProviderEntity", "ProviderName", "ProviderName", true, "NVarChar", 100, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppWebApiProviderEntity", "ApiKey", "ApiKey", true, "NVarChar", 200, 0, 0, false, "", null, typeof(System.String), 2);
@@ -3451,7 +3451,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppWorkflowEntity's mappings</summary>
 		private void InitAppWorkflowEntityMappings()
 		{
-			this.AddElementMapping("AppWorkflowEntity", @"AppMasterDB", @"dbo", "AppWorkflow", 9, 0);
+			this.AddElementMapping("AppWorkflowEntity", AppCatalog.MasterName, @"dbo", "AppWorkflow", 9, 0);
 			this.AddElementFieldMapping("AppWorkflowEntity", "WorkflowId", "WorkflowID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppWorkflowEntity", "Name", "Name", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppWorkflowEntity", "Description", "Description", true, "NVarChar", 2000, 0, 0, false, "", null, typeof(System.String), 2);
@@ -3466,7 +3466,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppWorkflowLibActionEntity's mappings</summary>
 		private void InitAppWorkflowLibActionEntityMappings()
 		{
-			this.AddElementMapping("AppWorkflowLibActionEntity", @"AppMasterDB", @"dbo", "AppWorkflowLibAction", 24, 0);
+			this.AddElementMapping("AppWorkflowLibActionEntity", AppCatalog.MasterName, @"dbo", "AppWorkflowLibAction", 24, 0);
 			this.AddElementFieldMapping("AppWorkflowLibActionEntity", "WorkflowAtionId", "WorkflowAtionID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppWorkflowLibActionEntity", "Name", "Name", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 1);
 			this.AddElementFieldMapping("AppWorkflowLibActionEntity", "Description", "Description", true, "NVarChar", 500, 0, 0, false, "", null, typeof(System.String), 2);
@@ -3496,7 +3496,7 @@ namespace APP.LBL.DatabaseSpecific
 		/// <summary>Inits AppWorkFlowStepEntity's mappings</summary>
 		private void InitAppWorkFlowStepEntityMappings()
 		{
-			this.AddElementMapping("AppWorkFlowStepEntity", @"AppMasterDB", @"dbo", "AppWorkFlowStep", 16, 0);
+			this.AddElementMapping("AppWorkFlowStepEntity", AppCatalog.MasterName, @"dbo", "AppWorkFlowStep", 16, 0);
 			this.AddElementFieldMapping("AppWorkFlowStepEntity", "WorkflowStepId", "WorkflowStepID", false, "Int", 0, 10, 0, true, "SCOPE_IDENTITY()", null, typeof(System.Int32), 0);
 			this.AddElementFieldMapping("AppWorkFlowStepEntity", "WorkflowId", "WorkflowID", true, "Int", 0, 10, 0, false, "", null, typeof(System.Int32), 1);
 			this.AddElementFieldMapping("AppWorkFlowStepEntity", "StepCode", "StepCode", true, "NVarChar", 50, 0, 0, false, "", null, typeof(System.String), 2);

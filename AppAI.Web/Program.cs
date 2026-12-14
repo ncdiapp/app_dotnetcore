@@ -241,6 +241,10 @@ try
     // Bridge ConfigurationManager.AppSettings → IConfiguration for APP.BL / APP.Framework on .NET 10
     AppConfig.SetConfiguration(app.Configuration);
 
+    // The entity mappings point at one database name: AppMasterDB for hosted installs, the name in the
+    // connection string for a single-database (self-hosted) install. Must run before the first query.
+    App.BL.MasterDbBootstrapBL.ApplyMasterCatalogName();
+
     // LLBLGen 5.x — register SqlClient DbProviderFactory and master connection string.
     // On .NET Core the provider factory is no longer auto-discovered from machine.config;
     // it must be registered explicitly, otherwise ObtainDbProviderFactoryInfo throws.

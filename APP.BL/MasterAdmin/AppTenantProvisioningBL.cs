@@ -361,11 +361,11 @@ namespace App.BL
             }
         }
 
-        // Copies the tenant's own AppDataSourceRegister row from AppMasterDB into the tenant DB
+        // Copies the tenant's own AppDataSourceRegister row from the master database into the tenant DB
         // so that FK_*_AppDataSourceRegister constraints are satisfied when we repoint DataSourceFrom.
         private static void RegisterTenantDataSourceInTenantDb(string tenantConnStr, int newDataSourceId)
         {
-            const string sql = @"
+            var sql = @"
                 IF NOT EXISTS (SELECT 1 FROM [dbo].[AppDataSourceRegister] WHERE DataSourceId = @id)
                 BEGIN
                     SET IDENTITY_INSERT [dbo].[AppDataSourceRegister] ON;
@@ -375,10 +375,10 @@ namespace App.BL
                     SELECT
                          DataSourceId, DataSourceName, DataSourceOwnerCompanyId,
                          ConnectionString, DatabaseName, DataSourceType, IsCompanyMasterDb
-                    FROM [AppMasterDB].[dbo].[AppDataSourceRegister]
+                    FROM [{MASTER_DB}].[dbo].[AppDataSourceRegister]
                     WHERE DataSourceId = @id;
                     SET IDENTITY_INSERT [dbo].[AppDataSourceRegister] OFF;
-                END";
+                END".Replace("{MASTER_DB}", AppCatalog.MasterName.Replace("]", "]]"));
 
             using (var conn = new SqlConnection(tenantConnStr))
             {

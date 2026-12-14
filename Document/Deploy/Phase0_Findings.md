@@ -12,13 +12,15 @@ Method: static code review plus live tests on a throwaway SQL Server LocalDB ins
 | Can config come from environment variables? | **Yes.** `ConnectionStrings__AppMasterDBConnectionString` and `AppConnectionStringEncryptionKey` overrode the shipped values. |
 | Does SQL integrated security work? | **Yes** for the master connection (tested with `Integrated Security=true`). Not tested through an encrypted `AppDataSourceRegister` entry. |
 | Do all tenant migrations run on a blank database? | **Yes.** 103 of 103 applied with no errors, in a database named `AppMasterDB`. |
-| Can the single database have any name? | **No.** It must be named `AppMasterDB` (F1) unless code changes. |
+| Can the single database have any name? | **Yes since 2026-12-13.** Originally no (F1); now configurable, see the note under F1. |
 | Is `AuditDb` used? | **No.** Dead config (F4). |
 | Is the master overlap only three language tables? | **No.** I was wrong earlier: it is nine tables (F2). |
 
 ## Findings
 
-### F1. The master database must be named `AppMasterDB`
+### F1. The master database must be named `AppMasterDB` (superseded: now configurable)
+
+> **Update 2026-12-13:** the 149 generated mappings now read `AppCatalog.MasterName` instead of the literal; `SingleDatabase` mode sets it from the connection string at startup, `SplitDatabase` keeps `AppMasterDB`. Verified on LocalDB with a database named `Acme_AppAI`: install, company creation, login, tenant and master queries, backup and restore. The text below is the original finding.
 Every LLBLGen entity is mapped to catalog `AppMasterDB` (`LLBL/DatabaseSpecific/PersistenceInfoProvider.cs`). Tenant adapters rewrite the catalog with `CatalogNameOverwrites`, but master queries use `new DataAccessAdapter(AppMasterDBConnectionString)` with no rewrite. Live proof: pointing the app at a database that lacked the table produced `Invalid object name 'AppMasterDB.dbo.AppDataSourceRegister'`.
 
 Consequence for Package A: name the single database `AppMasterDB` (no code change, the tenant rewrite becomes a no-op), or add a default overwrite in the `DataAccessAdapter` partial class so any name works. Recommendation: fixed name `AppMasterDB` for v1; a configurable name is a later improvement. This supersedes the plan's "database name is configurable" line.

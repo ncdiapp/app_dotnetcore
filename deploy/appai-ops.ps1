@@ -15,6 +15,9 @@ function Unprotect-Value([string]$v) {
 }
 # Settings with every protected value opened (never write this object to disk unprotected).
 function Read-Settings { Get-Content $SettingsFile -Raw | ConvertFrom-Json }
+# The database name is the Initial Catalog of the connection string (it is chosen once, by init -DatabaseName).
+function Get-DatabaseName([string]$conn) { (New-Object System.Data.SqlClient.SqlConnectionStringBuilder($conn)).InitialCatalog }
+function Format-SqlName([string]$name) { '[' + $name.Replace(']', ']]') + ']' }
 function Get-PlainConnectionString($settings) { Unprotect-Value $settings.ConnectionStrings.AppMasterDBConnectionString }
 function Get-PlainEncryptionKey($settings) { Unprotect-Value $settings.AppConnectionStringEncryptionKey }
 function Write-ProtectedSettings($settings) {
@@ -110,9 +113,10 @@ function Invoke-Backup {
     if (-not $PSCmdlet.ShouldProcess($dir, 'back up database, files and secrets')) { return }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
-    $bak = Join-Path $sqlDir 'AppMasterDB.bak'
-    Write-Step 'Backing up database AppMasterDB (this can take a while)'
-    [void](Invoke-Sql (Get-MasterOnlyConnection $conn) "BACKUP DATABASE [AppMasterDB] TO DISK = @p WITH INIT, CHECKSUM, FORMAT" @{ p = $bak })
+    $db = Get-DatabaseName $conn
+    $bak = Join-Path $sqlDir "$db.bak"
+    Write-Step "Backing up database $db (this can take a while)"
+    [void](Invoke-Sql (Get-MasterOnlyConnection $conn) "BACKUP DATABASE $(Format-SqlName $db) TO DISK = @p WITH INIT, CHECKSUM, FORMAT" @{ p = $bak })
     if ($sqlDir -ne $dir) { Write-Step "Database backup file is on the SQL Server machine: $bak" }
 
     $folders = foreach ($n in 'FileRepository', 'AgentPlugins') { $p = Join-Path $state.dataRoot $n; if (Test-Path $p) { $p } }
@@ -132,33 +136,34 @@ function Invoke-Backup {
     return $dir
 }
 
-# Restores AppMasterDB from a .bak. $relocate: put files in this server's default folders (new server);
+# Restores the AppAI database (named in the connection string) from a .bak. $relocate: put files in this server's default folders (new server);
 # otherwise keep the file locations of the existing database (rollback on the same server).
 function Restore-MasterDatabase([string]$conn, [string]$bak, [bool]$relocate) {
     $m = Get-MasterOnlyConnection $conn
+    $db = Get-DatabaseName $conn; $q = Format-SqlName $db
     $with = 'REPLACE'
     if ($relocate) {
         $files = Invoke-Sql $m 'RESTORE FILELISTONLY FROM DISK = @p' @{ p = $bak }
         $paths = Invoke-Sql $m "SELECT CAST(SERVERPROPERTY('InstanceDefaultDataPath') AS nvarchar(512)) d, CAST(SERVERPROPERTY('InstanceDefaultLogPath') AS nvarchar(512)) l"
         $moves = ($files.Rows | ForEach-Object {
             $dest = if ($_.Type -eq 'L') { $paths.Rows[0].l } else { $paths.Rows[0].d }
-            $target = Join-Path $dest (('AppMasterDB_' + $_.FileId) + [IO.Path]::GetExtension($_.PhysicalName))
+            $target = Join-Path $dest (($db + '_' + $_.FileId) + [IO.Path]::GetExtension($_.PhysicalName))
             $logical = $_.LogicalName.Replace("'", "''")
             "MOVE N'$logical' TO N'$($target.Replace("'", "''"))'"
         }) -join ', '
         $with = "REPLACE, $moves"
     } else {
-        [void](Invoke-Sql $m "IF DB_ID('AppMasterDB') IS NOT NULL ALTER DATABASE [AppMasterDB] SET SINGLE_USER WITH ROLLBACK IMMEDIATE")
+        [void](Invoke-Sql $m "IF DB_ID(N'$($db.Replace("'","''"))') IS NOT NULL ALTER DATABASE $q SET SINGLE_USER WITH ROLLBACK IMMEDIATE")
     }
-    Write-Step 'Restoring database AppMasterDB'
-    try { [void](Invoke-Sql $m "RESTORE DATABASE [AppMasterDB] FROM DISK = @p WITH $with" @{ p = $bak }) }
-    finally { if (-not $relocate) { [void](Invoke-Sql $m "IF DB_ID('AppMasterDB') IS NOT NULL ALTER DATABASE [AppMasterDB] SET MULTI_USER") } }
+    Write-Step "Restoring database $db"
+    try { [void](Invoke-Sql $m "RESTORE DATABASE $q FROM DISK = @p WITH $with" @{ p = $bak }) }
+    finally { if (-not $relocate) { [void](Invoke-Sql $m "IF DB_ID(N'$($db.Replace("'","''"))') IS NOT NULL ALTER DATABASE $q SET MULTI_USER") } }
 }
 
 # ---- restore ----
 function Invoke-Restore {
     if (-not $BackupPath -or -not (Test-Path (Join-Path $BackupPath 'manifest.json'))) { throw '-BackupPath must be a backup folder made by "appai.ps1 backup".' }
-    if ((Test-Path $SettingsFile) -and -not $Force) { throw "This server already has settings ($SettingsFile). Restore replaces them and the AppMasterDB database; pass -Force if that is what you want." }
+    if ((Test-Path $SettingsFile) -and -not $Force) { throw "This server already has settings ($SettingsFile). Restore replaces them and the AppAI database; pass -Force if that is what you want." }
     $manifest = Get-Content (Join-Path $BackupPath 'manifest.json') -Raw | ConvertFrom-Json
     $pass = Get-Passphrase $false
     $settings = [Text.Encoding]::UTF8.GetString((Unprotect-WithPassphrase ([IO.File]::ReadAllBytes((Join-Path $BackupPath 'secrets.bin'))) $pass)) | ConvertFrom-Json
@@ -167,8 +172,9 @@ function Invoke-Restore {
         $b = New-Object System.Data.SqlClient.SqlConnectionStringBuilder($conn); $b['Data Source'] = $SqlServer
         $b['Encrypt'] = -not ($SqlServer -like '(localdb)*'); $settings.ConnectionStrings.AppMasterDBConnectionString = $b.ConnectionString; $conn = $b.ConnectionString
     }
-    $bak = if ($BackupSqlDir) { Join-Path $BackupSqlDir 'AppMasterDB.bak' } elseif (Test-LocalSqlServer $conn) { Join-Path (Resolve-Path $BackupPath) 'AppMasterDB.bak' } else { $manifest.databaseFile }
-    if (-not $PSCmdlet.ShouldProcess('AppMasterDB', "restore database from $bak and settings from $BackupPath")) { return }
+    $db = Get-DatabaseName $conn
+    $bak = if ($BackupSqlDir) { Join-Path $BackupSqlDir "$db.bak" } elseif (Test-LocalSqlServer $conn) { Join-Path (Resolve-Path $BackupPath) "$db.bak" } else { $manifest.databaseFile }
+    if (-not $PSCmdlet.ShouldProcess($db, "restore database from $bak and settings from $BackupPath")) { return }
 
     Restore-MasterDatabase $conn $bak $true
 

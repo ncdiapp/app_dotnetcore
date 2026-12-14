@@ -6,10 +6,10 @@ For the person who installs and runs AppAI on a Windows server. Describes what t
 
 | Item | Location | Protection |
 |---|---|---|
-| Application database (`AppMasterDB`) | Your SQL Server | Your SQL Server's controls. We recommend Transparent Data Encryption (TDE) and encrypted backups. |
+| Application database (`AppMasterDB` by default; the name is set at `init`) | Your SQL Server | Your SQL Server's controls. We recommend Transparent Data Encryption (TDE) and encrypted backups. |
 | SQL connection string, encryption key, internal runner key | `C:\ProgramData\AppAI\config\appai.settings.json` | Stored as `dpapi:` values (Windows DPAPI, machine scope) and the folder is limited to Administrators, SYSTEM and the installing user (the service account is added by `install`). |
-| Secrets kept inside the database (data-source connection strings, MCP header tokens, Google credentials entered in tenant settings) | `AppMasterDB` | AES-256-GCM (`AES2:` values) under a key derived (HKDF-SHA256) from the encryption key above. Older `AES:` values (AES-CBC) are still read and are rewritten by `rotate-key`. |
-| User passwords | `AppMasterDB` | Hashed (existing platform behaviour; not changed by this package). |
+| Secrets kept inside the database (data-source connection strings, MCP header tokens, Google credentials entered in tenant settings) | The application database | AES-256-GCM (`AES2:` values) under a key derived (HKDF-SHA256) from the encryption key above. Older `AES:` values (AES-CBC) are still read and are rewritten by `rotate-key`. |
+| User passwords | The application database | Hashed (existing platform behaviour; not changed by this package). |
 | Uploaded files | `C:\ProgramData\AppAI\FileRepository` | Windows file permissions only. Use BitLocker on the volume if you need encryption at rest. |
 | Logs | `C:\ProgramData\AppAI\logs` | Windows file permissions. |
 
@@ -21,7 +21,7 @@ A copy of `appai.settings.json` taken off the server (a backup, a disk image, an
 
 `appai.ps1 backup` writes, to `<data>\backups\<time>`:
 
-- `AppMasterDB.bak` — the database (written by the SQL Server service; see below).
+- `<database>.bak` (for example `AppMasterDB.bak`) — the database (written by the SQL Server service; see below).
 - `files.zip` — uploaded files and agent plug-ins.
 - `secrets.bin` — the settings **including the encryption key**, sealed with a passphrase you choose (PBKDF2-SHA256, 200,000 rounds, AES-256-CBC, HMAC-SHA256).
 
@@ -41,8 +41,8 @@ Rotation changes the key that protects secrets stored in the database. It does n
 
 ## SQL Server permissions
 
-- The installer's SQL login needs `CREATE ANY DATABASE` for first-time setup, or an existing empty `AppMasterDB` it controls. Do not use `sa`.
-- After install, the app's login needs `db_owner` on `AppMasterDB` (it creates and changes tables during upgrades). It needs nothing at server level.
+- The installer's SQL login needs `CREATE ANY DATABASE` for first-time setup, or an existing empty database (the name you pass to `init`) it controls. Do not use `sa`.
+- After install, the app's login needs `db_owner` on the application database (it creates and changes tables during upgrades). It needs nothing at server level.
 - Prefer Windows authentication with a dedicated service account; the connection is encrypted (`Encrypt=True`) for every server except LocalDB.
 
 ## The service account
