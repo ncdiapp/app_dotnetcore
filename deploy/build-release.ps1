@@ -62,6 +62,12 @@ Invoke-Native 'publish AppWorkflow.Worker' {
 Copy-Item (Join-Path $reactBuild '*') (Join-Path $appDir 'wwwroot') -Recurse -Force
 Set-Content -Path (Join-Path $appDir 'version.txt') -Value $Version -Encoding ascii
 
+# The semantic-search model is git-ignored, so a clean checkout (or CI) silently builds without it.
+$embedModel = Join-Path $appDir 'EmbedModels\all-MiniLM-L6-v2.onnx'
+if (-not (Test-Path $embedModel)) {
+    throw "The embedding model is missing from the build ($embedModel). It is git-ignored: copy all-MiniLM-L6-v2.onnx into APP.McpGateway\EmbedModels and build again."
+}
+
 # 3. Release hygiene: no dev config, sanitized settings
 foreach ($dir in $appDir, $workerDir) {
     Remove-Item (Join-Path $dir 'appsettings.Development.json') -Force -ErrorAction SilentlyContinue

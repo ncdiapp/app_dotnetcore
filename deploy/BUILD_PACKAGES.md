@@ -17,6 +17,7 @@ The two packages come from the same build. The only differences are the `edition
 - .NET 10 SDK (the program is published self-contained, so customers need no .NET).
 - Node.js 20 or later with npm (builds the React app).
 - Git (used to name the version).
+- The semantic-search model `APP.McpGateway\EmbedModels\all-MiniLM-L6-v2.onnx` (87 MB). It is **not in git** (ignored), so a fresh checkout does not have it; copy it from a machine that does. The build stops with a clear message if it is missing.
 - Internet access for the first build (NuGet and npm packages). Fonts, icons and Tailwind are already in the repository under `AppReact/public/vendor`.
 - About 2 GB of free disk and 5 minutes.
 
@@ -108,4 +109,5 @@ Not yet done: no certificate has been bought. Cloud signing services (such as Az
 | `publish AppAI.Web failed` | Run `dotnet build AppAI.Core.sln` and fix the compiler errors. Make sure the .NET 10 SDK is the one in use (`dotnet --version`). |
 | The script stops with a PowerShell error about a native command | Do not add `2>&1` to the command; PowerShell 5.1 treats the tools' normal warnings on stderr as errors. |
 | `Signing certificate ... not found` | The thumbprint is not in `CurrentUser\My` or `LocalMachine\My`. Check with `Get-ChildItem Cert:\CurrentUser\My`. |
+| `The embedding model is missing from the build` | Copy `all-MiniLM-L6-v2.onnx` into `APP.McpGateway\EmbedModels` (it is git-ignored) and build again. The GitHub workflow has the same gap: it needs a step that fetches the file, otherwise its builds fail at this check. |
 | The zip is much larger than 400 MB | An old `stage` folder or extra files were included; delete `artifacts\stage` and build again. |
