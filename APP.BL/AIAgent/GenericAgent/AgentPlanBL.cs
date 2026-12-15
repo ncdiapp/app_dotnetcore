@@ -741,7 +741,10 @@ namespace App.BL.AIAgent.GenericAgent
                 {
                     var plan = token.ToObject<AgentPlan>();
                     if (plan?.Steps != null && plan.Steps.Count > 0)
+                    {
+                        NormalizeSubStepsInPlace(plan);
                         latest = plan;
+                    }
                 }
                 catch
                 {
@@ -766,6 +769,11 @@ namespace App.BL.AIAgent.GenericAgent
             if (!string.Equals(plan.TemplateKey, TemplateWorkflowApiListLoopDetail, StringComparison.OrdinalIgnoreCase))
                 return null;
             if (commands == null || commands.Count == 0) return null;
+
+            // Scaffold completion is owned by AdvancePastScaffoldStep after create_workflow/add_task apply.
+            // Do not leap past Scaffold just because some other/old Workflow on the host already has type-71 tasks.
+            if (IsCurrentStepScaffold(plan))
+                return null;
 
             var finishIdx = -1;
             var scaffoldIdx = -1;
@@ -917,19 +925,25 @@ namespace App.BL.AIAgent.GenericAgent
         /// After Workflow bind + FilePath (+ publish): advance past the trunk bind step
         /// onto Forms (app-builder) or Done so the UI Current marker moves and handoff can fire.
         /// No-op for list→loop→detail plans — those advance via <see cref="SuggestApiListLoopDetailCurrentIndex"/>.
+        /// Never advances Scaffold — an older host Workflow being "fully bound" must not mark shell Done.
         /// </summary>
         public static AgentPlan AdvancePastBindFilePathStep(AgentPlan plan)
         {
             if (plan?.Steps == null || plan.Steps.Count == 0) return plan;
             // List→loop→detail: do NOT bump Current past Automate just because Rest API settings are bound.
             if (IsApiListLoopDetailPlan(plan)) return plan;
+            // Still on Scaffold: Import-bind reconcile of an existing WF must not skip create_workflow.
+            if (IsCurrentStepScaffold(plan)) return plan;
+
             var clone = Clone(plan);
+            NormalizeSubStepsInPlace(clone);
             var cur = Math.Max(0, clone.CurrentStepIndex);
             var match = -1;
             for (var i = cur; i < clone.Steps.Count; i++)
             {
                 var s = clone.Steps[i];
                 if (s == null) continue;
+                if (IsScaffoldStep(s)) continue;
                 if (!string.Equals(s.Kind, "trunk", StringComparison.OrdinalIgnoreCase))
                     continue;
                 if (!string.Equals(s.OwnerSkillKey, WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
@@ -937,23 +951,68 @@ namespace App.BL.AIAgent.GenericAgent
                 var title = (s.Title ?? "") + " " + (s.Detail ?? "");
                 if (title.IndexOf("FilePath", StringComparison.OrdinalIgnoreCase) >= 0
                     || title.IndexOf("Bind Import", StringComparison.OrdinalIgnoreCase) >= 0
-                    || title.IndexOf("publish menu", StringComparison.OrdinalIgnoreCase) >= 0)
+                    || title.IndexOf("publish menu", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("bind setting", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     match = i;
                     break;
                 }
             }
-            if (match < 0
-                && cur < clone.Steps.Count
-                && string.Equals(clone.Steps[cur].Kind, "trunk", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(clone.Steps[cur].OwnerSkillKey, WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
-                match = cur;
+            // Do NOT fall back to match=cur — that treated Scaffold / any Workflow trunk as bind-done
+            // and marked Step 1 Done when an old Workflow (e.g. 2246) was already fully bound.
             if (match < 0) return clone;
 
             var next = match + 1;
             if (next > clone.Steps.Count) next = clone.Steps.Count;
             clone.CurrentStepIndex = next;
             return clone;
+        }
+
+        /// <summary>
+        /// After scaffold tools succeed (create_workflow + placeholder add_task applied), move Current
+        /// off the Scaffold step onto the next fill step.
+        /// </summary>
+        public static AgentPlan AdvancePastScaffoldStep(AgentPlan plan)
+        {
+            if (plan?.Steps == null || plan.Steps.Count == 0) return plan;
+            if (!IsCurrentStepScaffold(plan)) return plan;
+            var clone = Clone(plan);
+            NormalizeSubStepsInPlace(clone);
+            var next = Math.Max(0, clone.CurrentStepIndex) + 1;
+            if (next > clone.Steps.Count) next = clone.Steps.Count;
+            clone.CurrentStepIndex = next;
+            return clone;
+        }
+
+        /// <summary>
+        /// Deduplicate repeated subSteps (LLM often emits 2.1/2.2/2.3 twice) and cap count.
+        /// Also collapses camelCase+PascalCase deserialize doubling when both arrays were stored.
+        /// </summary>
+        public static void NormalizeSubStepsInPlace(AgentPlan plan, int maxPerStep = 8)
+        {
+            if (plan?.Steps == null) return;
+            if (maxPerStep < 1) maxPerStep = 8;
+            foreach (var step in plan.Steps)
+            {
+                if (step?.SubSteps == null || step.SubSteps.Count == 0) continue;
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var kept = new List<AgentPlanSubStep>();
+                foreach (var sub in step.SubSteps)
+                {
+                    if (sub == null) continue;
+                    var title = (sub.Title ?? "").Trim();
+                    var detail = (sub.Detail ?? "").Trim();
+                    if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(detail))
+                        continue;
+                    var key = title + "\n" + detail;
+                    if (!seen.Add(key)) continue;
+                    kept.Add(sub);
+                    if (kept.Count >= maxPerStep) break;
+                }
+                for (var i = 0; i < kept.Count; i++)
+                    kept[i].Index = i + 1;
+                step.SubSteps = kept.Count > 0 ? kept : null;
+            }
         }
 
         /// <summary>True when the current (or next) step is App Builder Forms.</summary>
@@ -971,6 +1030,72 @@ namespace App.BL.AIAgent.GenericAgent
             if (cur >= plan.Steps.Count) return null;
             return plan.Steps[cur];
         }
+
+        /// <summary>
+        /// True when a step is the Workflow shell scaffold (create_workflow + placeholder tasks).
+        /// Used to block Specialist Hand off until the Automation tree exists.
+        /// </summary>
+        public static bool IsScaffoldStep(AgentPlanStep s)
+        {
+            if (s == null) return false;
+            var hay = ((s.Title ?? "") + " " + (s.Detail ?? "") + " " + (s.DoneWhen ?? "")).ToLowerInvariant();
+            return hay.IndexOf("scaffold", StringComparison.Ordinal) >= 0
+                   || hay.IndexOf("placeholder", StringComparison.Ordinal) >= 0
+                   || (hay.IndexOf("create_workflow", StringComparison.Ordinal) >= 0
+                       && hay.IndexOf("add_task", StringComparison.Ordinal) >= 0)
+                   || (hay.IndexOf("create workflow", StringComparison.Ordinal) >= 0
+                       && hay.IndexOf("task", StringComparison.Ordinal) >= 0
+                       && hay.IndexOf("tree", StringComparison.Ordinal) >= 0);
+        }
+
+        /// <summary>True when agent-plan Current is still the Workflow shell scaffold step.</summary>
+        public static bool IsCurrentStepScaffold(AgentPlan plan) =>
+            IsScaffoldStep(GetCurrentStep(plan));
+
+        /// <summary>Load latest plan for a Workflow chat and test Scaffold Current.</summary>
+        public static bool SessionCurrentIsScaffold(
+            string chatSessionKey,
+            string skillKey,
+            int userId,
+            int dataSourceId)
+        {
+            if (string.IsNullOrWhiteSpace(chatSessionKey) || userId <= 0) return false;
+            try
+            {
+                var skill = string.IsNullOrWhiteSpace(skillKey) ? WorkflowSkillKey : skillKey.Trim();
+                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                    chatSessionKey.Trim(), skill, userId, dataSourceId);
+                return IsCurrentStepScaffold(TryFindLatest(detail?.Messages));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Tools allowed while agent-plan Current is Scaffold. Everything else (API upsert, Import,
+        /// Forms, inspecting an old Workflow) is blocked so Approve cannot drift into Reuse-vs-Create API.
+        /// </summary>
+        public static bool IsScaffoldPhaseToolAllowed(string toolName)
+        {
+            var n = (toolName ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(n)) return false;
+            if (n.Equals("workflow_plan_configuration", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("workflow_apply_configuration_plan", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("workflow_open", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("request_workflow_reload", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("ask_user", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("explore_platform", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        public static string ScaffoldPhaseToolRefuseMessage(string toolName) =>
+            "REFUSED: agent-plan Current is still Scaffold. "
+            + "Do NOT call " + ((toolName ?? "").Trim()) + " yet — and do NOT ask Reuse vs Create API. "
+            + "THIS TURN: workflow_plan_configuration (create_workflow + add_task placeholders; omit setting ids) "
+            + "then workflow_apply_configuration_plan / auto-apply, then workflow_open. "
+            + "API / Import / Forms come only after the new Workflow task tree exists.";
 
         /// <summary>True when Current is past the last step, or on a finish/Done marker with no owner.</summary>
         public static bool IsPlanCompleteOrFinish(AgentPlan plan)
@@ -1162,7 +1287,9 @@ namespace App.BL.AIAgent.GenericAgent
             if (plan == null) return null;
             try
             {
-                return JsonConvert.DeserializeObject<AgentPlan>(JsonConvert.SerializeObject(plan));
+                var clone = JsonConvert.DeserializeObject<AgentPlan>(JsonConvert.SerializeObject(plan));
+                NormalizeSubStepsInPlace(clone);
+                return clone;
             }
             catch
             {

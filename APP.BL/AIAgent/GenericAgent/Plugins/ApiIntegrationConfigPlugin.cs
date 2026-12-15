@@ -272,6 +272,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         {
             try
             {
+                // Shell-first: never open Reuse vs Create API while Workflow Scaffold is still Current.
+                if (context != null
+                    && AgentPlanBL.SessionCurrentIsScaffold(
+                        context.ChatSessionKey, context.SkillKey, context.UserId, context.DataSourceId))
+                {
+                    return ApiIntegrationConfigBL.Fail(
+                        AgentPlanBL.ScaffoldPhaseToolRefuseMessage("api_cfg_upsert_api"));
+                }
+
                 if (string.IsNullOrWhiteSpace(dtoJson))
                     return ApiIntegrationConfigBL.Fail("dtoJson is required.");
                 JObject patch;

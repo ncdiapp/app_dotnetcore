@@ -87,10 +87,10 @@ Order (shell-first — do not reorder):
 1) If the platform already showed the trunk flowchart and the user clicked Approve plan — do NOT ask_user again for the same plan (no second ""Approve Plan & Start"").
 2) Scaffold the Workflow SHELL first: create_workflow (if needed) + add_task for the full Import/live task tree (types + names under the root). Omit jsonImportSettingId (66/76) and restApiDbImportSettingId (71) until leaf specialists return — do NOT invent Import/API Settings yourself.
 3) workflow_open (or request_workflow_reload inside the editor) so the user sees the empty-but-typed task tree on the left.
-4) Only THEN propose_specialist_handoff(app-import-configurator) to FILL mapping/staging (returnToCaller).
+4) Only THEN propose_specialist_handoff for fill leaves — app-api-configurator and/or app-import-configurator (returnToCaller) — never before the placeholder task tree exists.
 5) After Import Setting returns: BIND setting ids onto the scaffolded tasks; then MANDATORY interactive live FilePath gate for JSON/Excel (see Import FilePath gate below). API 71 skips FilePath. Never invent a path.
 6) After bind+FilePath: follow the agent plan Current step (finish, Hand off that step's Specialist — App Builder/Forms/Search is only when the plan lists it — or Workflow-owned work like schedule).
-✗ Forbidden: hand off to Import Setting while the Workflow still has only an empty root Composition / no Import-type child task.
+✗ Forbidden: hand off to API Provider / Import Setting / Forms while Current is Scaffold or the Workflow still has only an empty root Composition / no placeholder child tasks. Platform REFUSES those Hand-offs.
 ✗ Forbidden: invent JsonFileTableImportSetting / sample JSON / fields / mappings before a real user sample file exists.
 ✗ Forbidden after Import Setting return: hand off Import Setting again instead of bind + FilePath gate.";
 
@@ -129,9 +129,13 @@ Then returnToCaller when this is a Workflow branch.";
 The user already approved the agent plan in the platform Steps UI (Approve plan). Keep building automatically — do not pause for another plan card.
 ✗ FORBIDDEN ask_user for: ""Approve Plan & Start Import"", ""Approve this plan"", ""proposed automated import plan"", Path B / Style 2 checklists, or contextKey confirm_agent_plan / approve_plan. The platform REFUSES those (PLAN_ALREADY_APPROVED) — treat the error as a signal to call write tools immediately.
 ✓ Immediately continue Current Step with tools (no second Approve).
+✓ When Current is Scaffold: THIS TURN call workflow_plan_configuration with create_workflow + add_task placeholders, then apply/open. Do NOT only list/validate an older Workflow and claim Scaffold Done.
+✗ FORBIDDEN: reuse an existing Automation (e.g. list workflows → get_tasks on an old id) as Scaffold completion. Create a NEW Workflow for this approved plan unless the user explicitly asked to reopen that id.
+✗ FORBIDDEN: api_cfg_upsert_api / Reuse-vs-Create-API ask_user / import_cfg_* / Forms while Current is Scaffold — platform removes those tools and REFUSES them.
+✗ FORBIDDEN: propose_specialist_handoff to app-api-configurator / app-import-configurator / app-builder while Current is Scaffold — platform REFUSES until the new shell exists.
 ✓ List→loop→detail: Step 1 = scaffold Workflow + placeholder tasks (list 71 → Iteration → detail 71, omit setting ids). Later steps fill each named Workflow task (API → Import Setting → bind). Then Iteration KEY + detail param→-1.
 ✓ For JSON/Excel/API live-import trunk: workflow_plan_configuration (create_workflow + Import-type task tree 66/76/71) then apply (AUTO-APPLIES); omit jsonImportSettingId / restApiDbImportSettingId until Import Setting returns — shell-first, bind later; then FilePath gate for 66/76 only.
-✗ Do NOT invent samples / skip the approved order of Steps. ✗ Do NOT build Import Settings before the Workflow placeholder task tree exists when the plan Step 1 is Scaffold.";
+✗ Do NOT invent samples / skip the approved order of Steps. ✗ Do NOT Hand off to API Config before the Workflow placeholder task tree exists.";
 
         /// <summary>Mandatory interactive FilePath for Import JSON/Excel file tasks (66/67/76/77).</summary>
         private static readonly string ImportFilePathInteractiveHardRule = @"
@@ -887,6 +891,28 @@ A render button click arrives as a user message. If the user picked a row or a f
                 var callableTools = toolRows
                     .Where(r => !IsPromptHintTool(r) && !IsBrokenBuiltInTool(r))
                     .ToList();
+                // Approve + Scaffold Current: only shell tools — blocks api_cfg_upsert Reuse/Create ask
+                // and exploring old Workflow 2246 before create_workflow.
+                var scaffoldPhase = isWorkflowSkill
+                    && AgentPlanBL.SessionCurrentIsScaffold(
+                        resolvedChatKey, skillKey, userId, dsId);
+                if (scaffoldPhase)
+                {
+                    callableTools = callableTools
+                        .Where(r => r != null && AgentPlanBL.IsScaffoldPhaseToolAllowed(r.ToolName))
+                        .ToList();
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + ScaffoldPhaseOnlyHardRule;
+                    kernel.AutoFunctionInvocationFilters.Add(
+                        new ScaffoldPhaseToolGateFilter(resolvedChatKey, skillKey, userId, dsId));
+                }
+                else if (isWorkflowSkill
+                         && AgentPlanBL.SessionHasApprovedWorkflowAgentPlan(
+                             resolvedChatKey, skillKey, userId, dsId)
+                         && !AgentPlanBL.SessionCurrentIsScaffold(
+                             resolvedChatKey, skillKey, userId, dsId))
+                {
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + FillPhaseRecursiveHardRule;
+                }
                 if (callableTools.Count > 0)
                     kernel.Plugins.AddFromFunctions("tools",
                         callableTools.Select(r => WrapRegisteredTool(r, context, skillSet.MaxToolResultChars, instancePool)).ToArray());
@@ -2681,11 +2707,63 @@ A render button click arrives as a user message. If the user picked a row or a f
             return string.Join(",", names);
         }
 
+        /// <summary>Injected when agent-plan Current is Scaffold — only shell write tools.</summary>
+        private static readonly string ScaffoldPhaseOnlyHardRule = @"
+
+## Scaffold phase only (platform)
+Agent-plan Current is Scaffold. Available tools this turn: workflow_plan_configuration, workflow_apply_configuration_plan, workflow_open, request_workflow_reload, ask_user (Application / Workflow name only), explore_platform.
+✗ FORBIDDEN: api_cfg_*, import_cfg_*, workflow_list/get/validate/config_one_task on an old Workflow, get_existing_transactions, propose_specialist_handoff, Reuse vs Create API questions.
+✓ Immediately: workflow_plan_configuration { create_workflow + add_task placeholders (71/Iteration/71 or Import types; omit setting ids) } — platform auto-applies scaffold after Approve.";
+
+        /// <summary>After shell exists: fill Current task only; ask before reusing old Import Setting / DataSet.</summary>
+        private static readonly string FillPhaseRecursiveHardRule = @"
+
+## Fill phase — recursive plan (platform)
+Scaffold is done. Follow agent-plan Current step only (one Workflow task at a time).
+Order for a fill step: confirm/create API (ask Reuse vs Create if duplicate) → create or ask-reuse Import Setting → bind onto THAT task → then advance. Iteration / detail / Forms come on later Current steps.
+✗ FORBIDDEN: list_* then silently bind an old Import Setting / DataSet onto the new Workflow. Platform asks Reuse vs Create first.
+✗ FORBIDDEN: configure Iteration while Current is still the list Import fill step.
+✗ FORBIDDEN: jump to Forms / Search before Current data tasks are bound.";
+
         // ─────────────────────────────────────────────────────────────────────
         // Auto-function invocation filter: context pruning + iteration cap
         // Mirrors AppBuilderAgentBL.PruneMessages() — runs before every LLM
         // call inside SK's agentic loop so the context window never overflows.
         // ─────────────────────────────────────────────────────────────────────
+
+        /// <summary>Blocks non-shell tools if the model still tries them during Scaffold Current.</summary>
+        private sealed class ScaffoldPhaseToolGateFilter : IAutoFunctionInvocationFilter
+        {
+            private readonly string _chatSessionKey;
+            private readonly string _skillKey;
+            private readonly int _userId;
+            private readonly int _dataSourceId;
+
+            public ScaffoldPhaseToolGateFilter(
+                string chatSessionKey, string skillKey, int userId, int dataSourceId)
+            {
+                _chatSessionKey = (chatSessionKey ?? "").Trim();
+                _skillKey = (skillKey ?? "").Trim();
+                _userId = userId;
+                _dataSourceId = dataSourceId;
+            }
+
+            public async Task OnAutoFunctionInvocationAsync(
+                AutoFunctionInvocationContext ctx, Func<AutoFunctionInvocationContext, Task> next)
+            {
+                var name = ctx.Function?.Name ?? "";
+                if (!AgentPlanBL.IsScaffoldPhaseToolAllowed(name)
+                    && AgentPlanBL.SessionCurrentIsScaffold(
+                        _chatSessionKey, _skillKey, _userId, _dataSourceId))
+                {
+                    ctx.Result = new FunctionResult(
+                        ctx.Function,
+                        AgentPlanBL.ScaffoldPhaseToolRefuseMessage(name));
+                    return;
+                }
+                await next(ctx).ConfigureAwait(false);
+            }
+        }
 
         private sealed class GenericAgentPruneFilter : IAutoFunctionInvocationFilter
         {

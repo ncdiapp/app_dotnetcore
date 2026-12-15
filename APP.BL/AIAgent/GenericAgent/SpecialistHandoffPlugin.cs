@@ -103,6 +103,13 @@ namespace App.BL.AIAgent.GenericAgent
                 && string.Equals(callerSkill, targetSkillKey, StringComparison.OrdinalIgnoreCase))
                 return ApiJsonFail("Cannot hand off to the same Specialist that is already running.");
 
+            // Shell-first: no leaf Specialist (API / Import / Forms / Search) until scaffold is done.
+            if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+            {
+                var shellGate = TryRefuseWorkflowToSpecialistBeforeShell(context, targetSkillKey);
+                if (shellGate != null) return shellGate;
+            }
+
             // Live-import trunk: Workflow must have an Import-type task before Import Setting branch.
             if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(targetSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
@@ -684,6 +691,112 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         /// <summary>
+        /// Shell-first gate: while agent-plan Current is Scaffold, or the Workflow still has no
+        /// placeholder task tree, refuse Hand off to API / Import / Forms / Search.
+        /// Stops Approve → immediate API Config Hand-off before create_workflow + add_task.
+        /// </summary>
+        static string TryRefuseWorkflowToSpecialistBeforeShell(AgentToolContext context, string targetSkillKey)
+        {
+            if (!IsLeafFillSpecialist(targetSkillKey)) return null;
+
+            AgentPlan plan = null;
+            try
+            {
+                if (context != null
+                    && !string.IsNullOrWhiteSpace(context.ChatSessionKey)
+                    && context.UserId > 0)
+                {
+                    var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                        context.ChatSessionKey.Trim(),
+                        AgentPlanBL.WorkflowSkillKey,
+                        context.UserId,
+                        context.DataSourceId);
+                    plan = AgentPlanBL.TryFindLatest(detail?.Messages);
+                }
+            }
+            catch
+            {
+                plan = null;
+            }
+
+            if (AgentPlanBL.IsCurrentStepScaffold(plan))
+            {
+                return ApiJsonFail(
+                    "REFUSED: agent-plan Current is still Scaffold Workflow + placeholder tasks. " +
+                    "Do NOT propose_specialist_handoff to " + (targetSkillKey ?? "") + " yet. " +
+                    "THIS TURN: workflow_plan_configuration (create_workflow if needed + add_task types/names; " +
+                    "omit setting ids) then apply/open so the left Automation tree shows the shell. " +
+                    "Only after the placeholder task tree exists may you Hand off to API Provider / Import Setting / Forms.");
+            }
+
+            if (!WorkflowConfigPlugin.TryResolveWorkflow(context, null, out var tid, out var dto, out var err))
+            {
+                return ApiJsonFail(
+                    "REFUSED: cannot hand off to " + (targetSkillKey ?? "Specialist") + " yet — no Workflow shell. " +
+                    "Create/open the Workflow and add_task placeholders (types + names) first. " +
+                    (string.IsNullOrWhiteSpace(err) ? "" : "(" + err + ") ") +
+                    "Shell-first: Hand off to API/Import/Forms only after the task tree exists.");
+            }
+
+            if (WorkflowHasPlaceholderTaskShell(dto)) return null;
+
+            return ApiJsonFail(
+                "REFUSED: Workflow " + tid + " has no placeholder task tree yet " +
+                "(need Import-type 66/67/71/76/77 or other child tasks under the root — not root Composition alone). " +
+                "Call workflow_plan_configuration with create_workflow/add_task (omit setting ids), apply, " +
+                "then workflow_open/reload. Only then propose_specialist_handoff(" + (targetSkillKey ?? "") + ").");
+        }
+
+        static bool IsLeafFillSpecialist(string targetSkillKey)
+        {
+            var target = (targetSkillKey ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(target)) return false;
+            if (string.Equals(target, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                || ImportConfigConstants.IsImportConfigKey(target))
+                return true;
+            if (string.Equals(target, ApiProviderConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                || ApiProviderConfigConstants.IsApiProviderConfigKey(target))
+                return true;
+            if (string.Equals(target, "app-builder", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (string.Equals(target, "app-search-view-config", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return false;
+        }
+
+        /// <summary>
+        /// True when the Automation already has a scaffolded task tree (not only an empty root Composition).
+        /// </summary>
+        /// <summary>Used by plan recover to skip Hand-off until the Automation shell exists.</summary>
+        internal static bool WorkflowHasPlaceholderTaskShellForRecover(AppTransactionExDto dto) =>
+            WorkflowHasPlaceholderTaskShell(dto);
+
+        static bool WorkflowHasPlaceholderTaskShell(AppTransactionExDto dto)
+        {
+            var commands = dto?.CommandActionList;
+            if (commands == null || commands.Count == 0) return false;
+
+            foreach (var c in commands)
+            {
+                if (c == null) continue;
+                var t = c.ActionType;
+                if (t == WorkflowContractCatalog.JsonImportActionType
+                    || t == WorkflowContractCatalog.ExcelImportActionType
+                    || t == WorkflowContractCatalog.MultiJsonImportActionType
+                    || t == WorkflowContractCatalog.MultiExcelImportActionType
+                    || t == WorkflowContractCatalog.RestApiImportActionType)
+                    return true;
+            }
+
+            // Non-import shells: any child under a parent counts as a placeholder tree.
+            if (commands.Count > 1) return true;
+            return commands.Any(c =>
+                c != null
+                && c.ParentTreeNodeCommandId.HasValue
+                && c.ParentTreeNodeCommandId.Value > 0);
+        }
+
+        /// <summary>
         /// Workflow → Import Setting is only valid after an Import-type task (66/76/71) exists on the Workflow.
         /// Root Composition alone leaves the Tasks grid empty and skips Step 1 of the live-import trunk.
         /// </summary>
@@ -704,7 +817,9 @@ namespace App.BL.AIAgent.GenericAgent
             var hasImportTask = commands != null && commands.Any(c =>
                 c?.ActionType == WorkflowContractCatalog.JsonImportActionType
                 || c?.ActionType == WorkflowContractCatalog.MultiJsonImportActionType
-                || c?.ActionType == WorkflowContractCatalog.RestApiImportActionType);
+                || c?.ActionType == WorkflowContractCatalog.RestApiImportActionType
+                || c?.ActionType == WorkflowContractCatalog.ExcelImportActionType
+                || c?.ActionType == WorkflowContractCatalog.MultiExcelImportActionType);
 
             if (hasImportTask) return null;
 

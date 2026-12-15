@@ -110,6 +110,23 @@ namespace App.BL.AIAgent.GenericAgent
                     };
                 }
 
+                // Existing fully-bound Workflow must not mark Scaffold Done / skip create_workflow.
+                if (AgentPlanBL.IsCurrentStepScaffold(plan))
+                {
+                    return new JObject
+                    {
+                        ["agentPlanAdvanced"] = false,
+                        ["agentPlanFinished"] = false,
+                        ["specialistHandoffProposed"] = false,
+                        ["workflowOwnedNext"] = true,
+                        ["nextAction"] = NextActionKind.ContinueInPlace.ToString(),
+                        ["currentStepIndex"] = plan.CurrentStepIndex,
+                        ["note"] = "Agent-plan Current is still Scaffold. "
+                                   + "Do NOT treat an existing Workflow as shell-done. "
+                                   + "Call workflow_plan_configuration (create_workflow + add_task placeholders) first."
+                    };
+                }
+
                 var advanced = AgentPlanBL.AdvancePastBindFilePathStep(plan);
                 await EmitAndPersistAsync(
                     context,
@@ -227,6 +244,8 @@ namespace App.BL.AIAgent.GenericAgent
                 ? AgentPlanBL.WorkflowSkillKey
                 : skillKey.Trim();
 
+            AgentPlanBL.NormalizeSubStepsInPlace(plan);
+
             var callbacks = AgentHitlBridge.Resolve(context.ChatSessionKey);
             if (callbacks?.OnStep != null)
             {
@@ -286,17 +305,26 @@ namespace App.BL.AIAgent.GenericAgent
                 if (plan == null || !AgentPlanBL.TryGetOutgoingSpecialist(plan, out var nextSkill, out var step))
                     return false;
 
+                // Still on Scaffold — never recover a leaf Hand-off; trunk must create_workflow + add_task first.
+                if (AgentPlanBL.IsCurrentStepScaffold(plan))
+                    return false;
+
                 // Import Setting Current is opened by the live-import trunk itself — don't steal that turn.
                 if (string.Equals(nextSkill, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
                     || ImportConfigConstants.IsImportConfigKey(nextSkill))
                     return false;
 
                 int tid = 0;
+                AppTransactionExDto wfDto = null;
                 try
                 {
-                    Plugins.WorkflowConfigPlugin.TryResolveWorkflow(context, null, out tid, out _, out _);
+                    Plugins.WorkflowConfigPlugin.TryResolveWorkflow(context, null, out tid, out wfDto, out _);
                 }
                 catch { /* host may not have a Workflow yet */ }
+
+                // No placeholder task tree yet — do not auto-propose API/Forms Hand-off after Approve.
+                if (tid <= 0 || !SpecialistHandoffPlugin.WorkflowHasPlaceholderTaskShellForRecover(wfDto))
+                    return false;
 
                 var result = await ApplyNextActionAsync(
                     context,
@@ -311,6 +339,80 @@ namespace App.BL.AIAgent.GenericAgent
             catch
             {
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// After workflow_apply of create_workflow / placeholder add_task: advance Current past Scaffold
+        /// when THIS Workflow now has a placeholder task tree. Does not run for empty/root-only trees.
+        /// </summary>
+        public static async Task<JObject> TryAdvancePastScaffoldAfterApplyAsync(
+            AgentToolContext context,
+            int workflowTransactionId,
+            IReadOnlyList<AppProjectWorkFlowActionExDto> commands,
+            bool createdWorkflow)
+        {
+            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
+                return null;
+            if (workflowTransactionId <= 0) return null;
+
+            try
+            {
+                var skill = string.IsNullOrWhiteSpace(context.SkillKey)
+                    ? AgentPlanBL.WorkflowSkillKey
+                    : context.SkillKey.Trim();
+                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                    context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
+                var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
+                if (plan == null || !AgentPlanBL.IsCurrentStepScaffold(plan))
+                    return null;
+
+                var cmds = commands?.ToList() ?? new List<AppProjectWorkFlowActionExDto>();
+                if (cmds.Count == 0)
+                {
+                    var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(
+                        workflowTransactionId, null);
+                    cmds = (dto?.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
+                }
+
+                // Placeholder tree = Import-type task(s) and/or more than root Composition alone.
+                // createdWorkflow with only root is not enough — wait until add_task lands.
+                _ = createdWorkflow;
+                var placeholderReady = cmds.Any(c =>
+                                               c != null
+                                               && (c.ActionType == WorkflowConfig.WorkflowContractCatalog.JsonImportActionType
+                                                   || c.ActionType == WorkflowConfig.WorkflowContractCatalog.ExcelImportActionType
+                                                   || c.ActionType == WorkflowConfig.WorkflowContractCatalog.MultiJsonImportActionType
+                                                   || c.ActionType == WorkflowConfig.WorkflowContractCatalog.MultiExcelImportActionType
+                                                   || c.ActionType == WorkflowConfig.WorkflowContractCatalog.RestApiImportActionType))
+                                       || cmds.Count > 1;
+                if (!placeholderReady)
+                    return null;
+
+                var advanced = AgentPlanBL.AdvancePastScaffoldStep(plan);
+                await EmitAndPersistAsync(
+                    context,
+                    skill,
+                    advanced,
+                    "Agent plan advanced past Scaffold after Workflow "
+                    + workflowTransactionId
+                    + " placeholder task tree was applied. Continue the Current fill step.")
+                    .ConfigureAwait(false);
+
+                return await ApplyNextActionAsync(
+                    context,
+                    advanced,
+                    workflowTransactionId,
+                    reasonPrefix: "Scaffold applied on Workflow " + workflowTransactionId)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                return new JObject
+                {
+                    ["error"] = ex.Message,
+                    ["agentPlanAdvanced"] = false
+                };
             }
         }
 

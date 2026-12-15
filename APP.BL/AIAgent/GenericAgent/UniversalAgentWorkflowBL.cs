@@ -461,7 +461,7 @@ namespace App.BL.AIAgent.GenericAgent
                 && string.Equals(branchSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
             {
                 var bindNote = TryAutoBindImportSettingOnWorkflowReturn(
-                    wfIdForContent, outcomes, evidence, out var boundSettingId, out var boundCommandId);
+                    wfIdForContent, outcomes, evidence, callerSession, out var boundSettingId, out var boundCommandId);
                 if (!string.IsNullOrWhiteSpace(bindNote))
                 {
                     content.AppendLine(bindNote);
@@ -664,6 +664,7 @@ namespace App.BL.AIAgent.GenericAgent
             int workflowTransactionId,
             string outcomes,
             ChatEvidence evidence,
+            string workflowChatSessionKey,
             out int boundSettingId,
             out int boundCommandId)
         {
@@ -724,6 +725,8 @@ namespace App.BL.AIAgent.GenericAgent
                 AppCacheManagerBL.RefreshOneHierarchyTransaction(workflowTransactionId);
                 boundSettingId = settingId;
                 boundCommandId = target.Id == null ? 0 : Convert.ToInt32(target.Id);
+                // Returned from Import Setting branch this session — safe to auto-bind / re-bind later.
+                WorkflowFillReuseGateBL.MarkTrustedImportSetting(workflowChatSessionKey, settingId);
                 return "✓ Platform auto-bound Import Setting " + settingId
                     + " onto task '" + (target.Name ?? "") + "' (commandId=" + boundCommandId
                     + ") — same as selecting it in File / Import Settings.";

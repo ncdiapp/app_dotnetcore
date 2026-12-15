@@ -395,6 +395,24 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         opts.Remove("PeerKeyMap");
                         primaryOptionsJson = opts.ToString(Newtonsoft.Json.Formatting.None);
                     }
+
+                    // Plan-order: do not configure Iteration while Current is still list/API fill.
+                    var orderGate = WorkflowFillReuseGateBL.TryRefuseOutOfOrderConfig(context, opts, own.Name);
+                    if (orderGate != null) return orderGate;
+
+                    // Reuse gates: never silently bind old Import Setting / DataSet from list_*.
+                    if (WorkflowFillReuseGateBL.TryReadImportSettingId(opts, out var bindSid))
+                    {
+                        var importGate = await WorkflowFillReuseGateBL.TryGateImportSettingBindAsync(
+                            context, bindSid, own.Name).ConfigureAwait(false);
+                        if (importGate != null) return importGate;
+                    }
+                    if (WorkflowFillReuseGateBL.TryReadIterationDataSet(opts, out var dsId, out var keyCol))
+                    {
+                        var dsGate = await WorkflowFillReuseGateBL.TryGateIterationDataSetAsync(
+                            context, dsId, keyCol, own.Name).ConfigureAwait(false);
+                        if (dsGate != null) return dsGate;
+                    }
                 }
 
                 // Before / after through the shared command service (preview = dryRun, nothing is written).
@@ -508,10 +526,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     return ApiIntegrationConfigBL.Ok(new { configured = false, message = "The command already has these values; nothing to change.", warnings });
                 }
 
-                // Import setting id + FilePath: user already confirmed via Import branch / FilePath gate
-                // (source type + picker or typed path) — auto-apply, no second Apply/Revise card.
+                // Import setting id + FilePath: auto-apply only when setting is trusted (this-session create/return
+                // or user already chose Reuse) and/or FilePath gate already ran — never silent-bind list_* leftovers.
                 var autoBindImportSetting = ShouldAutoApplyImportTaskBindOrFilePath(
-                    own.ActionType, opts, peerCmdId.HasValue, notificationMessage);
+                    context, own.ActionType, opts, peerCmdId.HasValue, notificationMessage);
                 if (!autoBindImportSetting)
                 {
                     var onAsk = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnAskUser;
@@ -681,6 +699,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         /// Iteration / peer KEY / other options still require the normal confirm.
         /// </summary>
         static bool ShouldAutoApplyImportTaskBindOrFilePath(
+            AgentToolContext context,
             int? actionType,
             JObject opts,
             bool hasPeerKeyMap,
@@ -721,6 +740,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (settingKeys.Contains(p.Name))
                 {
                     if (!int.TryParse(p.Value.ToString(), out var sid) || sid <= 0) return false;
+                    // Only auto-apply binds the user/platform already approved for THIS chat.
+                    if (!WorkflowFillReuseGateBL.IsTrustedImportSetting(context, sid))
+                        return false;
                     sawUseful = true;
                     continue;
                 }
@@ -1128,7 +1150,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             }
 
             if (!Same(ba?["RestApiDbImportSettingId"], aa["RestApiDbImportSettingId"]))
-                res.Add("Import Setting " + (S(aa["RestApiDbImportSettingId"]) ?? "(none)"));
+            {
+                var sidLabel = S(aa["RestApiDbImportSettingId"]) ?? "(none)";
+                if (int.TryParse(sidLabel, out var sidNum) && sidNum > 0)
+                {
+                    try
+                    {
+                        var dto = AppIntergrationSettingBL
+                            .RetrieveOneAppIntergrationSettingParameterExDto(sidNum, false);
+                        var code = (dto?.ActionCode ?? "").Trim();
+                        if (!string.IsNullOrWhiteSpace(code))
+                            sidLabel = "#" + sidNum + " " + code;
+                    }
+                    catch { /* label best-effort */ }
+                }
+                res.Add("Import Setting " + sidLabel + " (confirm this is for THIS Workflow — not an old leftover)");
+            }
 
             if (!Same(ba?["QueryParamMappingList"], aa["QueryParamMappingList"]))
                 res.Add("Update query parameter mappings");
@@ -1536,10 +1573,23 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var issues = WorkflowValidator.Validate(backCommands, WorkflowConfigPlugin.ResolveExternalCommands);
                 var tree = WorkflowTreeBuilder.Build(backCommands, WorkflowConfigPlugin.ResolveExternalCommands);
 
+                // Scaffold apply: move agent-plan Current off Scaffold only after THIS Workflow got placeholder tasks.
+                JObject scaffoldAdvance = null;
+                try
+                {
+                    scaffoldAdvance = await AgentPlanRuntimeBL.TryAdvancePastScaffoldAfterApplyAsync(
+                        context, tid, backCommands, creating).ConfigureAwait(false);
+                }
+                catch
+                {
+                    scaffoldAdvance = null;
+                }
+
                 // Keep Agent Plan Steps Current in sync with the Workflow tree (list→loop→detail).
                 var listLoopPlan = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(
                     context, tid, backCommands).ConfigureAwait(false);
                 var listLoopNext = AgentPlanRuntimeBL.FormatNextAfterContinue(listLoopPlan);
+                var scaffoldNext = AgentPlanRuntimeBL.FormatNextAfterContinue(scaffoldAdvance);
 
                 var openHint = creating
                     ? ("Report the result honestly (counts, ids, validation). IMMEDIATELY call workflow_open(view=editor, workflowTransactionId="
@@ -1552,7 +1602,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                        + ") so they can see the tree while you continue. Call workflow_get_tasks_hierarchy if the user wants to see the resulting tree.");
                 var nextAfterApply = listLoopPlan != null
                     ? (openHint + " " + listLoopNext)
-                    : openHint;
+                    : (!string.IsNullOrWhiteSpace(scaffoldNext) ? (openHint + " " + scaffoldNext) : openHint);
 
                 var result = new
                 {
@@ -1744,8 +1794,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     context.ChatSessionKey.Trim(), skill, userId, dsId);
                 var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
                 if (plan != null
-                    && string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowOwnedLiveImport,
-                        StringComparison.OrdinalIgnoreCase))
+                    && (string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowOwnedLiveImport,
+                            StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowLedConstruction,
+                            StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowApiListLoopDetail,
+                            StringComparison.OrdinalIgnoreCase)
+                        || AgentPlanBL.IsWorkflowTrunkPlan(plan)))
                     return true;
 
                 // Return/copy path may leave trunk on a sibling session — scan recent user messages for approve marker + plan.
@@ -1757,7 +1812,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         if (m == null) continue;
                         var c = (m.Value<string>("content") ?? "").Trim();
                         if (c.IndexOf("approve_agent_plan", StringComparison.OrdinalIgnoreCase) >= 0
-                            || c.IndexOf("Approve plan — continue in Workflow", StringComparison.OrdinalIgnoreCase) >= 0)
+                            || c.IndexOf("Approve plan — continue in Workflow", StringComparison.OrdinalIgnoreCase) >= 0
+                            || c.IndexOf("Approve plan — scaffold", StringComparison.OrdinalIgnoreCase) >= 0)
                             return true;
                     }
                 }

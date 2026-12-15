@@ -273,10 +273,26 @@ namespace App.BL.AIAgent.GenericAgent
                 }
             }
 
+            // Shell-first ownership: scaffold steps are always Workflow-owned (never API/Import/Forms).
+            // Prevents Approve → recover Hand-off to API Config while Current is still scaffold.
+            for (var i = 0; i < clone.Steps.Count; i++)
+            {
+                var s = clone.Steps[i];
+                if (s == null || !LooksScaffoldStep(s)) continue;
+                s.OwnerSkillKey = AgentPlanBL.WorkflowSkillKey;
+                s.OwnerName = WorkflowConfigConstants.DisplayName;
+                if (!string.Equals(s.Kind, "finish", StringComparison.OrdinalIgnoreCase))
+                    s.Kind = "trunk";
+            }
+
+            // LLM often repeats 2.1/2.2/2.3; collapse duplicates and cap length.
+            AgentPlanBL.NormalizeSubStepsInPlace(clone);
+
             if (string.IsNullOrWhiteSpace(clone.TemplateKey))
                 clone.TemplateKey = AgentPlanBL.TemplateWorkflowLedConstruction;
             clone.FromPlanner = true;
-            clone.CurrentStepIndex = 0;
+            // Always start on the first scaffold step after Approve.
+            clone.CurrentStepIndex = Math.Max(0, firstScaffold);
 
             if (string.IsNullOrWhiteSpace(clone.Summary))
             {
@@ -342,13 +358,13 @@ HARD RULES (shell-first — never violate):
 1) DEFAULT = ONE Workflow Automation. list import → Iteration → detail import are TASKS under the SAME Workflow — do NOT invent wf_list + wf_detail as two create_workflow calls.
 2) Leave workflowKey EMPTY unless the user explicitly asks for nested/multiple Workflows, or clearly separates a data pipeline from a later UI-only Workflow.
 3) First step MUST scaffold create_workflow + placeholder tasks (types+names; omit import/API setting ids) once for that Automation.
-4) Later steps FILL a named Workflow task: provider/API → Import Setting → tables/test → bind onto that taskName. Use subSteps 2.1/2.2/2.3 style.
+4) Later steps FILL a named Workflow task: provider/API → Import Setting → tables/test → bind onto that taskName. Use subSteps 2.1/2.2/2.3 style ONCE — never paste the same 2.1/2.2/2.3 block repeatedly.
 5) Do NOT put Connect-all-APIs / create-all-Import-Settings before the Workflow task tree exists.
 6) Forms / Form Group / Search / Folder / Linked Search-Target come AFTER data tasks are bound (same Workflow steps, or a separate wf_ui ONLY if user asked for a separate Workflow).
 7) Step count MUST follow the user goal (about 3–20 actionable steps + Done). Simple list→loop→detail ≈ ONE scaffold + list fill + iteration + detail fill (+ forms) + Done. Complex multi-tab: use repeatFor; still prefer ONE Workflow unless user asked to split.
 8) Last step kind=finish titled Done.
-9) Prefer ownerSkillKey app-workflow-configurator for trunk/scaffold/bind; app-import-configurator or app-api-configurator for leaf setting work when a hand-off helps; app-builder / app-search-view-config for UI leaves.
-10) summary must be ONE short sentence; details live in steps/subSteps.
+9) Scaffold step ownerSkillKey MUST be app-workflow-configurator (never API/Import/Forms). Prefer app-workflow-configurator for trunk/bind; app-import-configurator or app-api-configurator only on LATER fill steps after the shell exists; app-builder / app-search-view-config for UI leaves after data binds.
+10) summary must be ONE short sentence; details live in steps/subSteps. Max 5 unique subSteps per step. Do NOT put secrets, access tokens, or long URLs in subStep detail.
 11) Invent concrete taskName values from the user domain when possible (e.g. Import all material IDs).";
 
         static string BuildUserPrompt(
@@ -522,18 +538,7 @@ HARD RULES (shell-first — never violate):
                 s.OwnerName = WorkflowConfigConstants.DisplayName;
         }
 
-        static bool LooksScaffoldStep(AgentPlanStep s)
-        {
-            if (s == null) return false;
-            var hay = ((s.Title ?? "") + " " + (s.Detail ?? "") + " " + (s.DoneWhen ?? "")).ToLowerInvariant();
-            return hay.IndexOf("scaffold", StringComparison.Ordinal) >= 0
-                   || hay.IndexOf("placeholder", StringComparison.Ordinal) >= 0
-                   || (hay.IndexOf("create_workflow", StringComparison.Ordinal) >= 0
-                       && hay.IndexOf("add_task", StringComparison.Ordinal) >= 0)
-                   || (hay.IndexOf("create workflow", StringComparison.Ordinal) >= 0
-                       && hay.IndexOf("task", StringComparison.Ordinal) >= 0
-                       && hay.IndexOf("tree", StringComparison.Ordinal) >= 0);
-        }
+        static bool LooksScaffoldStep(AgentPlanStep s) => AgentPlanBL.IsScaffoldStep(s);
 
         static bool IsUiLeafOwner(string skillKey)
         {

@@ -326,6 +326,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                            + "✗ FORBIDDEN: invent/apply mapping without that GATE.";
                 }
 
+                WorkflowFillReuseGateBL.MarkTrustedImportSetting(context, settingId);
+
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     created = true,

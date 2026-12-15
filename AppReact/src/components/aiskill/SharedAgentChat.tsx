@@ -668,25 +668,37 @@ const parseAgentPlan = (raw: unknown): AgentPlanView | undefined => {
         const step = (s && typeof s === 'object') ? s as Record<string, unknown> : {};
         const indexRaw = step.index ?? step.Index ?? i;
         const index = typeof indexRaw === 'number' ? indexRaw : Number(indexRaw);
-        const subRaw = step.subSteps ?? step.SubSteps;
-        const subSteps: AgentPlanSubStepView[] | undefined = Array.isArray(subRaw)
-            ? subRaw.map((ss, j) => {
-                const sub = (ss && typeof ss === 'object') ? ss as Record<string, unknown> : {};
-                const siRaw = sub.index ?? sub.Index ?? (j + 1);
-                const si = typeof siRaw === 'number' ? siRaw : Number(siRaw);
-                return {
-                    index: Number.isFinite(si) ? si : (j + 1),
-                    title: String(sub.title ?? sub.Title ?? `Sub-step ${j + 1}`).trim() || `Sub-step ${j + 1}`,
-                    detail: (() => {
-                        const d = sub.detail ?? sub.Detail;
-                        return d == null || !String(d).trim() ? undefined : String(d).trim();
-                    })(),
-                    doneWhen: (() => {
-                        const d = sub.doneWhen ?? sub.DoneWhen;
-                        return d == null || !String(d).trim() ? undefined : String(d).trim();
-                    })(),
-                };
-            })
+        // Prefer one array; if both camel + Pascal were stored, concat then dedupe (LLM often repeats 2.1/2.2/2.3).
+        const subCamel = Array.isArray(step.subSteps) ? step.subSteps as unknown[] : [];
+        const subPascal = Array.isArray(step.SubSteps) ? step.SubSteps as unknown[] : [];
+        const subRaw = subCamel.length > 0
+            ? (subPascal.length > 0 && subPascal !== subCamel ? [...subCamel, ...subPascal] : subCamel)
+            : subPascal;
+        const mappedSubs = subRaw.map((ss, j) => {
+            const sub = (ss && typeof ss === 'object') ? ss as Record<string, unknown> : {};
+            const siRaw = sub.index ?? sub.Index ?? (j + 1);
+            const si = typeof siRaw === 'number' ? siRaw : Number(siRaw);
+            return {
+                index: Number.isFinite(si) ? si : (j + 1),
+                title: String(sub.title ?? sub.Title ?? `Sub-step ${j + 1}`).trim() || `Sub-step ${j + 1}`,
+                detail: (() => {
+                    const d = sub.detail ?? sub.Detail;
+                    return d == null || !String(d).trim() ? undefined : String(d).trim();
+                })(),
+                doneWhen: (() => {
+                    const d = sub.doneWhen ?? sub.DoneWhen;
+                    return d == null || !String(d).trim() ? undefined : String(d).trim();
+                })(),
+            };
+        });
+        const seenSub = new Set<string>();
+        const subSteps: AgentPlanSubStepView[] | undefined = mappedSubs.length > 0
+            ? mappedSubs.filter((sub) => {
+                const key = `${sub.title}\n${sub.detail ?? ''}`;
+                if (seenSub.has(key)) return false;
+                seenSub.add(key);
+                return true;
+            }).slice(0, 8).map((sub, j) => ({ ...sub, index: j + 1 }))
             : undefined;
         return {
             index: Number.isFinite(index) ? index : i,
