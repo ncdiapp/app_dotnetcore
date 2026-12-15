@@ -1490,11 +1490,18 @@ namespace App.BL
                     importSettingDto.DefaultSearchId = ControlTypeValueConverter.ConvertValueToInt(searchDto.Id);
                 }
 
-                if (placeUnderWorkflowAutomationMainMenu)
+                var txForMenu = AppCacheManagerBL.GetOnetHierarchyTranscationFromCache(transactionId);
+                var isWorkflowAutomation = txForMenu?.BusinessScopeId.HasValue == true
+                    && txForMenu.BusinessScopeId.Value == (int)EmAppTransactionScopeUsage.WorkflowAutomation;
+                // Workflow Automation definitions always publish under system Workflow Automation menu
+                // (same as editor Add To Main Menu) — never under Application package root.
+                if (placeUnderWorkflowAutomationMainMenu || isWorkflowAutomation)
                 {
                     var displayName = !string.IsNullOrWhiteSpace(workflowMainMenuDisplayName)
                         ? workflowMainMenuDisplayName.Trim()
-                        : (searchDto.Name ?? "Workflow");
+                        : (!string.IsNullOrWhiteSpace(txForMenu?.TransactionName)
+                            ? txForMenu.TransactionName.Trim()
+                            : (searchDto.Name ?? "Workflow"));
                     AppTreeListMenuBL.AddSearchToWorkflowAutomationMainMenu(
                         validationResult,
                         (int)searchDto.Id,
@@ -1543,11 +1550,16 @@ namespace App.BL
 
                         if (dbViewDto.SearchId.HasValue && dbViewDto.DataSetDto != null)
                         {
-                            if (placeUnderWorkflowAutomationMainMenu)
+                            // Workflow Automation → always system Workflow Automation menu (Add To Main Menu).
+                            if (placeUnderWorkflowAutomationMainMenu || isWorkflow)
                             {
+                                // Do not merge "Create Search View Successfully" into the result —
+                                // Agent must report Add To Main Menu only (runtime Search is scaffolding).
                                 var displayName = !string.IsNullOrWhiteSpace(workflowMainMenuDisplayName)
                                     ? workflowMainMenuDisplayName.Trim()
-                                    : (dbViewDto.DataSetDto.Name ?? "Workflow");
+                                    : (!string.IsNullOrWhiteSpace(transactionExDto?.TransactionName)
+                                        ? transactionExDto.TransactionName.Trim()
+                                        : (dbViewDto.DataSetDto.Name ?? "Workflow"));
                                 AppTreeListMenuBL.AddSearchToWorkflowAutomationMainMenu(
                                     validationResult,
                                     dbViewDto.SearchId.Value,
@@ -1557,6 +1569,7 @@ namespace App.BL
                             }
                             else
                             {
+                                validationResult.Merge(saveSearchViewResult.ValidationResult);
                                 QuickGenerateTransactionDefaultSeachNavigation_GenerateAppMenu(validationResult,
                                     dbViewDto.SearchId.Value, dbViewDto.DataSetDto.SaasApplicationId, dbViewDto.DataSetDto.Name, dbViewDto.DataSetDto.Description);
                             }

@@ -18,8 +18,14 @@ namespace App.BL.AIAgent.GenericAgent
     /// </summary>
     public static class SpecialistHandoffPlugin
     {
+        /// <summary>
+        /// Accept common LLM phrasings — not only settingParameterId=N.
+        /// e.g. "Import Setting ID 13", "restApiDbImportSettingId=13", "Setting Parameter ID: 13".
+        /// </summary>
         static readonly Regex SettingIdInText = new Regex(
-            @"settingParameterId\s*[=:#\s]\s*(\d+)",
+            @"(?:settingParameterId|restApiDbImportSettingId|jsonImportSettingId|excelImportSettingId|"
+            + @"Import\s+Setting\s+(?:Parameter\s+)?ID|Setting\s+Parameter\s+ID|Setting\s+ID)"
+            + @"\s*[=:#\s]\s*(\d+)",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         static readonly Regex ImportChatScopeId = new Regex(
@@ -131,11 +137,12 @@ namespace App.BL.AIAgent.GenericAgent
                 if (gate != null) return gate;
             }
 
-            // Live-import: bind setting + FilePath before App Builder (when that is the target).
+            // Live-import: bind setting + FilePath (+ Iteration/detail) before UI leaves.
             if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(targetSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase))
+                && (string.Equals(targetSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(targetSkillKey, "app-search-view-config", StringComparison.OrdinalIgnoreCase)))
             {
-                var gate = TryRefuseWorkflowToAppBuilderBeforeImportBound(context);
+                var gate = TryRefuseWorkflowToUiLeafBeforeImportBind(context, targetSkillKey);
                 if (gate != null) return gate;
             }
 
@@ -538,9 +545,10 @@ namespace App.BL.AIAgent.GenericAgent
                 return ApiJsonFail(
                     "REFUSED: cannot returnToCaller yet — Import Setting branch is incomplete (no settingParameterId). " +
                     "Do NOT bounce to Workflow mid-create. " +
-                    "Continue: import_cfg_pick_json_sample → create_from_json_file(fileId) → propose/apply mapping → " +
-                    "import_cfg_ensure_tables, then propose_specialist_handoff(returnToCaller=true, " +
-                    "seedGoal=settingParameterId=<id> + tables + remaining trunk).");
+                    "Put the id in seedGoal explicitly, e.g. seedGoal='settingParameterId=13 + tables + remaining trunk' " +
+                    "(also accepts Import Setting ID 13 / restApiDbImportSettingId=13). " +
+                    "If still creating: finish create_from_api or pick_json_sample → create_from_json_file → " +
+                    "mapping → import_cfg_ensure_tables, then propose_specialist_handoff(returnToCaller=true).");
             }
 
             // CREATE handoff: only settings created in THIS chat (or Workflow-named MODIFY id) may Return.
@@ -1021,8 +1029,8 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         /// <summary>
-        /// After Import Setting already returned and Import tasks are bound (+ FilePath), do not open Import again.
-        /// Next action follows the remaining agent plan — never re-propose app-import-configurator.
+        /// After ALL Import tasks are fully bound (+ FilePath for 66/76), do not open Import again.
+        /// List→loop→detail: list bound while detail still unbound MUST still allow Import Hand off.
         /// </summary>
         static string TryRefuseWorkflowToImportWhenAlreadyBound(AgentToolContext context)
         {
@@ -1032,7 +1040,8 @@ namespace App.BL.AIAgent.GenericAgent
             var commands = dto?.CommandActionList;
             if (commands == null || commands.Count == 0) return null;
 
-            var anyBound = false;
+            var anyImport = false;
+            var anyUnbound = false;
             foreach (var c in commands)
             {
                 if (c == null) continue;
@@ -1040,31 +1049,38 @@ namespace App.BL.AIAgent.GenericAgent
                 if (c.ActionType == WorkflowContractCatalog.JsonImportActionType
                     || c.ActionType == WorkflowContractCatalog.MultiJsonImportActionType)
                 {
+                    anyImport = true;
                     var id = attr?.JsonImportSettingId;
                     var path = (attr?.FilePath ?? "").Trim();
-                    if (id.HasValue && id.Value > 0
-                        && !string.IsNullOrWhiteSpace(path)
-                        && !string.Equals(path, "pending", StringComparison.OrdinalIgnoreCase))
-                        anyBound = true;
+                    if (!id.HasValue || id.Value <= 0
+                        || string.IsNullOrWhiteSpace(path)
+                        || string.Equals(path, "pending", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(path, "placeholder", StringComparison.OrdinalIgnoreCase))
+                        anyUnbound = true;
                 }
                 else if (c.ActionType == WorkflowContractCatalog.ExcelImportActionType
                          || c.ActionType == WorkflowContractCatalog.MultiExcelImportActionType)
                 {
+                    anyImport = true;
                     var id = attr?.ExcelImportSettingId;
                     var path = (attr?.FilePath ?? "").Trim();
-                    if (id.HasValue && id.Value > 0
-                        && !string.IsNullOrWhiteSpace(path)
-                        && !string.Equals(path, "pending", StringComparison.OrdinalIgnoreCase))
-                        anyBound = true;
+                    if (!id.HasValue || id.Value <= 0
+                        || string.IsNullOrWhiteSpace(path)
+                        || string.Equals(path, "pending", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(path, "placeholder", StringComparison.OrdinalIgnoreCase))
+                        anyUnbound = true;
                 }
                 else if (c.ActionType == WorkflowContractCatalog.RestApiImportActionType)
                 {
+                    anyImport = true;
                     var id = attr?.RestApiDbImportSettingId;
-                    if (id.HasValue && id.Value > 0) anyBound = true;
+                    if (!id.HasValue || id.Value <= 0)
+                        anyUnbound = true;
                 }
             }
 
-            if (!anyBound) return null;
+            // Still have unbound Import tasks (e.g. detail under loop) — allow another Import Hand off.
+            if (!anyImport || anyUnbound) return null;
 
             AgentPlan plan = null;
             try
@@ -1083,7 +1099,8 @@ namespace App.BL.AIAgent.GenericAgent
 
             return ApiJsonFail(
                 "REFUSED: Import Setting branch is already done on Workflow " + tid
-                + " (Import task has setting id + FilePath). Do NOT propose_specialist_handoff(app-import-configurator) again. "
+                + " (every Import task has setting id + FilePath where required). "
+                + "Do NOT propose_specialist_handoff(app-import-configurator) again. "
                 + AgentPlanBL.FormatPlanDrivenNextHint(plan));
         }
 
@@ -1211,16 +1228,20 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         /// <summary>
-        /// Workflow → App Builder only after Import file tasks have a real setting id + FilePath
-        /// (live-import trunk bind step). API Import (71) needs RestApiDbImportSettingId only.
+        /// Workflow → App Builder / Search View only after Import tasks are bound (+ FilePath for 66/76)
+        /// and list→loop shells have Iteration enabled + detail Import Setting.
         /// </summary>
-        static string TryRefuseWorkflowToAppBuilderBeforeImportBound(AgentToolContext context)
+        static string TryRefuseWorkflowToUiLeafBeforeImportBind(AgentToolContext context, string targetSkillKey)
         {
             if (!WorkflowConfigPlugin.TryResolveWorkflow(context, null, out var tid, out var dto, out var err))
             {
-                // No workflow bound — allow App Builder (may be Forms-only trunk).
+                // No workflow bound — allow UI leaf (may be Forms-only trunk).
                 return null;
             }
+
+            var leafName = string.Equals(targetSkillKey, "app-search-view-config", StringComparison.OrdinalIgnoreCase)
+                ? "Search View"
+                : "App Builder";
 
             var commands = dto?.CommandActionList;
             if (commands == null || commands.Count == 0) return null;
@@ -1234,7 +1255,7 @@ namespace App.BL.AIAgent.GenericAgent
             var apiImportTasks = commands.Where(c =>
                 c?.ActionType == WorkflowContractCatalog.RestApiImportActionType).ToList();
 
-            // No import tasks on this Workflow → Forms handoff is fine.
+            // No import tasks on this Workflow → UI handoff is fine.
             if (importFileTasks.Count == 0 && apiImportTasks.Count == 0)
                 return null;
 
@@ -1254,13 +1275,13 @@ namespace App.BL.AIAgent.GenericAgent
                 if (!settingId.HasValue || settingId.Value <= 0 || !pathOk)
                 {
                     return ApiJsonFail(
-                        "REFUSED: cannot hand off to App Builder yet on Workflow " + tid + ". " +
+                        "REFUSED: cannot hand off to " + leafName + " yet on Workflow " + tid + ". " +
                         "Finish Bind Import Setting + live FilePath first: " +
                         "workflow_config_one_task with jsonImportSettingId/excelImportSettingId from Import Setting return, " +
                         "then FilePath gate (ask_user source type → path/picker → apply). " +
                         "Import task still missing setting id and/or a real FilePath" +
                         (string.IsNullOrWhiteSpace(err) ? "." : " (" + err + ").") +
-                        " Do NOT jump to Forms while JsonImportSettingId is 0 or FilePath is empty/placeholder.");
+                        " Do NOT jump to " + leafName + " while JsonImportSettingId is 0 or FilePath is empty/placeholder.");
                 }
             }
 
@@ -1270,9 +1291,20 @@ namespace App.BL.AIAgent.GenericAgent
                 if (!restId.HasValue || restId.Value <= 0)
                 {
                     return ApiJsonFail(
-                        "REFUSED: cannot hand off to App Builder yet on Workflow " + tid + ". " +
-                        "Bind restApiDbImportSettingId on the API Import task (71) first, then Forms.");
+                        "REFUSED: cannot hand off to " + leafName + " yet on Workflow " + tid + ". " +
+                        "Bind restApiDbImportSettingId on EVERY API Import task (71) first " +
+                        "(list AND detail under Iteration). Then configure Iteration KEY, then " + leafName + ".");
                 }
+            }
+
+            // Composition named as loop with child Import but IsBatchCommand off → still incomplete.
+            if (AgentPlanRuntimeBL.WorkflowListLoopStillIncomplete(tid, context))
+            {
+                return ApiJsonFail(
+                    "REFUSED: cannot hand off to " + leafName + " yet on Workflow " + tid + ". " +
+                    "List→loop→detail is incomplete: enable Iteration Main Loop (IsBatchCommand) on the loop " +
+                    "Composition, bind detail Import Setting, and map detail API param to Iteration KEY (-1). " +
+                    "Do NOT jump to " + leafName + " while the loop/detail shell is unfinished.");
             }
 
             return null;

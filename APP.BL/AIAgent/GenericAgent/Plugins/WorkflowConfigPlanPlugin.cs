@@ -190,10 +190,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("workflow_publish_to_main_menu",
-            "Same as Workflow Editor 'Add To Main Menu': publish run Form+Search and place a shortcut under the left Workflow Automation submenu " +
-            "(before Workflow Management). Idempotent if already published. " +
-            "applicationId optional when the Workflow already has SaasApplicationId. Auto-applies (no Apply card). " +
-            "After live-import bind+FilePath the platform often publishes automatically — call this if menu is still missing.")]
+            "Same as Workflow Editor 'Add To Main Menu': add this Workflow under the system left-sidebar parent "
+            + "'Workflow Automation' (before Workflow Management). "
+            + "Internally ensures run Form/Search scaffolding — do NOT tell the user you Created a Search View "
+            + "for imported table data; say only that the Workflow was added to Workflow Automation menu. "
+            + "Idempotent if already published. applicationId optional when Workflow already has SaasApplicationId. "
+            + "Auto-applies (no Apply card). After live-import bind the platform often publishes automatically — "
+            + "call this if the Workflow Automation menu item is still missing.")]
         public async Task<string> PublishToMainMenu(
             AgentToolContext context = null,
             [AgentParam("Workflow TransactionId; omit = Workflow open in the editor.")] int? workflowTransactionId = null,
@@ -206,11 +209,20 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (!WorkflowConfigPlugin.TryResolveWorkflow(context, workflowTransactionId, out var tid, out var dto, out var err))
                     return ApiIntegrationConfigBL.Fail(err);
 
+                var wfName = string.IsNullOrWhiteSpace(dto?.TransactionName)
+                    ? ("Workflow " + tid)
+                    : dto.TransactionName.Trim();
                 var ok = PublishWorkflowToMainMenuCore(tid, applicationId ?? dto?.SaasApplicationId, out var pubErr, dto?.TransactionName);
-                if (!ok) return ApiIntegrationConfigBL.Fail(pubErr ?? "Publish to Workflow Automation menu failed.");
+                if (!ok) return ApiIntegrationConfigBL.Fail(pubErr ?? "Add To Main Menu under Workflow Automation failed.");
 
                 await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
                 await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
+
+                var menuPath = "Workflow Automation / " + wfName;
+                var summary =
+                    "Added Workflow '" + wfName + "' to Workflow Automation menu (Add To Main Menu). "
+                    + "Menu path: " + menuPath + ". "
+                    + "✗ Do NOT describe this as Created Search View for imported tables.";
 
                 // List→loop→detail: reconcile first — Rest API "fully bound" must not skip Done.
                 object listLoopContinue = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, tid)
@@ -220,7 +232,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (listLoopContinue != null)
                 {
                     var finished = (listLoopContinue as JObject)?.Value<bool?>("agentPlanFinished") == true;
-                    next = "Sidebar should show the Workflow under Workflow Automation. "
+                    next = summary + " "
                            + (finished
                                ? ("List→loop→detail is complete. Steps Current is Done. "
                                   + "REQUIRED: briefly summarize and finish — do NOT stay on Automate.")
@@ -229,18 +241,20 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 else if (IsWorkflowImportFullyBound(tid))
                 {
                     trunkContinue = await AgentPlanRuntimeBL.AdvanceAfterImportBoundAsync(context, tid).ConfigureAwait(false);
-                    next = "Sidebar should show the Workflow under Workflow Automation. "
-                           + BuildNextAfterImportBind(trunkContinue as JObject, publishedMenu: true);
+                    next = summary + " " + BuildNextAfterImportBind(trunkContinue as JObject, publishedMenu: true);
                 }
                 else
-                    next = "Sidebar should show the Workflow under Workflow Automation. "
-                           + "Continue the remaining agent plan steps (whatever the plan lists next — not hard-wired).";
+                    next = summary + " Continue the remaining agent plan steps (whatever the plan lists next — not hard-wired).";
 
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     published = true,
+                    addedToMainMenu = true,
+                    action = "add_to_main_menu",
+                    parentMenu = "Workflow Automation",
                     workflowTransactionId = tid,
-                    menuPath = "Workflow Automation / " + (string.IsNullOrWhiteSpace(dto?.TransactionName) ? ("Workflow " + tid) : dto.TransactionName.Trim()),
+                    menuPath,
+                    summary,
                     listLoopContinue,
                     trunkContinue,
                     NextStep = next
@@ -494,15 +508,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         var freshDtoNoChange = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
                         var pubOkNoChange = PublishWorkflowToMainMenuCore(
                             tid, freshDtoNoChange?.SaasApplicationId, out var pubErrNoChange, freshDtoNoChange?.TransactionName);
+                        var pubNameNoChange = string.IsNullOrWhiteSpace(freshDtoNoChange?.TransactionName)
+                            ? ("Workflow " + tid)
+                            : freshDtoNoChange.TransactionName.Trim();
                         publishedMenuNoChange = new
                         {
                             attempted = true,
                             published = pubOkNoChange,
+                            addedToMainMenu = pubOkNoChange,
+                            action = "add_to_main_menu",
+                            parentMenu = "Workflow Automation",
                             error = pubOkNoChange ? null : pubErrNoChange,
-                            menuPath = pubOkNoChange
-                                ? ("Workflow Automation / " + (string.IsNullOrWhiteSpace(freshDtoNoChange?.TransactionName)
-                                    ? ("Workflow " + tid)
-                                    : freshDtoNoChange.TransactionName.Trim()))
+                            menuPath = pubOkNoChange ? ("Workflow Automation / " + pubNameNoChange) : null,
+                            summary = pubOkNoChange
+                                ? ("Added Workflow '" + pubNameNoChange
+                                   + "' to Workflow Automation menu (Add To Main Menu). "
+                                   + "✗ Do NOT describe this as Created Search View for imported tables.")
                                 : null
                         };
                         if (pubOkNoChange)
@@ -633,15 +654,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     var freshDto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
                     var pubOk = PublishWorkflowToMainMenuCore(
                         tid, freshDto?.SaasApplicationId, out var pubErr, freshDto?.TransactionName);
+                    var pubName = string.IsNullOrWhiteSpace(freshDto?.TransactionName)
+                        ? ("Workflow " + tid)
+                        : freshDto.TransactionName.Trim();
                     publishedMenu = new
                     {
                         attempted = true,
                         published = pubOk,
+                        addedToMainMenu = pubOk,
+                        action = "add_to_main_menu",
+                        parentMenu = "Workflow Automation",
                         error = pubOk ? null : pubErr,
-                        menuPath = pubOk
-                            ? ("Workflow Automation / " + (string.IsNullOrWhiteSpace(freshDto?.TransactionName)
-                                ? ("Workflow " + tid)
-                                : freshDto.TransactionName.Trim()))
+                        menuPath = pubOk ? ("Workflow Automation / " + pubName) : null,
+                        summary = pubOk
+                            ? ("Added Workflow '" + pubName
+                               + "' to Workflow Automation menu (Add To Main Menu). "
+                               + "✗ Do NOT describe this as Created Search View for imported tables.")
                             : null
                     };
                     if (pubOk)
@@ -936,7 +964,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             if (string.IsNullOrWhiteSpace(next))
                 next = "Follow the remaining agent plan steps.";
             if (publishedMenu)
-                next = "Platform published under Workflow Automation (Add To Main Menu). " + next;
+                next = "Platform already Added Workflow to Workflow Automation menu (Add To Main Menu). "
+                       + "✗ FORBIDDEN: say Created Search View for imported tables. "
+                       + next;
             // When Hand-off was shown, do not also ask for reload — that popup buries the card.
             if (trunkContinue?.Value<bool?>("specialistHandoffProposed") == true
                 || !string.IsNullOrWhiteSpace(trunkContinue?.Value<string>("nextSkillKey")))

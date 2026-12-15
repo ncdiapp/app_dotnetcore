@@ -37,6 +37,8 @@ const WORKFLOW_EDITOR_AUTO_CONTINUE_IMPORT_RETURN =
   '✗ FORBIDDEN: FinalResponse-only / ask user to type CONTINUE — act with tools THIS TURN. ' +
   'After bind+FilePath(+publish): platform advances agent plan and follows the plan Current step ' +
   '(finish, or Hand off whichever Specialist that step names — App Builder/Forms is only one possible example; or Workflow-owned work like schedule). ' +
+  'When platform / workflow_publish_to_main_menu adds the Workflow: say only Added Workflow to Workflow Automation menu (Add To Main Menu). ' +
+  '✗ FORBIDDEN: call that Created Search View for imported table data. ' +
   'Otherwise if Tasks has only a root Composition (no Import-type child 66/76/71): add_task Import-type, apply, reload, then hand off Import Setting (returnToCaller).';
 
 /** After any non-Import Specialist Return — follow remaining plan; do not empty-handoff same branch. */

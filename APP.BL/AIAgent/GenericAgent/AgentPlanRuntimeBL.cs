@@ -334,6 +334,169 @@ namespace App.BL.AIAgent.GenericAgent
             }
         }
 
+        /// <summary>
+        /// True when Workflow still has Import work after an Import Setting Return:
+        /// unbound 71/66/76 setting ids, JSON/Excel FilePath missing, or list→loop incomplete.
+        /// Used to prevent "plan Done" short-circuit that kills the trunk mid-bind.
+        /// </summary>
+        public static bool WorkflowImportBindStillNeeded(int workflowTransactionId, AgentToolContext context = null)
+        {
+            try
+            {
+                var tid = workflowTransactionId;
+                if (tid <= 0 && context != null)
+                    Plugins.WorkflowConfigPlugin.TryResolveWorkflow(context, null, out tid, out _, out _);
+                if (tid <= 0) return false;
+
+                var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
+                var commands = dto?.CommandActionList;
+                if (commands == null || commands.Count == 0) return false;
+
+                foreach (var c in commands)
+                {
+                    if (c == null) continue;
+                    var at = c.ActionType;
+                    var isRest = at == WorkflowConfig.WorkflowContractCatalog.RestApiImportActionType;
+                    var isJson = at == WorkflowConfig.WorkflowContractCatalog.JsonImportActionType
+                        || at == WorkflowConfig.WorkflowContractCatalog.MultiJsonImportActionType;
+                    var isExcel = at == WorkflowConfig.WorkflowContractCatalog.ExcelImportActionType
+                        || at == WorkflowConfig.WorkflowContractCatalog.MultiExcelImportActionType;
+                    if (!isRest && !isJson && !isExcel) continue;
+
+                    var attr = c.ActionAttribute;
+                    if (isRest)
+                    {
+                        var id = attr?.RestApiDbImportSettingId;
+                        if (!id.HasValue || id.Value <= 0) return true;
+                        continue;
+                    }
+
+                    var settingId = isJson ? attr?.JsonImportSettingId : attr?.ExcelImportSettingId;
+                    if (!settingId.HasValue || settingId.Value <= 0) return true;
+                    var filePath = (attr?.FilePath ?? "").Trim();
+                    if (string.IsNullOrWhiteSpace(filePath)
+                        || string.Equals(filePath, "pending", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(filePath, "placeholder", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+
+                return WorkflowListLoopStillIncomplete(tid, context, commands);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// List→loop→detail shell incomplete: loop Composition without IsBatchCommand,
+        /// unbound detail under a loop-named parent, or detail missing Iteration KEY map.
+        /// </summary>
+        public static bool WorkflowListLoopStillIncomplete(
+            int workflowTransactionId,
+            AgentToolContext context = null,
+            IReadOnlyList<APP.Components.EntityDto.AppProjectWorkFlowActionExDto> commands = null)
+        {
+            try
+            {
+                var cmds = commands;
+                if (cmds == null || cmds.Count == 0)
+                {
+                    var tid = workflowTransactionId;
+                    if (tid <= 0 && context != null)
+                        Plugins.WorkflowConfigPlugin.TryResolveWorkflow(context, null, out tid, out _, out _);
+                    if (tid <= 0) return false;
+                    var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
+                    cmds = dto?.CommandActionList;
+                }
+                if (cmds == null || cmds.Count == 0) return false;
+
+                var loopLike = cmds.Where(c =>
+                {
+                    if (c == null) return false;
+                    if (c.ActionType != WorkflowConfig.WorkflowContractCatalog.CompositionActionType)
+                        return false;
+                    if (c.ActionAttribute?.IsWorkflowRootCommand == true) return false;
+                    var name = (c.Name ?? "").Trim();
+                    return name.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0
+                           || name.IndexOf("iterat", StringComparison.OrdinalIgnoreCase) >= 0
+                           || name.IndexOf("batch", StringComparison.OrdinalIgnoreCase) >= 0;
+                }).ToList();
+                if (loopLike.Count == 0) return false;
+
+                foreach (var loop in loopLike)
+                {
+                    if (loop.ActionAttribute?.IsBatchCommand != true)
+                        return true; // loop shell present but Iteration Main Loop not enabled
+                }
+
+                var type71 = cmds.Where(c =>
+                    c != null
+                    && c.ActionType == WorkflowConfig.WorkflowContractCatalog.RestApiImportActionType)
+                    .ToList();
+                if (type71.Count < 2) return false; // single-import Workflow — not list→loop
+
+                var insideLoopBound = type71
+                    .Where(c => c.ActionAttribute?.RestApiDbImportSettingId > 0
+                                && WorkflowConfig.WorkflowValidator.IsUnderIterationMainLoop(
+                                    cmds, Convert.ToInt32(c.Id)))
+                    .ToList();
+                var insideLoopAny = type71
+                    .Where(c => WorkflowConfig.WorkflowValidator.IsUnderIterationMainLoop(
+                        cmds, Convert.ToInt32(c.Id)))
+                    .ToList();
+
+                // Child Import under Iteration exists but unbound, or KEY map missing.
+                if (insideLoopAny.Count > 0 && insideLoopBound.Count == 0)
+                    return true;
+                if (insideLoopBound.Count > 0
+                    && !insideLoopBound.Any(WorkflowConfig.WorkflowValidator.UsesIterationKeyParam))
+                    return true;
+
+                // Loop enabled but no child Import under it yet (tree incomplete).
+                if (insideLoopAny.Count == 0 && type71.Count >= 2)
+                    return true;
+
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// After Import Setting Return: if pointer landed on Done/finish but bind work remains,
+        /// pull Current back onto the last Workflow-owned work step so Plan Rail + continue stay alive.
+        /// </summary>
+        public static AgentPlan ClampImportReturnAwayFromPrematureDone(AgentPlan plan, bool bindStillNeeded)
+        {
+            if (plan?.Steps == null || plan.Steps.Count == 0 || !bindStillNeeded)
+                return plan;
+            if (!AgentPlanBL.IsPlanCompleteOrFinish(plan))
+                return plan;
+
+            var lastWork = -1;
+            for (var i = 0; i < plan.Steps.Count; i++)
+            {
+                var s = plan.Steps[i];
+                if (s == null) continue;
+                if (string.Equals(s.Kind, "finish", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (string.IsNullOrWhiteSpace(s.OwnerSkillKey)
+                    && ((s.Title ?? "").IndexOf("Done", StringComparison.OrdinalIgnoreCase) >= 0
+                        || string.Equals(s.Kind, "done", StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                lastWork = i;
+            }
+            if (lastWork < 0) return plan;
+            if (Math.Max(0, plan.CurrentStepIndex) <= lastWork) return plan;
+            var clone = AgentPlanBL.Clone(plan) ?? plan;
+            clone.CurrentStepIndex = lastWork;
+            AgentPlanBL.ResetSubStepForCurrent(clone);
+            return clone;
+        }
+
         /// <summary>Emit agent_plan step event + persist assistant message with agentPlan JSON.</summary>
         public static async Task EmitAndPersistAsync(
             AgentToolContext context,

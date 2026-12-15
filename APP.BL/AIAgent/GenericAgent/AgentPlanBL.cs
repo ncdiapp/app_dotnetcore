@@ -1284,6 +1284,15 @@ namespace App.BL.AIAgent.GenericAgent
         static bool IsPassiveReturnMarker(AgentPlanStep step)
         {
             if (step == null) return true;
+            var hay = ((step.Title ?? "") + " " + (step.Detail ?? "")).Trim();
+            // Bind / FilePath / live-import trunk work must never be skipped after Import Return
+            // even when Kind=return and OwnerSkillKey was left empty by the LLM planner.
+            if (hay.IndexOf("FilePath", StringComparison.OrdinalIgnoreCase) >= 0
+                || hay.IndexOf("bind", StringComparison.OrdinalIgnoreCase) >= 0
+                || hay.IndexOf("Import Setting", StringComparison.OrdinalIgnoreCase) >= 0
+                || hay.IndexOf("publish menu", StringComparison.OrdinalIgnoreCase) >= 0
+                || hay.IndexOf("restApiDbImportSettingId", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
             var owner = (step.OwnerSkillKey ?? "").Trim();
             if (string.IsNullOrWhiteSpace(owner)) return true;
             if (string.Equals(owner, WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))

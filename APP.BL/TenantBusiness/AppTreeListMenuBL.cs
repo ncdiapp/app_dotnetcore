@@ -963,10 +963,11 @@ namespace App.BL
             if (existing != null)
             {
                 validationResult.Items.Add(new ValidationItem(
-                    typeof(AppSearchExDto),
-                    "App_SaveDataSetAndCreateSearchView_OK",
+                    typeof(AppListMenuEntity),
+                    "App_Workflow_AddToMainMenu_AlreadyExists",
                     ValidationItemType.Warning,
-                    "Workflow main menu already exists.\nMenu path: Workflow Automation / " + (existing.Name ?? menuName)));
+                    "Workflow already on Workflow Automation menu (Add To Main Menu).\n"
+                    + "Menu path: Workflow Automation / " + (existing.Name ?? menuName)));
                 return;
             }
 
@@ -995,11 +996,14 @@ namespace App.BL
             var saveResult = SaveOneAppListMenuTreeNode(newItem);
             if (saveResult.IsSuccessfulWithResult)
             {
+                // Do NOT say "Created Search View" — that confuses with imported-table Search Views.
+                // Runtime Form/Search are scaffolding; the user-facing action is Add To Main Menu.
                 validationResult.Items.Add(new ValidationItem(
-                    typeof(AppSearchExDto),
-                    "App_SaveDataSetAndCreateSearchView_OK",
+                    typeof(AppListMenuEntity),
+                    "App_Workflow_AddToMainMenu_OK",
                     ValidationItemType.Message,
-                    "New Workflow main menu created.\nMenu path: Workflow Automation / " + displayName));
+                    "Added Workflow to Workflow Automation menu (Add To Main Menu).\n"
+                    + "Menu path: Workflow Automation / " + displayName));
             }
             else
             {

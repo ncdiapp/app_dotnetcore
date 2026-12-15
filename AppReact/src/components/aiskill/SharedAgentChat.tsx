@@ -800,7 +800,8 @@ const needsPlatformTrunkResume = (
         if (!m || m.role !== 'assistant') continue;
         const c = (m.content || '').trim();
         // Plan snapshot alone does not count as trunk work.
-        if (/agent plan updated after return/i.test(c) && !(m.toolSteps?.length) && !(m.handoffProposals?.length)) {
+        if ((/agent plan updated after return/i.test(c) || /agent plan carried from/i.test(c))
+            && !(m.toolSteps?.length) && !(m.handoffProposals?.length)) {
             continue;
         }
         if ((m.toolSteps?.length ?? 0) > 0) return false;
@@ -2523,6 +2524,7 @@ const SharedAgentChat: React.FC<Props> = ({
                             const ac = (row.content || '').trim();
                             // Skip plan snapshots; keep scanning for the Return user turn.
                             if (!ac || /agent plan updated after return/i.test(ac)
+                                || /agent plan carried from/i.test(ac)
                                 || (!!(row.agentPlan?.steps?.length) && !(row.toolSteps?.length)
                                     && !(row.handoffProposals?.length) && !row.handoff)) {
                                 continue;

@@ -343,6 +343,34 @@ namespace App.BL.AIAgent.GenericAgent
                 });
             AppGenericAgentSessionBL.TryAutoTitle(targetSessionKey, agent.SkillKey, userId, content);
 
+            // Seed trunk agentPlan so leaf Plan Rail / Plan tab stay visible (same as Return path).
+            // Text-only "Original user request / agent plan" is not enough for the UI rail.
+            try
+            {
+                var priorPlan = AgentPlanBL.TryFindLatest(sourceDetail?.Messages);
+                if (priorPlan != null)
+                {
+                    var planSnapshot = AgentPlanBL.Clone(priorPlan) ?? priorPlan;
+                    AgentPlanBL.NormalizeSubStepsInPlace(planSnapshot);
+                    AppGenericAgentSessionBL.AppendMessage(
+                        targetSessionKey,
+                        agent.SkillKey,
+                        userId,
+                        dsId,
+                        new JObject
+                        {
+                            ["role"] = "assistant",
+                            ["content"] = "Agent plan carried from " + sourceAgentLabel + ".",
+                            ["agentPlan"] = JObject.FromObject(planSnapshot),
+                            ["platformPlanSnapshot"] = true
+                        });
+                }
+            }
+            catch (Exception swallowed)
+            {
+                SwallowLog.Write(swallowed, "Persist agent plan on specialist handoff must not fail handoff");
+            }
+
             AppGenericAgentSessionBL.AppendMessage(
                 sourceSessionKey.Trim(),
                 branchSkillKey,
@@ -447,6 +475,18 @@ namespace App.BL.AIAgent.GenericAgent
                 }
                 var priorPlan = AgentPlanBL.TryFindLatest(callerDetail?.Messages);
                 advancedPlan = AgentPlanRuntimeBL.AdvanceAfterBranchReturn(priorPlan, branchSkillKey);
+                // Import Setting Return must not jump to Done while Import tasks still need bind/FilePath.
+                if (advancedPlan != null
+                    && string.Equals(branchSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    var wfForClamp = TryParseWorkflowIdFromSessionKey(callerSession);
+                    if (wfForClamp <= 0)
+                        wfForClamp = TryFindWorkflowIdInText(
+                            outcomes + " " + originalBlock + " " + (evidence?.Text ?? ""));
+                    var bindNeeded = AgentPlanRuntimeBL.WorkflowImportBindStillNeeded(wfForClamp);
+                    advancedPlan = AgentPlanRuntimeBL.ClampImportReturnAwayFromPrematureDone(
+                        advancedPlan, bindNeeded);
+                }
             }
             catch (Exception swallowed)
             {
@@ -491,29 +531,34 @@ namespace App.BL.AIAgent.GenericAgent
                 if (boundSettingId > 0)
                 {
                     content.AppendLine(
-                        "Platform already bound jsonImportSettingId=" + boundSettingId
+                        "Platform already bound Import Setting " + boundSettingId
                         + (boundCommandId > 0 ? (" on Import task commandId=" + boundCommandId) : "")
-                        + " (same as editor Import Setting dropdown). "
+                        + " (jsonImportSettingId / excelImportSettingId / restApiDbImportSettingId — same as editor dropdown). "
                         + "Call request_workflow_reload NOW so the left editor shows the setting. "
-                        + "Then MANDATORY FilePath gate — ask_user source type "
+                        + "JSON/Excel (66/76): then MANDATORY FilePath gate — ask_user source type "
                         + "(server folder/file, URL, FTP folder/file, App File MGT folder/file) → "
                         + "workflow_pick_live_import_source OR ask_user for path/URL → "
                         + "workflow_config_one_task filePath (platform auto-applies); "
-                        + "platform auto-publishes Add To Main Menu; request_workflow_reload. "
-                        + "✗ Do NOT propose returnToCaller. ✗ Do NOT hand off Import Setting again. "
-                        + "✗ Do NOT leave JsonImportSettingId empty/0.");
+                        + "API Import (71): FilePath not required — continue list→loop→detail / Iteration KEY. "
+                        + "platform auto-publishes Add To Main Menu when applicable; request_workflow_reload. "
+                        + "✗ Do NOT propose returnToCaller. ✗ Do NOT hand off Import Setting again for the same bind. "
+                        + "✗ Do NOT leave Import Setting id empty/0 on remaining unbound Import tasks.");
                 }
                 else
                 {
                     content.AppendLine(
-                        "Next (Workflow trunk): IMMEDIATELY workflow_config_one_task optionsJson={jsonImportSettingId or excelImportSettingId} " +
-                        "(platform auto-applies — no Apply card); request_workflow_reload; " +
-                        "then MANDATORY FilePath gate — ask_user source type " +
-                        "(server folder/file, URL, FTP folder/file, App File MGT folder/file) → " +
-                        "workflow_pick_live_import_source OR ask_user for path/URL → " +
-                        "workflow_config_one_task filePath (platform auto-applies — no Apply card); " +
-                        "platform auto-publishes Add To Main Menu under Workflow Automation; request_workflow_reload. " +
-                        "Do NOT invent FilePath. Do NOT hand off Import Setting again. Do NOT propose returnToCaller.");
+                        "Next (Workflow trunk): IMMEDIATELY workflow_config_one_task optionsJson="
+                        + "{jsonImportSettingId or excelImportSettingId or restApiDbImportSettingId} "
+                        + "(platform auto-applies — no Apply card); request_workflow_reload; "
+                        + "JSON/Excel (66/76): then MANDATORY FilePath gate — ask_user source type "
+                        + "(server folder/file, URL, FTP folder/file, App File MGT folder/file) → "
+                        + "workflow_pick_live_import_source OR ask_user for path/URL → "
+                        + "workflow_config_one_task filePath (platform auto-applies — no Apply card); "
+                        + "API Import (71): skip FilePath — bind restApiDbImportSettingId then continue Iteration/detail. "
+                        + "platform auto-publishes Add To Main Menu under Workflow Automation when applicable; "
+                        + "request_workflow_reload. "
+                        + "Do NOT invent FilePath. Do NOT hand off Import Setting again for the same bind. "
+                        + "Do NOT propose returnToCaller.");
                 }
                 content.AppendLine();
             }
@@ -673,7 +718,9 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         static readonly Regex SettingParameterIdRegex = new Regex(
-            @"settingParameterId\s*[=:#\s]\s*(\d+)",
+            @"(?:settingParameterId|restApiDbImportSettingId|jsonImportSettingId|excelImportSettingId|"
+            + @"Import\s+Setting\s+(?:Parameter\s+)?ID|Setting\s+Parameter\s+ID|Setting\s+ID)"
+            + @"\s*[=:#\s]\s*(\d+)",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         /// <summary>
@@ -704,39 +751,58 @@ namespace App.BL.AIAgent.GenericAgent
                 if (commands == null || commands.Count == 0)
                     return "Workflow " + workflowTransactionId + " has no tasks to bind.";
 
+                // Prefer first unbound Import task: REST 71 (list→loop) then JSON/Excel 66/76.
                 AppProjectWorkFlowActionExDto target = null;
+                var boundAsRest = false;
                 foreach (var c in commands)
                 {
-                    if (c == null) continue;
-                    var isJson = c.ActionType == WorkflowContractCatalog.JsonImportActionType
-                        || c.ActionType == WorkflowContractCatalog.MultiJsonImportActionType;
-                    var isExcel = c.ActionType == WorkflowContractCatalog.ExcelImportActionType
-                        || c.ActionType == WorkflowContractCatalog.MultiExcelImportActionType;
-                    if (!isJson && !isExcel) continue;
-
+                    if (c == null || c.ActionType != WorkflowContractCatalog.RestApiImportActionType)
+                        continue;
                     var attr = c.ActionAttribute ?? new AppActionAttributeDto();
                     c.ActionAttribute = attr;
-                    if (isJson)
+                    if (attr.RestApiDbImportSettingId.HasValue && attr.RestApiDbImportSettingId.Value > 0
+                        && attr.RestApiDbImportSettingId.Value != settingId)
+                        continue;
+                    if (attr.RestApiDbImportSettingId.HasValue && attr.RestApiDbImportSettingId.Value > 0)
+                        continue; // already bound (same or other) — leave for sibling tasks
+                    attr.RestApiDbImportSettingId = settingId;
+                    target = c;
+                    boundAsRest = true;
+                    break;
+                }
+                if (target == null)
+                {
+                    foreach (var c in commands)
                     {
-                        if (attr.JsonImportSettingId.HasValue && attr.JsonImportSettingId.Value > 0
-                            && attr.JsonImportSettingId.Value != settingId)
-                            continue; // already bound to a different setting
-                        attr.JsonImportSettingId = settingId;
+                        if (c == null) continue;
+                        var isJson = c.ActionType == WorkflowContractCatalog.JsonImportActionType
+                            || c.ActionType == WorkflowContractCatalog.MultiJsonImportActionType;
+                        var isExcel = c.ActionType == WorkflowContractCatalog.ExcelImportActionType
+                            || c.ActionType == WorkflowContractCatalog.MultiExcelImportActionType;
+                        if (!isJson && !isExcel) continue;
+
+                        var attr = c.ActionAttribute ?? new AppActionAttributeDto();
+                        c.ActionAttribute = attr;
+                        if (isJson)
+                        {
+                            if (attr.JsonImportSettingId.HasValue && attr.JsonImportSettingId.Value > 0)
+                                continue;
+                            attr.JsonImportSettingId = settingId;
+                            target = c;
+                            break;
+                        }
+
+                        if (attr.ExcelImportSettingId.HasValue && attr.ExcelImportSettingId.Value > 0)
+                            continue;
+                        attr.ExcelImportSettingId = settingId;
                         target = c;
                         break;
                     }
-
-                    if (attr.ExcelImportSettingId.HasValue && attr.ExcelImportSettingId.Value > 0
-                        && attr.ExcelImportSettingId.Value != settingId)
-                        continue;
-                    attr.ExcelImportSettingId = settingId;
-                    target = c;
-                    break;
                 }
 
                 if (target == null)
-                    return "No unbound Import JSON/Excel task found on Workflow " + workflowTransactionId
-                        + " — add_task 66/76 first or bind manually.";
+                    return "No unbound Import task (71/66/76) found on Workflow " + workflowTransactionId
+                        + " — add_task first or bind manually.";
 
                 var save = AppTransactionCommandBL.SaveOneWorkflowAutomation(dto);
                 if (save == null || save.ValidationResult.HasErrors)
@@ -747,8 +813,9 @@ namespace App.BL.AIAgent.GenericAgent
                 boundCommandId = target.Id == null ? 0 : Convert.ToInt32(target.Id);
                 // Returned from Import Setting branch this session — safe to auto-bind / re-bind later.
                 WorkflowFillReuseGateBL.MarkTrustedImportSetting(workflowChatSessionKey, settingId);
+                var bindField = boundAsRest ? "restApiDbImportSettingId" : "jsonImportSettingId/excelImportSettingId";
                 return "✓ Platform auto-bound Import Setting " + settingId
-                    + " onto task '" + (target.Name ?? "") + "' (commandId=" + boundCommandId
+                    + " (" + bindField + ") onto task '" + (target.Name ?? "") + "' (commandId=" + boundCommandId
                     + ") — same as selecting it in File / Import Settings.";
             }
             catch (Exception ex)
@@ -2273,10 +2340,7 @@ namespace App.BL.AIAgent.GenericAgent
         {
             id = 0;
             if (string.IsNullOrWhiteSpace(text)) return false;
-            var m = System.Text.RegularExpressions.Regex.Match(
-                text,
-                @"settingParameterId\s*[=:#\s]\s*(\d+)",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            var m = SettingParameterIdRegex.Match(text);
             return m.Success && int.TryParse(m.Groups[1].Value, out id) && id > 0;
         }
 

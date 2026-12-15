@@ -193,8 +193,10 @@ Import Setting just returned with settingParameterId (+ staging tables). YOU are
 CURRENT trunk step is Bind Import Setting + live FilePath — do that NOW before later plan steps.
 1) Platform often already bound jsonImportSettingId on Return — call request_workflow_reload so the editor Import Setting dropdown shows it. If still 0: workflow_config_one_task optionsJson={ jsonImportSettingId } (AUTO-APPLIES). Never leave JsonImportSettingId empty/0.
 2) Run the Import FilePath gate (Step A source type → Step B value/picker → Step C workflow_config_one_task filePath — AUTO-APPLIES). Do not invent FilePath / leave placeholder.
-3) When Import task is fully bound, platform AUTO-PUBLISHES like editor Add To Main Menu. If menu missing: workflow_publish_to_main_menu.
+3) When Import task is fully bound, platform AUTO-PUBLISHES like editor Add To Main Menu under system Workflow Automation. If menu missing: workflow_publish_to_main_menu.
 4) After bind + FilePath (+ publish): platform ADVANCES trunk off Bind and follows the plan's Current step — finish, hand off that step's Specialist (App Builder is only one possible example), or continue Workflow-owned work. Do NOT invent App Builder unless Current owns app-builder.
+✓ When reporting publish: say only ""Added Workflow to Workflow Automation menu (Add To Main Menu)"".
+✗ FORBIDDEN: describe Add To Main Menu as Created Search View for imported table data (runtime Form/Search is scaffolding only).
 ✗ FORBIDDEN: propose returnToCaller after Import Setting already returned — you ARE the trunk; bind + FilePath next.
 ✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again.
 ✗ Do NOT propose_specialist_handoff(app-builder) until setting id AND non-empty FilePath (and only when the plan Current step is App Builder).
@@ -609,11 +611,22 @@ A render button click arrives as a user message. If the user picked a row or a f
                             await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
                             return;
                         }
-                        if (forced != null
+                        var specialistSaysDone = forced != null
                             && (forced.Value<bool?>("agentPlanFinished") == true
                                 || string.Equals(forced.Value<string>("nextAction"), "Finish",
                                     StringComparison.OrdinalIgnoreCase)
-                                || AgentPlanBL.IsPlanCompleteOrFinish(plan)))
+                                || AgentPlanBL.IsPlanCompleteOrFinish(plan));
+                        var trunkBindStillNeeded = false;
+                        if (specialistSaysDone)
+                        {
+                            try
+                            {
+                                trunkBindStillNeeded =
+                                    AgentPlanRuntimeBL.WorkflowImportBindStillNeeded(0, context);
+                            }
+                            catch { /* non-blocking */ }
+                        }
+                        if (specialistSaysDone && !trunkBindStillNeeded)
                         {
                             var doneMsg =
                                 "Specialist branch returned and the remaining agent plan is Done. "
@@ -626,11 +639,19 @@ A render button click arrives as a user message. If the user picked a row or a f
                             await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
                             return;
                         }
-                        if (forced != null)
+                        if (forced != null || trunkBindStillNeeded)
                         {
                             systemPrompt = (systemPrompt ?? "") + "\n\n"
                                 + "## Platform continue after Return (must act this turn)\n"
-                                + AgentPlanRuntimeBL.FormatNextAfterContinue(forced)
+                                + (trunkBindStillNeeded
+                                    ? "Plan pointer may say Done, but list→loop→detail / Import bind is still incomplete "
+                                      + "(Iteration Main Loop, detail Import Setting, or KEY map). "
+                                      + "Do NOT summarize Done. Configure loop + detail THIS TURN "
+                                      + "(or Hand off Import Setting for the unbound detail task).\n"
+                                    : "")
+                                + (forced != null
+                                    ? AgentPlanRuntimeBL.FormatNextAfterContinue(forced)
+                                    : "Continue remaining Workflow trunk work NOW.")
                                 + "\n✗ FORBIDDEN: FinalResponse-only / idle end. Call tools or propose Hand off NOW.";
                         }
                     }
@@ -660,10 +681,23 @@ A render button click arrives as a user message. If the user picked a row or a f
                             await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
                             return;
                         }
-                        if (forcedImport != null
+                        var importPlanSaysDone = forcedImport != null
                             && (forcedImport.Value<bool?>("agentPlanFinished") == true
                                 || string.Equals(forcedImport.Value<string>("nextAction"), "Finish",
-                                    StringComparison.OrdinalIgnoreCase)))
+                                    StringComparison.OrdinalIgnoreCase));
+                        // Plan pointer often jumps to Done too early (LLM plan missing Bind, or
+                        // list→loop shell). If Import tasks still need bind/FilePath, keep going.
+                        var importBindStillNeeded = false;
+                        if (importPlanSaysDone)
+                        {
+                            try
+                            {
+                                importBindStillNeeded =
+                                    AgentPlanRuntimeBL.WorkflowImportBindStillNeeded(0, context);
+                            }
+                            catch { /* non-blocking */ }
+                        }
+                        if (importPlanSaysDone && !importBindStillNeeded)
                         {
                             var doneMsg =
                                 "Import Setting returned and the remaining agent plan is Done. "
@@ -675,11 +709,20 @@ A render button click arrives as a user message. If the user picked a row or a f
                             await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
                             return;
                         }
-                        if (forcedImport != null)
+                        if (forcedImport != null || importBindStillNeeded)
                         {
                             systemPrompt = (systemPrompt ?? "") + "\n\n"
                                 + "## Platform continue after Import Return (must act this turn)\n"
-                                + AgentPlanRuntimeBL.FormatNextAfterContinue(forcedImport);
+                                + (importBindStillNeeded
+                                    ? "Import Setting returned but Workflow Import tasks still need "
+                                      + "bind (restApiDbImportSettingId / jsonImportSettingId / "
+                                      + "excelImportSettingId) and/or FilePath for 66/76. "
+                                      + "Do NOT summarize Done. Call request_workflow_reload + bind/"
+                                      + "FilePath tools THIS TURN, then continue list→loop→detail.\n"
+                                    : "")
+                                + (forcedImport != null
+                                    ? AgentPlanRuntimeBL.FormatNextAfterContinue(forcedImport)
+                                    : "Continue Workflow trunk bind / next fill step NOW.");
                         }
                     }
                     catch (Exception swallowed)
