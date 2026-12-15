@@ -868,6 +868,14 @@ namespace App.BL.AIAgent.GenericAgent
                 else
                     target = lastWorkIdx;
             }
+            else if (outsideLoopBound.Count > 0 && !hasIteration)
+            {
+                // List bound but Iteration Main Loop (IsBatchCommand) still off — configure Loop FIRST.
+                // Do NOT jump to detail Import Setting while the loop Composition is unconfigured.
+                target = iterIdx >= 0
+                    ? iterIdx
+                    : (detailIdx >= 0 ? detailIdx : (listIdx >= 0 ? listIdx + 1 : plan.CurrentStepIndex));
+            }
             else if (outsideLoopBound.Count > 0 && insideLoopBound.Count > 0 && !detailKeyMapped)
             {
                 // Detail setting bound under loop but KEY map still missing → stay on detail fill
@@ -875,14 +883,14 @@ namespace App.BL.AIAgent.GenericAgent
             }
             else if (outsideLoopBound.Count > 0 && (hasIteration || insideLoopAny.Count > 0))
             {
-                // List bound + loop shell present → fill detail task (not Done)
+                // Iteration enabled + list bound → fill detail task (not Done)
                 target = detailIdx >= 0
                     ? detailIdx
                     : (automateIdx >= 0 ? automateIdx : lastWorkIdx);
             }
             else if (outsideLoopBound.Count > 0)
             {
-                // List import bound → configure Iteration (or legacy: prepare detail)
+                // List import bound, no loop shell — next fill / legacy detail
                 target = iterIdx >= 0
                     ? iterIdx
                     : (detailIdx >= 0 ? detailIdx : (listIdx >= 0 ? listIdx + 1 : plan.CurrentStepIndex));

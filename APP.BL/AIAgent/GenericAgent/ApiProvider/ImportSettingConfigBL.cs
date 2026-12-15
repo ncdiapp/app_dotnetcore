@@ -129,12 +129,12 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
 
             return "HostContext is NOT Import Setting editor (Auto-suggest / chat-only / Workflow branch — no left mapping UI). " +
                    "User already chose the recommended mapping path — finish it end-to-end NOW without pausing for UI review. " +
-                   "✗ FORBIDDEN ask_user: 'review/adjust in the left editor', 'Open Import Setting Editor', Sync-only menus, or Stop forks. " +
+                   "✗ FORBIDDEN ask_user: 'review/adjust in the left editor', 'Open Import Setting Editor', Sync-only menus, Stop forks, or Open Preview Tables. " +
                    "✓ Immediately continue in this same turn / next tools: " +
                    "1) import_cfg_inspect_staging_tables; " +
                    "2) import_cfg_ensure_tables (use tool HITL confirmed=true after preview; if existing tables ask Drop|Modify|Leave only when inspect requires it); " +
                    "3) import_cfg_test_import (tool HITL confirmed=true after preview); " +
-                   "4) On success: if Workflow branch → propose_specialist_handoff(returnToCaller=true, seedGoal=settingParameterId + tables + remaining trunk). " +
+                   "4) On success: ✗ FORBIDDEN Open Preview Tables (no left editor) — propose_specialist_handoff(returnToCaller=true, seedGoal=settingParameterId + tables + remaining trunk). " +
                    "Only STOP or ask_user if ensure_tables / test_import fails.";
         }
 

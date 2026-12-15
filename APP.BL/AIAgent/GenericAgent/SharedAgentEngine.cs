@@ -190,16 +190,17 @@ Done only when Import task has setting id (66/67) AND non-empty FilePath. API Im
 
 ## After Import Setting return (platform — continue trunk)
 Import Setting just returned with settingParameterId (+ staging tables). YOU are the Workflow trunk owner again.
-CURRENT trunk step is Bind Import Setting + live FilePath — do that NOW before later plan steps.
-1) Platform often already bound jsonImportSettingId on Return — call request_workflow_reload so the editor Import Setting dropdown shows it. If still 0: workflow_config_one_task optionsJson={ jsonImportSettingId } (AUTO-APPLIES). Never leave JsonImportSettingId empty/0.
-2) Run the Import FilePath gate (Step A source type → Step B value/picker → Step C workflow_config_one_task filePath — AUTO-APPLIES). Do not invent FilePath / leave placeholder.
-3) When Import task is fully bound, platform AUTO-PUBLISHES like editor Add To Main Menu under system Workflow Automation. If menu missing: workflow_publish_to_main_menu.
-4) After bind + FilePath (+ publish): platform ADVANCES trunk off Bind and follows the plan's Current step — finish, hand off that step's Specialist (App Builder is only one possible example), or continue Workflow-owned work. Do NOT invent App Builder unless Current owns app-builder.
-✓ When reporting publish: say only ""Added Workflow to Workflow Automation menu (Add To Main Menu)"".
-✗ FORBIDDEN: describe Add To Main Menu as Created Search View for imported table data (runtime Form/Search is scaffolding only).
-✗ FORBIDDEN: propose returnToCaller after Import Setting already returned — you ARE the trunk; bind + FilePath next.
-✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again.
-✗ Do NOT propose_specialist_handoff(app-builder) until setting id AND non-empty FilePath (and only when the plan Current step is App Builder).
+Follow the Remaining agent plan Current step — do NOT assume FilePath is always next.
+1) request_workflow_reload so the left editor shows any platform auto-bind (restApiDbImportSettingId / jsonImportSettingId / excelImportSettingId).
+2) If Current/Bind still has Import Setting id 0 on THAT task: workflow_config_one_task with the Returned id (AUTO-APPLIES).
+3) FilePath gate ONLY for JSON/Excel (66/76) when FilePath is still empty. ✗ FORBIDDEN inventing FilePath for API Import (71).
+4) list→loop→detail: if Current is Configure Iteration / Loop and list Import is already bound: configure IsBatchCommand + Iteration DataSet/KEY on the Loop Composition THIS TURN. Do NOT re-Hand off Import for the list task. Do NOT stall on FilePath.
+5) After Iteration is ON, if Current is Detail Import Setting: Hand off Import Setting (mode=create) for the detail child under the loop.
+6) Publish: platform may auto Add To Main Menu under Workflow Automation; if missing workflow_publish_to_main_menu. Say only ""Added Workflow to Workflow Automation menu (Add To Main Menu)"".
+✗ FORBIDDEN: describe Add To Main Menu as Created Search View for imported table data.
+✗ FORBIDDEN: propose returnToCaller — you ARE the trunk.
+✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again for an already-bound list Import task.
+✗ FORBIDDEN: FinalResponse-only / ask the user to type CONTINUE — call tools THIS TURN.
 ✗ This rule applies ONLY when the latest return is from Import Setting — NOT after Returned from App Builder.";
 
         private static readonly string AfterSpecialistBranchReturnHardRule = @"
@@ -264,6 +265,8 @@ Import Setting CREATE (JSON): import_cfg_pick_json_sample() → create_from_json
 Import Setting CREATE (API): import_cfg_resolve_api_for_create(apiUrl=API_URL_HINT) → capture_sample if needed → create_from_api. ✗ FORBIDDEN: ParentOperationId from old Import Settings. If create fails: follow tool next and retry — never stop or return on a leftover Import Setting.
 Import Setting MODIFY: load the Workflow-named settingParameterId → mapping / ensure_tables — do not create a duplicate.
 After create (JSON or API): PLATFORM GATE Open Editor vs Auto-suggest — Open → mapping plans + user can correct; Auto → propose_mapping auto-applies. Never silent-apply API mapping without GATE.
+✗ FORBIDDEN: propose_specialist_handoff(returnToCaller=true) as the FIRST action after Hand off — do create/mapping/ensure work THIS turn first.
+✗ FORBIDDEN: returnToCaller with a leftover LIST Import Setting id (already on the Workflow) when IMPORT_BRANCH_MODE=create — create a NEW setting for THIS branch.
 ✗ FORBIDDEN: propose_specialist_handoff(returnToCaller=true) while the branch is unfinished (no settingParameterId, empty SchemaDataSetMapping, or no GeneratedTableNameList). The platform will REFUSE early Return.
 ✗ FORBIDDEN: FinalResponse / stop the branch solely because Return was refused — CONTINUE the missing step, then retry returnToCaller.
 ✗ Do NOT ask the user to Approve a live-import plan again until YOUR branch outcomes exist.
@@ -709,20 +712,35 @@ A render button click arrives as a user message. If the user picked a row or a f
                             await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
                             return;
                         }
-                        if (forcedImport != null || importBindStillNeeded)
+                        var needsIteration = false;
+                        try
+                        {
+                            needsIteration =
+                                AgentPlanRuntimeBL.WorkflowNeedsIterationBeforeDetailImport(0, context);
+                        }
+                        catch { /* non-blocking */ }
+
+                        if (forcedImport != null || importBindStillNeeded || needsIteration)
                         {
                             systemPrompt = (systemPrompt ?? "") + "\n\n"
                                 + "## Platform continue after Import Return (must act this turn)\n"
                                 + (importBindStillNeeded
                                     ? "Import Setting returned but Workflow Import tasks still need "
                                       + "bind (restApiDbImportSettingId / jsonImportSettingId / "
-                                      + "excelImportSettingId) and/or FilePath for 66/76. "
+                                      + "excelImportSettingId) and/or FilePath for 66/76 only. "
                                       + "Do NOT summarize Done. Call request_workflow_reload + bind/"
-                                      + "FilePath tools THIS TURN, then continue list→loop→detail.\n"
+                                      + "FilePath (66/76) THIS TURN, then continue list→loop→detail.\n"
+                                    : "")
+                                + (needsIteration
+                                    ? "List Import is bound but Loop still has IsBatchCommand OFF. "
+                                      + "REQUIRED THIS TURN: configure Iteration Main Loop "
+                                      + "(IsBatchCommand + Iteration DataSet/KEY from list staging). "
+                                      + "✗ FORBIDDEN: FilePath gate for API (71). ✗ FORBIDDEN: Hand off "
+                                      + "detail Import Setting before Iteration is ON.\n"
                                     : "")
                                 + (forcedImport != null
                                     ? AgentPlanRuntimeBL.FormatNextAfterContinue(forcedImport)
-                                    : "Continue Workflow trunk bind / next fill step NOW.");
+                                    : "Continue Workflow trunk Current step NOW.");
                         }
                     }
                     catch (Exception swallowed)
@@ -2804,6 +2822,7 @@ When filling a task: ask Reuse vs Create for Import Setting / API when listing f
 ✓ Only propose_specialist_handoff when the Specialist work is still missing after looking at binds / user choices / tool results.
 ✗ FORBIDDEN: list_* then silently bind an old Import Setting / DataSet onto the new Workflow. Platform asks Reuse vs Create first.
 ✗ FORBIDDEN: configure Iteration while Current is still the list Import fill step (unless Current is already Iteration).
+✗ FORBIDDEN: Hand off Import Setting for the detail child while list is bound and Loop still has IsBatchCommand OFF — configure Iteration Main Loop FIRST, then detail Import.
 ✗ FORBIDDEN: jump to Forms / Search before Current data tasks are bound.
 ✗ FORBIDDEN: re-show Approve plan / re-run the trunk plan from Step 1 after a leaf Hand off.
 ✓ When you summarize a tool action in chat, lead with the plan pointer (e.g. ""Plan 2/6 · 2.1 …"") so the user always knows where you are.";

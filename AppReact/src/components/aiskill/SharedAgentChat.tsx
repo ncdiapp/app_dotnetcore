@@ -33,6 +33,7 @@ import AppFilePickOrUploadDialog from '../common/AppFilePickOrUploadDialog';
 import { stashBeforeOpenTargetUi } from './agentUiOpenHandoff';
 import { stashWorkflowConfigChatHandoff } from './workflowConfigChatHandoff';
 import AgentPlanRail, { formatAgentPlanPointer } from './AgentPlanRail';
+import { CollapsibleChatText, shouldCollapseChatText } from './CollapsibleChatText';
 import { refreshUserTreeMenu } from '../../helper/userMenuHelper';
 import { store } from '../../redux/store';
 import { incrementMenuRefreshTick } from '../../redux/features/ui/navigation/sidebarSlice';
@@ -2554,8 +2555,11 @@ const SharedAgentChat: React.FC<Props> = ({
                         && !runSid
                         && !autoContinueMessageRef.current;
                     if (shouldAutoRunSeed && handoffSeed) {
-                        const historyBase = dedupedMsgs.slice(0, handoffSeedIdx);
-                        const userMessage = handoffSeed.content;
+                        // Include the Return user turn in history; send a SHORT platform continue
+                        // as UserMessage. Re-sending the multi-KB Returned-from blob as the active
+                        // turn (plus conflicting FilePath rules) often stalls forever on Reasoning.
+                        const historyBase = dedupedMsgs.slice(0, handoffSeedIdx + 1);
+                        const userMessage = PLATFORM_TRUNK_RESUME_MESSAGE;
                         queueMicrotask(() => {
                             if (cancelled) return;
                             autoRunPendingUserRef.current = false;
@@ -3738,7 +3742,19 @@ const SharedAgentChat: React.FC<Props> = ({
                         if (!showBubble && !hasRenders && !hasFollowups && !showThinking && !hasAgentPlan && !hasHandoffCards) return null;
                         return (
                         <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                            <div className={m.role === 'user' ? 'max-w-xl' : 'w-full min-w-0 flex flex-col gap-2'}>
+                            {(() => {
+                                const collapseUser = m.role === 'user'
+                                    && shouldCollapseChatText(m.content || '', {
+                                        sourceAgent: m.sourceAgent,
+                                        askUserAnswer: m.askUserAnswer,
+                                        askUserSummary: m.askUserSummary,
+                                    });
+                                // Collapsible handoff/user blobs need full bubble width — do not shrink-wrap.
+                                const userWrapCls = collapseUser
+                                    ? 'w-full max-w-xl min-w-0'
+                                    : 'max-w-xl';
+                                return (
+                            <div className={m.role === 'user' ? userWrapCls : 'w-full min-w-0 flex flex-col gap-2'}>
                             {showThinking && (
                                 <ReasoningLoopPanel
                                     text={m.thinking || ''}
@@ -3749,7 +3765,7 @@ const SharedAgentChat: React.FC<Props> = ({
                             {showBubble && (
                                     <div className={
                                         m.role === 'user'
-                                            ? `${dockCompact ? 'px-2.5 py-1.5 rounded-[6px]' : 'px-3 py-2 rounded-tl-[8px] rounded-tr-[8px] rounded-bl-[8px] rounded-br-none'} border ${dockMsgCls} ${t('text_default')} ${regionBorder}`
+                                            ? `${collapseUser ? 'w-full min-w-0 ' : ''}${dockCompact ? 'px-2.5 py-1.5 rounded-[6px]' : 'px-3 py-2 rounded-tl-[8px] rounded-tr-[8px] rounded-bl-[8px] rounded-br-none'} border ${dockMsgCls} ${t('text_default')} ${regionBorder}`
                                             : `w-full ${dockMsgCls} ${t('text_default')}`
                                     }>
                                         {(m.askUserSummary || m.askUserAnswer) && (
@@ -3765,6 +3781,11 @@ const SharedAgentChat: React.FC<Props> = ({
                                                 onFileDownload={(path) => {
                                                     if (fileSessionKey) void genericAgentSvc.DownloadAgentFile(skillKey, fileSessionKey, path);
                                                 }}
+                                            />
+                                        ) : collapseUser ? (
+                                            <CollapsibleChatText
+                                                content={m.content || ''}
+                                                className="leading-relaxed"
                                             />
                                         ) : (
                                             <div className="whitespace-pre-wrap leading-relaxed">
@@ -4050,6 +4071,8 @@ const SharedAgentChat: React.FC<Props> = ({
                                 />
                             )}
                             </div>
+                                );
+                            })()}
                         </div>
                         );
                     })}

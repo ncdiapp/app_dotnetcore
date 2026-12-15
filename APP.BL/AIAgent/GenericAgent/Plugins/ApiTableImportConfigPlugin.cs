@@ -1539,16 +1539,16 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     "seedGoal=settingParameterId + tables + remaining Original trunk wording). STOP for Return card. " +
                     "Caller (usually General) resumes the trunk and picks the next branch if any. " +
                     "Do NOT invent Form/Workflow/Query/API here unless you are the trunk owner — prefer returnToCaller.";
-                const string importOkNextPreview =
-                    "Import succeeded. ONLY NOW optional ask_user: Open Preview Tables? " +
-                    "Yes → request_import_preview_tables(settingParameterId); Skip/Stop → resume agent plan below. " +
-                    "Never offer Preview after a failed import. " +
-                    "After Preview opens OR user skips Preview: " + importOkNextTrunk;
+                // Preview Tables popup only works with left Import Setting editor open.
+                // Auto-suggest / chat-only: skip Preview ask — go straight to Return.
+                var settingId = Convert.ToInt32(dto.Id);
+                var importOkNext = ResolvePostImportSuccessNext(
+                    context, settingId, importOkNextTrunk);
 
                 if (kind == ImportSettingConfigBL.KindApi)
                 {
                     var result = AppIntergrationSettingBL.ExecuteDataImportOnJsonFileTableImportSetting(
-                        Convert.ToInt32(dto.Id),
+                        settingId,
                         query != null && query.Count > 0 ? query : null,
                         path != null && path.Count > 0 ? path : null,
                         null);
@@ -1560,9 +1560,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     {
                         imported = true,
                         kind,
-                        settingParameterId = Convert.ToInt32(dto.Id),
+                        settingParameterId = settingId,
                         message = "Execution Completed",
-                        next = importOkNextPreview + " Optional later: Workflow add_task 71 with restApiDbImportSettingId=" + dto.Id + "."
+                        next = importOkNext + " Optional later: Workflow add_task 71 with restApiDbImportSettingId=" + dto.Id + "."
                     });
                 }
 
@@ -1588,19 +1588,21 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     {
                         imported = true,
                         kind,
-                        settingParameterId = Convert.ToInt32(dto.Id),
+                        settingParameterId = settingId,
                         filesOk = okCount,
                         errors,
                         next = errors.Count > 0
-                            ? "Partial import (" + okCount + " ok, errors present). Tell user the errors. Optional Preview only if useful; prefer fix then retry."
-                            : importOkNextPreview + " Optional later: Workflow Type 66/76 with jsonImportSettingId=" + dto.Id
+                            ? "Partial import (" + okCount + " ok, errors present). Tell user the errors. "
+                              + "✗ FORBIDDEN Open Preview Tables unless Import Setting editor is open; prefer fix then retry. "
+                              + importOkNextTrunk
+                            : importOkNext + " Optional later: Workflow Type 66/76 with jsonImportSettingId=" + dto.Id
                     });
                 }
 
                 if (!string.IsNullOrWhiteSpace(filePath))
                 {
                     var one = AppIntergrationSettingBL.UpdateStagingTableDataFromJsonFilePath(
-                        Convert.ToInt32(dto.Id), filePath, ftpUserName ?? "", ftpPassword ?? "");
+                        settingId, filePath, ftpUserName ?? "", ftpPassword ?? "");
                     if (!one.IsSuccessful)
                         return ApiIntegrationConfigBL.Fail(
                             ApiIntegrationConfigBL.ValidationMessages(one.ValidationResult) ?? "File import failed.",
@@ -1609,13 +1611,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     {
                         imported = true,
                         kind,
-                        settingParameterId = Convert.ToInt32(dto.Id),
+                        settingParameterId = settingId,
                         filePath,
-                        next = importOkNextPreview + " Optional later: Workflow Type 66 with jsonImportSettingId=" + dto.Id
+                        next = importOkNext + " Optional later: Workflow Type 66 with jsonImportSettingId=" + dto.Id
                     });
                 }
 
-                var sampleImport = AppIntergrationSettingBL.ExecuteDataImportOnJsonFileTableImportSetting(Convert.ToInt32(dto.Id));
+                var sampleImport = AppIntergrationSettingBL.ExecuteDataImportOnJsonFileTableImportSetting(settingId);
                 if (!sampleImport.IsSuccessful)
                     return ApiIntegrationConfigBL.Fail(
                         ApiIntegrationConfigBL.ValidationMessages(sampleImport.ValidationResult) ?? "Sample import failed.",
@@ -1624,12 +1626,41 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 {
                     imported = true,
                     kind,
-                    settingParameterId = Convert.ToInt32(dto.Id),
+                    settingParameterId = settingId,
                     message = "Imported from saved JsonSampleData",
-                    next = importOkNextPreview + " Optional later: Workflow Type 66/76 with jsonImportSettingId=" + dto.Id
+                    next = importOkNext + " Optional later: Workflow Type 66/76 with jsonImportSettingId=" + dto.Id
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        /// <summary>
+        /// Preview Tables needs the left Import Setting editor. Chat-only / Auto-suggest → skip that ask.
+        /// </summary>
+        static string ResolvePostImportSuccessNext(
+            AgentToolContext context,
+            int settingParameterId,
+            string importOkNextTrunk)
+        {
+            var editorOpen = ImportSettingConfigBL.IsImportSettingEditorHost(
+                FormHostContextStore.Get(context?.ChatSessionKey));
+            var gate = ImportMappingUiGateBL.TryGet(context?.ChatSessionKey, settingParameterId);
+            var chatOnly = !editorOpen
+                || ImportMappingUiGateBL.IsAutoSuggest(gate);
+
+            if (chatOnly)
+            {
+                return "Import succeeded (chat-only / Auto-suggest — Import Setting editor is NOT open). "
+                    + "✗ FORBIDDEN: ask_user Open Preview Tables / Yes—Open Preview — Preview popup will not show without the left editor. "
+                    + "Tell the user import completed, then immediately: "
+                    + importOkNextTrunk;
+            }
+
+            return "Import succeeded. ONLY NOW optional ask_user: Open Preview Tables? "
+                + "Yes → request_import_preview_tables(settingParameterId); Skip/No — Continue to handoff → resume below. "
+                + "Never offer Preview after a failed import. "
+                + "After Preview opens OR user skips Preview: "
+                + importOkNextTrunk;
         }
 
         [AgentTool("import_cfg_open",
@@ -1685,13 +1716,23 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         [AgentTool("request_import_preview_tables",
             "Host tool: open the Tables Data Preview popup on the Import Setting EDITOR (same as Preview Tables button). " +
             "Requires HostContext.mode=editor AND staging tables already synchronized (after ensure_tables). " +
-            "Do NOT call if user skipped Sync. Call only after user opts in via ask_user. " +
+            "Do NOT call if user chose Auto-suggest / stay in chat (no left editor) — Preview will not show. " +
+            "Do NOT call if user skipped Sync. Call only after user opts in via ask_user when editor is open. " +
             "Pass settingParameterId to verify GeneratedTableNameList before opening. " +
             "After Preview: resume Original agent plan — hand off next Specialist only if trunk clearly needs it (never default to App Builder).")]
         public async Task<string> RequestImportPreviewTables(
             AgentToolContext context = null,
             [AgentParam("Import Setting SettingParameterId (recommended — verifies Sync first).")] int? settingParameterId = null)
         {
+            if (!ImportSettingConfigBL.IsImportSettingEditorHost(
+                    FormHostContextStore.Get(context?.ChatSessionKey)))
+            {
+                return ApiIntegrationConfigBL.Fail(
+                    "Preview Tables requires Import Setting editor open (HostContext.mode=editor). "
+                    + "User chose Auto-suggest / stay in chat — do NOT ask Open Preview. "
+                    + "propose_specialist_handoff(returnToCaller=true) with settingParameterId + tables instead.");
+            }
+
             var tableNames = new List<string>();
             int? sid = settingParameterId;
             if (settingParameterId.HasValue && settingParameterId.Value > 0)

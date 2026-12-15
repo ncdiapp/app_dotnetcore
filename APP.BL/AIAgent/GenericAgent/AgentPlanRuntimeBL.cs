@@ -389,6 +389,110 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         /// <summary>
+        /// True when list Import is already bound but a loop Composition still has IsBatchCommand off —
+        /// Workflow must configure Iteration before Hand off Import Setting for the detail child.
+        /// </summary>
+        public static bool WorkflowNeedsIterationBeforeDetailImport(
+            int workflowTransactionId,
+            AgentToolContext context = null)
+        {
+            try
+            {
+                var tid = workflowTransactionId;
+                if (tid <= 0 && context != null)
+                    Plugins.WorkflowConfigPlugin.TryResolveWorkflow(context, null, out tid, out _, out _);
+                if (tid <= 0) return false;
+
+                var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
+                var cmds = dto?.CommandActionList;
+                if (cmds == null || cmds.Count == 0) return false;
+
+                var loopNotReady = cmds.Any(c =>
+                {
+                    if (c == null) return false;
+                    if (c.ActionType != WorkflowConfig.WorkflowContractCatalog.CompositionActionType)
+                        return false;
+                    if (c.ActionAttribute?.IsWorkflowRootCommand == true) return false;
+                    if (c.ActionAttribute?.IsBatchCommand == true) return false;
+                    var name = (c.Name ?? "").Trim();
+                    var looksLoop = name.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0
+                                    || name.IndexOf("iterat", StringComparison.OrdinalIgnoreCase) >= 0
+                                    || name.IndexOf("batch", StringComparison.OrdinalIgnoreCase) >= 0;
+                    // Also treat non-root Composition with Import-type children as a loop shell
+                    // (name may omit "Loop"/"Iteration" but detail Import still sits under it).
+                    if (!looksLoop && !CompositionHasImportChild(cmds, c))
+                        return false;
+                    return true;
+                });
+                if (!loopNotReady) return false;
+
+                // At least one Import already bound (list) → next is Iteration, not another Import Hand off.
+                foreach (var c in cmds)
+                {
+                    if (c == null) continue;
+                    var at = c.ActionType;
+                    if (at == WorkflowConfig.WorkflowContractCatalog.RestApiImportActionType)
+                    {
+                        var id = c.ActionAttribute?.RestApiDbImportSettingId;
+                        if (id.HasValue && id.Value > 0) return true;
+                    }
+                    else if (at == WorkflowConfig.WorkflowContractCatalog.JsonImportActionType
+                             || at == WorkflowConfig.WorkflowContractCatalog.MultiJsonImportActionType)
+                    {
+                        var id = c.ActionAttribute?.JsonImportSettingId;
+                        if (id.HasValue && id.Value > 0) return true;
+                    }
+                    else if (at == WorkflowConfig.WorkflowContractCatalog.ExcelImportActionType
+                             || at == WorkflowConfig.WorkflowContractCatalog.MultiExcelImportActionType)
+                    {
+                        var id = c.ActionAttribute?.ExcelImportSettingId;
+                        if (id.HasValue && id.Value > 0) return true;
+                    }
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static bool CompositionHasImportChild(
+            IReadOnlyList<APP.Components.EntityDto.AppProjectWorkFlowActionExDto> cmds,
+            APP.Components.EntityDto.AppProjectWorkFlowActionExDto composition)
+        {
+            if (cmds == null || composition == null) return false;
+            var edges = composition.ActionAttribute?.ChildActionList;
+            if (edges == null || edges.Count == 0) return false;
+
+            var byId = new Dictionary<int, APP.Components.EntityDto.AppProjectWorkFlowActionExDto>();
+            foreach (var c in cmds)
+            {
+                if (c == null) continue;
+                int id;
+                try { id = Convert.ToInt32(c.Id); }
+                catch { continue; }
+                if (id <= 0 || byId.ContainsKey(id)) continue;
+                byId[id] = c;
+            }
+
+            foreach (var edge in edges)
+            {
+                if (edge == null || edge.ExternalTransactionId.HasValue) continue;
+                if (!edge.CommandId.HasValue || edge.CommandId.Value <= 0) continue;
+                if (!byId.TryGetValue(edge.CommandId.Value, out var child) || child == null) continue;
+                var at = child.ActionType;
+                if (at == WorkflowConfig.WorkflowContractCatalog.RestApiImportActionType
+                    || at == WorkflowConfig.WorkflowContractCatalog.JsonImportActionType
+                    || at == WorkflowConfig.WorkflowContractCatalog.MultiJsonImportActionType
+                    || at == WorkflowConfig.WorkflowContractCatalog.ExcelImportActionType
+                    || at == WorkflowConfig.WorkflowContractCatalog.MultiExcelImportActionType)
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
         /// List→loop→detail shell incomplete: loop Composition without IsBatchCommand,
         /// unbound detail under a loop-named parent, or detail missing Iteration KEY map.
         /// </summary>
@@ -866,7 +970,19 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             if (tc.Value<bool?>("workflowOwnedNext") == true)
-                return "Continue the Current Workflow-owned agent-plan step in this chat (schedule / more tasks / etc.).";
+            {
+                var title = (tc.Value<string>("nextStepTitle") ?? "").Trim();
+                if (title.IndexOf("iterat", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return "Current is Workflow-owned Iteration/Loop ('" + Trunc(title, 100) + "'). "
+                           + "REQUIRED NOW: enable IsBatchCommand + Iteration DataSet/KEY on the Loop Composition "
+                           + "(from list Import staging). ✗ FORBIDDEN: FilePath for API (71); ✗ FORBIDDEN: "
+                           + "Hand off detail Import Setting before Iteration is ON.";
+                }
+                return "Continue the Current Workflow-owned agent-plan step in this chat "
+                       + (string.IsNullOrWhiteSpace(title) ? "(schedule / more tasks / etc.)." : ("('" + Trunc(title, 100) + "')."));
+            }
 
             var note = tc.Value<string>("note");
             return string.IsNullOrWhiteSpace(note)

@@ -300,10 +300,35 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     + "Then ensure_tables → test_import. No plan_full / Open Editor / configure-myself ask.";
             }
 
+            // Preview Tables popup only works with left Import Setting editor — refuse in chat-only.
+            if (IsImportConfiguratorSkill(skillKey)
+                && !ImportSettingConfigBL.IsImportSettingEditorHost(FormHostContextStore.Get(chatSessionKey))
+                && LooksLikeOpenPreviewTablesAsk(trimmed, optionsJson))
+            {
+                return "Do not ask_user Open Preview Tables — Import Setting editor is not open "
+                    + "(user chose Auto-suggest / stay in chat). Preview will not show. "
+                    + "Tell the user import succeeded, then propose_specialist_handoff(returnToCaller=true) "
+                    + "with settingParameterId + staging tables.";
+            }
+
             // Open Editor vs Auto-suggest GATE is REQUIRED after create_from_json_file — allowed here
             // (excluded from Phase A "How would you like to proceed" ban via LooksLikeImportMappingGateOptions).
 
             return null;
+        }
+
+        /// <summary>Open Preview Tables ask — useless without Import Setting editor host.</summary>
+        internal static bool LooksLikeOpenPreviewTablesAsk(string prompt, string optionsJson)
+        {
+            var hay = ((optionsJson ?? "") + "\n" + (prompt ?? "")).ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+            return ContainsAny(hay,
+                "preview tables",
+                "open preview",
+                "open_preview",
+                "yes — open preview",
+                "yes - open preview",
+                "request_import_preview_tables");
         }
 
         /// <summary>

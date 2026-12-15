@@ -26,20 +26,15 @@ export const WORKFLOW_CONFIG_SKILL_KEY = 'app-workflow-configurator';
 const WORKFLOW_EDITOR_AUTO_CONTINUE_IMPORT_RETURN =
   '[platform_continue] The Workflow editor is open on the left — keep configuring beside the task tree. ' +
   'Do not re-ask for the same trunk-plan approval. ' +
-  'This chat just received Returned from Import Setting (branch complete): ' +
-  'platform often already bound jsonImportSettingId — call request_workflow_reload so File / Import Settings shows it. ' +
-  'If JsonImportSettingId is still 0, workflow_config_one_task optionsJson={jsonImportSettingId} immediately. ' +
-  'Then MANDATORY FilePath gate: ask_user source type ' +
-  '(server folder/file, file URL, FTP folder/file, App File MGT folder/file) → ' +
-  'workflow_pick_live_import_source for App File/Folder OR ask_user text for path/URL/FTP → ' +
-  'workflow_config_one_task filePath (+ ftp creds if needed), request_workflow_reload. ' +
-  'Never invent FilePath. ✗ FORBIDDEN: propose returnToCaller or hand off Import Setting again. ' +
-  '✗ FORBIDDEN: FinalResponse-only / ask user to type CONTINUE — act with tools THIS TURN. ' +
-  'After bind+FilePath(+publish): platform advances agent plan and follows the plan Current step ' +
-  '(finish, or Hand off whichever Specialist that step names — App Builder/Forms is only one possible example; or Workflow-owned work like schedule). ' +
-  'When platform / workflow_publish_to_main_menu adds the Workflow: say only Added Workflow to Workflow Automation menu (Add To Main Menu). ' +
-  '✗ FORBIDDEN: call that Created Search View for imported table data. ' +
-  'Otherwise if Tasks has only a root Composition (no Import-type child 66/76/71): add_task Import-type, apply, reload, then hand off Import Setting (returnToCaller).';
+  'This chat just received Returned from Import Setting (branch complete). Follow Remaining agent plan Current NOW. ' +
+  '1) request_workflow_reload so the left Tasks tree shows any platform auto-bind. ' +
+  '2) If Current is Bind / Import Setting id still 0 on THAT task: workflow_config_one_task with the Returned settingParameterId. ' +
+  '3) FilePath gate ONLY for JSON/Excel Import tasks (66/76) that still need live FilePath — NOT for API Import (71). ' +
+  '4) If Current is Configure Iteration / Loop (list→loop→detail): set IsBatchCommand + Iteration DataSet/KEY on the Loop Composition THIS TURN — do NOT re-run FilePath and do NOT Hand off Import again yet. ' +
+  '5) If Current is Detail Import Setting under the loop AND Iteration is already ON: then Hand off Import Setting (mode=create) for the detail child. ' +
+  '✗ FORBIDDEN: invent FilePath for API (71). ✗ FORBIDDEN: propose returnToCaller. ✗ FORBIDDEN: Hand off Import Setting again for an already-bound list task. ' +
+  '✗ FORBIDDEN: FinalResponse-only / ask user to type CONTINUE — call tools THIS TURN. ' +
+  'When platform publishes: say only Added Workflow to Workflow Automation menu (Add To Main Menu).';
 
 /** After any non-Import Specialist Return — follow remaining plan; do not empty-handoff same branch. */
 const WORKFLOW_EDITOR_AUTO_CONTINUE_SPECIALIST_RETURN =

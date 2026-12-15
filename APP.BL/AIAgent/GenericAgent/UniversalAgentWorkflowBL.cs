@@ -2376,6 +2376,7 @@ namespace App.BL.AIAgent.GenericAgent
                     "✗ FORBIDDEN: take ParentOperationId from an old Import Setting (often deleted) — match by URL instead.",
                     "✗ FORBIDDEN on CREATE: list/get/ensure leftover Import Settings before a NEW trusted create.",
                     "✗ FORBIDDEN: on CREATE, ensure_tables/returnToCaller on a leftover listed id after create_from_api failed.",
+                    "✗ FORBIDDEN: bounce returnToCaller on the FIRST turn after Hand off — especially with a list Import Setting id already on the Workflow.",
                     "✗ Export \"Do NOT call APIs\" rules do NOT apply when CREATE needs live capture / create_from_api.");
             }
 

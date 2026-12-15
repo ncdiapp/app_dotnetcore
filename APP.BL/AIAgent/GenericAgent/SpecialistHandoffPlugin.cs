@@ -131,6 +131,8 @@ namespace App.BL.AIAgent.GenericAgent
             {
                 var gate = TryRefuseWorkflowToImportWithoutImportTask(context);
                 if (gate != null) return gate;
+                gate = TryRefuseWorkflowToImportBeforeIterationConfigured(context);
+                if (gate != null) return gate;
                 gate = TryRefuseWorkflowToImportWhenAlreadyBound(context);
                 if (gate != null) return gate;
                 gate = TryRefuseWorkflowToImportWithoutCreateOrModifyIntent(seedGoal, reason);
@@ -555,13 +557,31 @@ namespace App.BL.AIAgent.GenericAgent
             // Prevents create_from_api fail → list leftover → ensure_tables → returnToCaller on old id.
             if (!IsImportSettingTrustedForReturn(context, id))
             {
+                var leftoverList = ImportCreateBranchGateBL.IsImportCreateMode(context)
+                                   && IsSettingAlreadyBoundOnCallerWorkflow(context, id);
                 return ApiJsonFail(
-                    "REFUSED: cannot returnToCaller with settingParameterId=" + id + " (via " + how + ") — " +
-                    "it was not created/authorized in THIS Import Setting chat. " +
-                    "On CREATE: finish import_cfg_create_from_api / create_from_json_file (retry after capture_sample if needed), " +
-                    "then mapping → ensure_tables, then Return the NEW id. " +
-                    "✗ FORBIDDEN: after create fails, list_settings → ensure_tables / returnToCaller on a leftover setting. " +
-                    "On MODIFY: Workflow must name settingParameterId=N in the handoff seedGoal.");
+                    leftoverList
+                        ? ("REFUSED: cannot returnToCaller with settingParameterId=" + id + " (via " + how + ") — "
+                           + "that id is already bound on the caller Workflow (LIST Import Setting leftover). "
+                           + "THIS branch is IMPORT_BRANCH_MODE=create: do NOT bounce on first turn. "
+                           + "Call import_cfg_resolve_api_for_create / create_from_api for the DETAIL API, "
+                           + "then mapping → ensure_tables, then Return the NEW id.")
+                        : ("REFUSED: cannot returnToCaller with settingParameterId=" + id + " (via " + how + ") — "
+                           + "it was not created/authorized in THIS Import Setting chat. "
+                           + "On CREATE: finish import_cfg_create_from_api / create_from_json_file "
+                           + "(retry after capture_sample if needed), then mapping → ensure_tables, then Return the NEW id. "
+                           + "✗ FORBIDDEN: bounce back immediately after Hand off with a leftover list Import Setting id. "
+                           + "On MODIFY: Workflow must name settingParameterId=N in the handoff seedGoal."));
+            }
+
+            // CREATE + trusted somehow still equals caller-bound list id → refuse (defense in depth).
+            if (ImportCreateBranchGateBL.IsImportCreateMode(context)
+                && IsSettingAlreadyBoundOnCallerWorkflow(context, id)
+                && !WasImportSettingCreatedInSession(context, id))
+            {
+                return ApiJsonFail(
+                    "REFUSED: cannot returnToCaller with settingParameterId=" + id + " — already on caller Workflow. "
+                    + "CREATE a NEW detail Import Setting in THIS chat first.");
             }
 
             var check = ImportSettingConfigBL.EvaluateBranchReady(id);
@@ -605,6 +625,51 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// True when <paramref name="settingParameterId"/> is already bound on the caller Workflow
+        /// (list Import leftover — must not be Returned from a CREATE detail branch).
+        /// </summary>
+        static bool IsSettingAlreadyBoundOnCallerWorkflow(AgentToolContext context, int settingParameterId)
+        {
+            if (context == null || settingParameterId <= 0) return false;
+            try
+            {
+                if (!TryResolveCaller(context, out var callerSkill, out var callerSession, out _))
+                    return false;
+                if (!string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                var tid = 0;
+                var m = System.Text.RegularExpressions.Regex.Match(
+                    callerSession ?? "",
+                    @"^workflow-config:\d+:(\d+):",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (m.Success) int.TryParse(m.Groups[1].Value, out tid);
+                if (tid <= 0
+                    && !WorkflowConfigPlugin.TryResolveWorkflow(context, null, out tid, out _, out _))
+                    return false;
+                if (tid <= 0) return false;
+
+                var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
+                var cmds = dto?.CommandActionList;
+                if (cmds == null) return false;
+                foreach (var c in cmds)
+                {
+                    if (c == null) continue;
+                    var attr = c.ActionAttribute;
+                    if (attr?.RestApiDbImportSettingId == settingParameterId) return true;
+                    if (attr?.JsonImportSettingId == settingParameterId) return true;
+                    if (attr?.ExcelImportSettingId == settingParameterId) return true;
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         static bool WasImportSettingCreatedInSession(AgentToolContext context, int settingParameterId)
@@ -991,6 +1056,23 @@ namespace App.BL.AIAgent.GenericAgent
                 || text.IndexOf("load and edit", StringComparison.OrdinalIgnoreCase) >= 0
                 || text.IndexOf("edit existing", StringComparison.OrdinalIgnoreCase) >= 0
                 || text.IndexOf("modify existing", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// List already bound + loop Composition without IsBatchCommand → configure Iteration first.
+        /// Do not Hand off Import Setting for the detail child while the Loop task is unconfigured.
+        /// </summary>
+        static string TryRefuseWorkflowToImportBeforeIterationConfigured(AgentToolContext context)
+        {
+            if (!AgentPlanRuntimeBL.WorkflowNeedsIterationBeforeDetailImport(0, context))
+                return null;
+
+            return ApiJsonFail(
+                "REFUSED: cannot Hand off Import Setting yet — list Import is bound but the Loop Composition "
+                + "still has Is Iteration Main Loop (IsBatchCommand) OFF. "
+                + "Configure the Loop task FIRST (IsBatchCommand + Iteration DataSet/KEY from the list staging table), "
+                + "THEN Hand off Import Setting for the detail child under the loop. "
+                + "Order: list Import → Iteration → detail Import Setting.");
         }
 
         /// <summary>

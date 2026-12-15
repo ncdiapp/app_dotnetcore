@@ -40,7 +40,8 @@ const EDITOR_AUTO_CONTINUE =
   'Only after Sync succeeds: optionally ask Execute Data Import. ' +
   'If Import fails (ok=false/Error): tell the user the error and STOP — do NOT ask Preview; do NOT patch Overwrite Type during Import. ' +
   'Fix mapping (bigint from sample) then Sync forceDrop then retry Import. ' +
-  'Only after Import succeeds: optionally ask Open Preview Tables. ' +
+  'Only after Import succeeds AND HostContext.mode=editor: optionally ask Open Preview Tables. ' +
+  'If user chose Auto-suggest / stay in chat (no Import UI): ✗ FORBIDDEN Open Preview Tables — go straight to returnToCaller. ' +
   'After Sync/Import/Preview: returnToCaller so the trunk continues. Never default to App Builder on this branch. ' +
   'Never auto-run Sync/Import/Preview without ask_user.';
 
