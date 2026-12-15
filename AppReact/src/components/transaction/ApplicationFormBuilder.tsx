@@ -110,7 +110,7 @@ const ApplicationFormBuilder: React.FC<ApplicationFormBuilderProps> = ({
   /** Configurator dock width (px); drag divider between content and dock. */
   const CONFIG_DOCK_DEFAULT = 360;
   const CONFIG_DOCK_MIN = 280;
-  const CONFIG_DOCK_MAX = 720;
+  const CONFIG_DOCK_MAX = 1080;
   const [configDockWidthPx, setConfigDockWidthPx] = useState(CONFIG_DOCK_DEFAULT);
   const contentDockSplitRef = useRef<HTMLDivElement | null>(null);
   const configDockResizeDragRef = useRef(false);

@@ -280,17 +280,37 @@ namespace App.BL.AIAgent.GenericAgent
 
             var sourceKey = sourceSessionKey.Trim();
             var copied = AgentDataAnalyzeCacheBL.CopySession(sourceKey, targetSessionKey);
-            var transferBlock = BuildTransferredDataInstructions(copied, sourceKey);
+            // Export/PDF transfer rules ("Do NOT call APIs") must NOT land on Import/API/Workflow
+            // config specialists — they misread it as skip create_from_api / capture_sample.
+            var transferBlock = IsConfigSpecialistSkill(agent.SkillKey)
+                ? null
+                : BuildTransferredDataInstructions(copied, sourceKey);
+            var branchBlock = BuildSpecialistBranchHandoffInstructions(agent.SkillKey);
+            // Mode/id from Workflow handoff reason/seedGoal only — not LLM summary (may cite leftover ids).
+            // URL hints may also come from summary/user request text for Import CREATE resolve-by-URL.
+            var importModeStamp = BuildImportBranchModeStamp(agent.SkillKey, reason, summary);
+            if (!string.IsNullOrWhiteSpace(importModeStamp.TrustedModifySettingIdText)
+                && int.TryParse(importModeStamp.TrustedModifySettingIdText, out var modifySid)
+                && modifySid > 0)
+            {
+                // Workflow decided MODIFY — authorize that id for returnToCaller in the new Import chat.
+                WorkflowFillReuseGateBL.MarkTrustedImportSetting(targetSessionKey, modifySid);
+            }
             var originalBlock = BuildOriginalUserRequestBlock(evidence);
             var content =
                 "Transferred from " + sourceAgentLabel + ".\n\n"
                 + (string.IsNullOrWhiteSpace(originalBlock) ? "" : originalBlock + "\n\n")
                 + summary.Trim()
+                + (string.IsNullOrWhiteSpace(importModeStamp.StampLine) ? "" : "\n\n" + importModeStamp.StampLine)
+                + (string.IsNullOrWhiteSpace(branchBlock) ? "" : "\n\n" + branchBlock)
                 + (string.IsNullOrWhiteSpace(transferBlock) ? "" : "\n\n" + transferBlock);
 
             var sourceDetail = AppGenericAgentSessionBL.LoadBySessionKey(
                 sourceKey, branchSkillKey, userId, dsId);
-            var lastRenders = ExtractLastDataRenders(sourceDetail?.Messages);
+            // Result cards are for export/analyze handoffs — not Import Setting / config leaves.
+            var lastRenders = IsConfigSpecialistSkill(agent.SkillKey)
+                ? null
+                : ExtractLastDataRenders(sourceDetail?.Messages);
             if (lastRenders != null && lastRenders.Count > 0)
             {
                 AppGenericAgentSessionBL.AppendMessage(
@@ -2138,11 +2158,189 @@ namespace App.BL.AIAgent.GenericAgent
             return false;
         }
 
+        /// <summary>
+        /// Workflow / Import / API / Forms / Search leaves — not export/PDF converters.
+        /// </summary>
+        private static bool IsConfigSpecialistSkill(string skillKey)
+        {
+            if (string.IsNullOrWhiteSpace(skillKey)) return false;
+            var k = skillKey.Trim();
+            return string.Equals(k, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(k, ImportConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(k, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(k, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(k, ApiProviderConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                || ApiProviderConfigConstants.IsApiProviderConfigKey(k)
+                || string.Equals(k, AppBuilderEditorConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(k, FormConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(k, SearchViewConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private sealed class ImportBranchModeStamp
+        {
+            public string StampLine;
+            public string TrustedModifySettingIdText;
+        }
+
+        /// <summary>
+        /// Machine-readable create vs modify stamp for Import leaves (returnToCaller trust).
+        /// Uses Workflow handoff reason/seedGoal only.
+        /// </summary>
+        private static ImportBranchModeStamp BuildImportBranchModeStamp(
+            string targetSkillKey,
+            string reason,
+            string summaryForUrlHints = null)
+        {
+            if (!string.Equals(targetSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(targetSkillKey, ImportConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase))
+                return new ImportBranchModeStamp();
+
+            var text = (reason ?? "").Trim();
+            var hasId = TryParseImportSettingIdFromText(text, out var namedId);
+            var modify = LooksLikeImportModifyIntent(text);
+            var create = LooksLikeImportCreateIntent(text);
+
+            var urlHints = ExtractHttpUrlHints(text);
+            foreach (var u in ExtractHttpUrlHints(summaryForUrlHints))
+            {
+                if (urlHints.Any(x => string.Equals(x, u, StringComparison.OrdinalIgnoreCase))) continue;
+                urlHints.Add(u);
+                if (urlHints.Count >= 4) break;
+            }
+            var urlBlock = urlHints.Count == 0
+                ? ""
+                : "\n" + string.Join("\n", urlHints.Select(u => "API_URL_HINT=" + u));
+
+            if (modify || (hasId && !create))
+            {
+                return new ImportBranchModeStamp
+                {
+                    StampLine = (namedId > 0
+                        ? "IMPORT_BRANCH_MODE=modify settingParameterId=" + namedId
+                        : "IMPORT_BRANCH_MODE=modify") + urlBlock,
+                    TrustedModifySettingIdText = namedId > 0 ? namedId.ToString() : null
+                };
+            }
+
+            return new ImportBranchModeStamp
+            {
+                StampLine = "IMPORT_BRANCH_MODE=create" + urlBlock
+            };
+        }
+
+        static List<string> ExtractHttpUrlHints(string text)
+        {
+            var list = new List<string>();
+            if (string.IsNullOrWhiteSpace(text)) return list;
+            var matches = System.Text.RegularExpressions.Regex.Matches(
+                text,
+                @"https?://[^\s""'<>]+",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            foreach (System.Text.RegularExpressions.Match m in matches)
+            {
+                if (!m.Success) continue;
+                var u = m.Value.Trim().TrimEnd(')', ']', ',', ';', '.', '"', '\'');
+                if (u.Length < 12) continue;
+                if (list.Any(x => string.Equals(x, u, StringComparison.OrdinalIgnoreCase))) continue;
+                list.Add(u);
+                if (list.Count >= 4) break;
+            }
+            return list;
+        }
+
+        static bool LooksLikeImportCreateIntent(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            if (text.IndexOf("mode=create", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("mode:create", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("create new", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("create a new", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("new import setting", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("create_from_api", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("create_from_json", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("user chose create", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("chose create new", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+
+            var createWord = text.IndexOf("create", StringComparison.OrdinalIgnoreCase) >= 0;
+            var importSetting = text.IndexOf("import setting", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("apitableimportsetting", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("api table import", StringComparison.OrdinalIgnoreCase) >= 0;
+            return createWord && importSetting && !LooksLikeImportModifyIntent(text);
+        }
+
+        static bool TryParseImportSettingIdFromText(string text, out int id)
+        {
+            id = 0;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            var m = System.Text.RegularExpressions.Regex.Match(
+                text,
+                @"settingParameterId\s*[=:#\s]\s*(\d+)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            return m.Success && int.TryParse(m.Groups[1].Value, out id) && id > 0;
+        }
+
+        static bool LooksLikeImportModifyIntent(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            return text.IndexOf("mode=modify", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("mode:modify", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("mode=reuse", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("load & edit", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("load and edit", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("edit existing", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("modify existing", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// Leaf-specific hard rules injected into the handoff user message (beats conflicting export text).
+        /// </summary>
+        private static string BuildSpecialistBranchHandoffInstructions(string targetSkillKey)
+        {
+            if (string.Equals(targetSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(targetSkillKey, ImportConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return string.Join("\n",
+                    "Import Setting branch (platform — THIS leaf):",
+                    "Obey IMPORT_BRANCH_MODE above (Workflow decides create vs modify):",
+                    "✓ IMPORT_BRANCH_MODE=create → resolve LIVE ApiOperation by API_URL_HINT / user URL "
+                    + "(import_cfg_resolve_api_for_create or api_cfg_list_apis urlContains) → create_from_api.",
+                    "  Empty sample → platform AUTO live-captures (Send Request). If that fails → ask_user Create new API vs Open existing (api_cfg_open).",
+                    "✓ IMPORT_BRANCH_MODE=modify settingParameterId=N → load & edit that id only — do NOT create a duplicate.",
+                    "✓ Then returnToCaller with the authorized settingParameterId + tables.",
+                    "✗ FORBIDDEN: invent create vs modify from import_cfg_list_settings.",
+                    "✗ FORBIDDEN: take ParentOperationId from an old Import Setting (often deleted) — match by URL instead.",
+                    "✗ FORBIDDEN on CREATE: list/get/ensure leftover Import Settings before a NEW trusted create.",
+                    "✗ FORBIDDEN: on CREATE, ensure_tables/returnToCaller on a leftover listed id after create_from_api failed.",
+                    "✗ Export \"Do NOT call APIs\" rules do NOT apply when CREATE needs live capture / create_from_api.");
+            }
+
+            if (string.Equals(targetSkillKey, ApiProviderConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                || ApiProviderConfigConstants.IsApiProviderConfigKey(targetSkillKey))
+            {
+                return string.Join("\n",
+                    "API Provider branch (platform — THIS leaf):",
+                    "✓ Configure/upsert the live ApiOperation(s) named in the plan; api_cfg_capture_sample when sample is missing.",
+                    "✗ FORBIDDEN: skip live capture because a handoff mentioned transferred cache / \"do not re-fetch\".",
+                    "✓ When this branch is done: propose_specialist_handoff(returnToCaller=true) with apiOperationId outcomes.");
+            }
+
+            return null;
+        }
+
         private static string BuildTransferredDataInstructions(IReadOnlyList<AgentCachedDataset> copied, string sourceSessionKey)
         {
+            var hasDatasets = copied != null && copied.Count > 0;
+            var hasCard = AgentDataAnalyzeCacheBL.TryGetCardRender(sourceSessionKey, out var cardRows, out var cardTitle)
+                && cardRows != null && cardRows.Count > 0;
+
+            // Empty transfer block used to still inject "Do NOT call APIs" and derail Import/API leaves.
+            if (!hasDatasets && !hasCard)
+                return null;
+
             var sb = new StringBuilder();
-            sb.AppendLine("TRANSFERRED SESSION DATA (already in this chat cache):");
-            if (copied != null && copied.Count > 0)
+            sb.AppendLine("TRANSFERRED SESSION DATA (already in this chat cache — for export/convert only):");
+            if (hasDatasets)
             {
                 foreach (var ds in copied.OrderByDescending(d => d.CachedAt))
                 {
@@ -2155,19 +2353,14 @@ namespace App.BL.AIAgent.GenericAgent
                         + (string.IsNullOrWhiteSpace(ds.SourceTool) ? "" : " (from " + ds.SourceTool + ")"));
                 }
             }
-            else
-            {
-                sb.AppendLine("- No tabular cache was present on the source chat.");
-            }
 
-            if (AgentDataAnalyzeCacheBL.TryGetCardRender(sourceSessionKey, out var cardRows, out var cardTitle)
-                && cardRows != null && cardRows.Count > 0)
+            if (hasCard)
             {
                 sb.AppendLine("- Card view titled \"" + TrimTo(cardTitle ?? "Results", 80) + "\" (" + cardRows.Count
                     + " rows) is in this session. Export tools must use this panel, not a new query.");
             }
 
-            sb.AppendLine("Hard rules: Do NOT search, query, SQL, or call APIs to fetch data again.");
+            sb.AppendLine("Hard rules (export/PDF only): Do NOT search, query, SQL, or call APIs to fetch data again.");
             sb.AppendLine("Convert the transferred dataset / card view (export_pdf / export_* / document tools with dataset_name).");
             sb.AppendLine("If the user asked for PDF of the current Result, export that cache only.");
             return sb.ToString().Trim();

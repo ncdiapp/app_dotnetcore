@@ -110,6 +110,15 @@ namespace App.BL.AIAgent.GenericAgent
                 if (shellGate != null) return shellGate;
             }
 
+            // REST Import tasks already bound → API Provider usually unnecessary (Reuse Import Setting).
+            if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(targetSkillKey, ApiProviderConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                    || ApiProviderConfigConstants.IsApiProviderConfigKey(targetSkillKey)))
+            {
+                var apiGate = TryRefuseWorkflowToApiWhenImportsAlreadyBound(context);
+                if (apiGate != null) return apiGate;
+            }
+
             // Live-import trunk: Workflow must have an Import-type task before Import Setting branch.
             if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(targetSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
@@ -117,6 +126,8 @@ namespace App.BL.AIAgent.GenericAgent
                 var gate = TryRefuseWorkflowToImportWithoutImportTask(context);
                 if (gate != null) return gate;
                 gate = TryRefuseWorkflowToImportWhenAlreadyBound(context);
+                if (gate != null) return gate;
+                gate = TryRefuseWorkflowToImportWithoutCreateOrModifyIntent(seedGoal, reason);
                 if (gate != null) return gate;
             }
 
@@ -532,14 +543,110 @@ namespace App.BL.AIAgent.GenericAgent
                     "seedGoal=settingParameterId=<id> + tables + remaining trunk).");
             }
 
+            // CREATE handoff: only settings created in THIS chat (or Workflow-named MODIFY id) may Return.
+            // Prevents create_from_api fail → list leftover → ensure_tables → returnToCaller on old id.
+            if (!IsImportSettingTrustedForReturn(context, id))
+            {
+                return ApiJsonFail(
+                    "REFUSED: cannot returnToCaller with settingParameterId=" + id + " (via " + how + ") — " +
+                    "it was not created/authorized in THIS Import Setting chat. " +
+                    "On CREATE: finish import_cfg_create_from_api / create_from_json_file (retry after capture_sample if needed), " +
+                    "then mapping → ensure_tables, then Return the NEW id. " +
+                    "✗ FORBIDDEN: after create fails, list_settings → ensure_tables / returnToCaller on a leftover setting. " +
+                    "On MODIFY: Workflow must name settingParameterId=N in the handoff seedGoal.");
+            }
+
             var check = ImportSettingConfigBL.EvaluateBranchReady(id);
             if (check.Ok) return null;
 
             return ApiJsonFail(
                 "REFUSED: Import Setting branch incomplete (settingParameterId=" + id + " via " + how + "): " +
                 check.Reason + ". " +
-                "Stay on Import Setting Agent — finish create/mapping/ensure_tables, then returnToCaller. " +
-                "Do NOT hand off back to Workflow until GeneratedTableNameList is populated.");
+                "CONTINUE on Import Setting Agent — finish that step, then propose_specialist_handoff(returnToCaller=true). " +
+                "✗ FORBIDDEN: FinalResponse / stop the branch solely because Return was refused.");
+        }
+
+        /// <summary>
+        /// Trusted = created via create_from_* this session, or Workflow stamped MODIFY id at handoff,
+        /// or editor chat scoped to that setting (import:api|json:N).
+        /// </summary>
+        static bool IsImportSettingTrustedForReturn(AgentToolContext context, int settingParameterId)
+        {
+            if (settingParameterId <= 0) return false;
+            if (WorkflowFillReuseGateBL.IsTrustedImportSetting(context, settingParameterId))
+                return true;
+
+            var chatKey = (context?.ChatSessionKey ?? "").Trim();
+            if (!string.IsNullOrWhiteSpace(chatKey))
+            {
+                var m = ImportChatScopeId.Match(chatKey);
+                if (m.Success
+                    && int.TryParse(m.Groups[1].Value, out var scopeId)
+                    && scopeId == settingParameterId)
+                {
+                    WorkflowFillReuseGateBL.MarkTrustedImportSetting(context, settingParameterId);
+                    return true;
+                }
+            }
+
+            // Successful create_from_* in this chat for this id (durable even if in-memory trust was lost).
+            if (WasImportSettingCreatedInSession(context, settingParameterId))
+            {
+                WorkflowFillReuseGateBL.MarkTrustedImportSetting(context, settingParameterId);
+                return true;
+            }
+
+            return false;
+        }
+
+        static bool WasImportSettingCreatedInSession(AgentToolContext context, int settingParameterId)
+        {
+            if (context == null || settingParameterId <= 0 || string.IsNullOrWhiteSpace(context.ChatSessionKey))
+                return false;
+            var userId = context.UserId;
+            var dsId = context.DataSourceId;
+            var skill = (context.SkillKey ?? "").Trim();
+            if (userId <= 0 || string.IsNullOrWhiteSpace(skill))
+                return false;
+
+            var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                context.ChatSessionKey.Trim(), skill, userId, dsId);
+            var messages = detail?.Messages;
+            if (messages == null || messages.Count == 0)
+                return false;
+
+            for (var i = messages.Count - 1; i >= 0; i--)
+            {
+                var msg = messages[i];
+                if (msg == null) continue;
+                var steps = msg["toolSteps"] as JArray ?? msg["ToolSteps"] as JArray;
+                if (steps == null) continue;
+                for (var s = steps.Count - 1; s >= 0; s--)
+                {
+                    var step = steps[s] as JObject;
+                    if (step == null) continue;
+                    var tool = (step.Value<string>("toolName") ?? step.Value<string>("ToolName") ?? "").Trim();
+                    if (!string.Equals(tool, "import_cfg_create_from_api", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(tool, "import_cfg_create_from_json_file", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var successTok = step["isSuccess"] ?? step["IsSuccess"];
+                    if (successTok != null && successTok.Type == JTokenType.Boolean && !successTok.Value<bool>())
+                        continue;
+                    var raw = (step.Value<string>("result") ?? step.Value<string>("Result") ?? "").Trim();
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    try
+                    {
+                        var jo = JObject.Parse(raw);
+                        if (jo.Value<bool?>("ok") == false) continue;
+                        if (jo.Value<bool?>("created") == false) continue;
+                        var sid = jo.Value<int?>("settingParameterId") ?? jo.Value<int?>("SettingParameterId");
+                        if (sid == settingParameterId)
+                            return true;
+                    }
+                    catch { /* ignore */ }
+                }
+            }
+            return false;
         }
 
         static bool HasPendingAskUser(AgentToolContext context)
@@ -681,13 +788,32 @@ namespace App.BL.AIAgent.GenericAgent
         static bool IsImportOutcomeTool(string toolName)
         {
             if (string.IsNullOrWhiteSpace(toolName)) return false;
-            // Only write/outcome tools count — not get_* (avoids returning on an old unrelated setting id).
+            // Prefer create_* when resolving an id for Return. ensure_tables alone must not
+            // authorize a leftover setting after a failed CREATE (trusted gate also enforces this).
             return string.Equals(toolName, "import_cfg_create_from_json_file", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(toolName, "import_cfg_create_from_api", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(toolName, "import_cfg_ensure_tables", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(toolName, "import_cfg_apply_mapping_patch", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(toolName, "import_cfg_test_import", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(toolName, "import_cfg_reset_from_sample", StringComparison.OrdinalIgnoreCase);
+                || string.Equals(toolName, "import_cfg_reset_from_sample", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(toolName, "import_cfg_ensure_tables", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// When every REST Import task already has an Import Setting id, API Provider Hand off is
+        /// usually redundant (Reuse Import Setting implies parent API exists). Steer the model to
+        /// <c>agent_plan_advance</c> instead of opening an empty API dock + second Approve.
+        /// </summary>
+        static string TryRefuseWorkflowToApiWhenImportsAlreadyBound(AgentToolContext context)
+        {
+            if (!AgentPlanRuntimeBL.WorkflowRestImportsAlreadyBound(0, context))
+                return null;
+
+            return ApiJsonFail(
+                "REFUSED: Workflow REST Import tasks already have Import Setting ids bound. "
+                + "Those settings already reference their parent APIs — do NOT Hand off app-api-configurator "
+                + "unless the user asked to create/change an API. "
+                + "Call agent_plan_advance(reason=Import Settings bound / user Reuse; parent APIs already configured) "
+                + "to move Current, then continue Iteration / next fill work in this chat.");
         }
 
         /// <summary>
@@ -722,7 +848,7 @@ namespace App.BL.AIAgent.GenericAgent
             if (AgentPlanBL.IsCurrentStepScaffold(plan))
             {
                 return ApiJsonFail(
-                    "REFUSED: agent-plan Current is still Scaffold Workflow + placeholder tasks. " +
+                    "REFUSED: agent-plan Current is still Create Automation + placeholder tasks. " +
                     "Do NOT propose_specialist_handoff to " + (targetSkillKey ?? "") + " yet. " +
                     "THIS TURN: workflow_plan_configuration (create_workflow if needed + add_task types/names; " +
                     "omit setting ids) then apply/open so the left Automation tree shows the shell. " +
@@ -794,6 +920,69 @@ namespace App.BL.AIAgent.GenericAgent
                 c != null
                 && c.ParentTreeNodeCommandId.HasValue
                 && c.ParentTreeNodeCommandId.Value > 0);
+        }
+
+        /// <summary>
+        /// Workflow owns create vs modify — seedGoal/reason must say which so Import does not invent from list_settings.
+        /// </summary>
+        static string TryRefuseWorkflowToImportWithoutCreateOrModifyIntent(string seedGoal, string reason)
+        {
+            var text = ((seedGoal ?? "") + "\n" + (reason ?? "")).Trim();
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return ApiJsonFail(
+                    "REFUSED: Workflow → Import Setting handoff must state create vs modify in seedGoal/reason. " +
+                    "Examples: seedGoal='mode=create new Import Setting for task 26 / API PLM_…' " +
+                    "OR seedGoal='mode=modify settingParameterId=8 load & edit for task 26'. " +
+                    "Import Agent follows YOUR decision — it must not invent create vs modify from list_settings.");
+            }
+
+            if (TryParseSettingId(text, out _))
+                return null; // named id ⇒ modify/load that setting
+
+            if (LooksLikeImportCreateIntent(text) || LooksLikeImportModifyIntent(text))
+                return null;
+
+            return ApiJsonFail(
+                "REFUSED: Workflow → Import Setting handoff must state create vs modify in seedGoal/reason. " +
+                "Examples: seedGoal='mode=create new Import Setting for task …' " +
+                "OR seedGoal='mode=modify settingParameterId=N load & edit for task …'. " +
+                "Import Agent follows YOUR decision — it must not invent create vs modify from list_settings.");
+        }
+
+        static bool LooksLikeImportCreateIntent(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            if (text.IndexOf("mode=create", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("mode:create", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("create new", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("create a new", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("new import setting", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("create_from_api", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("create_from_json", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("user chose create", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("chose create new", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+
+            // Natural phrasing from Workflow after USER_CHOSE_CREATE (no settingParameterId).
+            var createWord = text.IndexOf("create", StringComparison.OrdinalIgnoreCase) >= 0;
+            var importSetting = text.IndexOf("import setting", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("apitableimportsetting", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("api table import", StringComparison.OrdinalIgnoreCase) >= 0;
+            return createWord && importSetting && !LooksLikeImportModifyIntent(text);
+        }
+
+        static bool LooksLikeImportModifyIntent(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            return text.IndexOf("mode=modify", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("mode:modify", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("mode=reuse", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("reuse", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("load & edit", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("load and edit", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("edit existing", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("modify existing", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         /// <summary>

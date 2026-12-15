@@ -279,6 +279,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     + "Do not list existing Import Settings as ask_user options.";
             }
 
+            // Import CREATE: use discovered ApiOperation — do not ask rebuild vs use.
+            if (IsImportConfiguratorSkill(skillKey)
+                && LooksLikeImportRebuildVsUseApiAsk(trimmed, optionsJson))
+            {
+                return "Do not ask_user rebuild/recreate API vs use the discovered ApiOperation. "
+                    + "USE the live ApiOperation you found. "
+                    + "If create_from_api needs a sample: api_cfg_capture_sample(confirmed=true) then "
+                    + "import_cfg_create_from_api(confirmed=true). "
+                    + "Reuse-vs-Create API is Workflow/API Provider work when upserting — not this Import leaf.";
+            }
+
             // Auto-suggest / chat-only: after GATE, mapping auto-applies — refuse plan / Open-UI second ask.
             if (IsImportConfiguratorSkill(skillKey)
                 && !ImportSettingConfigBL.IsImportSettingEditorHost(FormHostContextStore.Get(chatSessionKey))
@@ -440,6 +451,34 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return true;
 
             return false;
+        }
+
+        /// <summary>
+        /// Import leaf asking rebuild/recreate API vs use discovered — wrong owner for that gate.
+        /// </summary>
+        private static bool LooksLikeImportRebuildVsUseApiAsk(string prompt, string optionsJson)
+        {
+            var hay = ((prompt ?? "") + "\n" + (optionsJson ?? "")).ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+
+            // Allowed: confirm create Import Setting from API (not rebuild API).
+            if (ContainsAny(hay,
+                    "create import setting",
+                    "create apitableimportsetting",
+                    "create api table import",
+                    "open import setting editor",
+                    "auto-suggest mapping",
+                    "auto_suggest"))
+                return false;
+
+            var asksApiChoice = ContainsAny(hay,
+                "recreate api", "rebuild api", "re-create api", "create new api",
+                "reuse api", "use existing api", "use the api", "use discovered",
+                "use the one i found", "existing apioperation", "existing api operation",
+                "upsert api", "new api operation");
+            if (!asksApiChoice) return false;
+
+            return ContainsAny(hay, "api", "apioperation", "api operation", "provider");
         }
 
         /// <summary>

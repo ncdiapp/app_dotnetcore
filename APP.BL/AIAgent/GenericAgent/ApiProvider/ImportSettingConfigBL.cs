@@ -1214,8 +1214,11 @@ ORDER BY ORDINAL_POSITION", conn);
         }
 
         /// <summary>
-        /// Live-import Import Setting branch is ready to returnToCaller when a real sample
-        /// produced schema + expected staging tables. Test import / preview are optional.
+        /// Live-import Import Setting branch is ready to returnToCaller when schema mapping
+        /// and staging tables exist. Sample proves create-from-sample started; once mapping
+        /// nodes exist, empty JsonSampleData must not block Return (ApiTableImportSetting
+        /// Retrieve substitutes parent sample, which may be empty while staging is complete).
+        /// Test import / preview are optional.
         /// </summary>
         public static (bool Ok, string Reason) EvaluateBranchReady(int settingParameterId)
         {
@@ -1228,12 +1231,24 @@ ORDER BY ORDINAL_POSITION", conn);
             if (!IsJsonOrApiImport(dto))
                 return (false, "SettingParameterId " + settingParameterId + " is not a Json/API Import Setting");
 
-            if (string.IsNullOrWhiteSpace(dto.JsonSampleData))
-                return (false, "JsonSampleData is empty — finish pick sample → create_from_json_file / create_from_api first");
-
             var mapping = dto.SchemaDataSetMappingDto;
             var nodes = mapping?.NodeSettingDtoList;
-            if (mapping == null || nodes == null || nodes.Count == 0)
+            var hasMapping = mapping != null && nodes != null && nodes.Count > 0;
+
+            // Require sample only before mapping exists. After ensure_tables, mapping +
+            // GeneratedTableNameList are the durable readiness signal.
+            if (string.IsNullOrWhiteSpace(dto.JsonSampleData) && !hasMapping)
+            {
+                if (string.Equals(KindOf(dto), KindApi, StringComparison.OrdinalIgnoreCase))
+                {
+                    return (false,
+                        "JsonSampleData is empty — api_cfg_capture_sample on parent ApiOperation → import_cfg_create_from_api first");
+                }
+                return (false,
+                    "JsonSampleData is empty — finish pick sample → create_from_json_file / create_from_api first");
+            }
+
+            if (!hasMapping)
                 return (false, "SchemaDataSetMapping missing — create/reset from sample, then propose/apply mapping");
 
             var tables = ExpectedStagingTableNames(dto);

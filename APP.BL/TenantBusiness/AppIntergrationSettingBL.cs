@@ -562,7 +562,8 @@ END";
 
                 rootPath.Add(AppIntergrationSettingEntity.PrefetchPathAppIntergrationSettingParameter, excludeFieldsList);
 
-                adpater.FetchEntity(IntergrationSettingEntity, rootPath);
+                if (!adpater.FetchEntity(IntergrationSettingEntity, rootPath))
+                    return null;
                 return IntergrationSettingEntity;
             }
         }
@@ -1504,7 +1505,11 @@ END";
 
                 IPrefetchPath2 rootPath = new PrefetchPath2(EntityType.AppIntergrationSettingParameterEntity);
 
-                adpater.FetchEntity(IntergrationSettingEntity, rootPath);
+                // FetchEntity=false leaves an OutOfSync in-memory instance; reading any field then throws
+                // ORMEntityOutOfSyncException ("Refetch this entity..."). Return null so callers can
+                // report "not found" (e.g. Import Setting ParentOperationId pointing at a deleted ApiOperation).
+                if (!adpater.FetchEntity(IntergrationSettingEntity, rootPath))
+                    return null;
                 return IntergrationSettingEntity;
             }
         }
@@ -1542,6 +1547,9 @@ END";
         public static AppIntergrationSettingParameterExDto RetrieveOneAppIntergrationSettingParameterExDto(object settingParameterId, bool isInlucdeApiDataStructure = false)
         {
             AppIntergrationSettingParameterEntity settingParameterEntity = RetrieveOneAppIntergrationSettingParameterEntity(settingParameterId);
+            if (settingParameterEntity == null)
+                return null;
+
             AppIntergrationSettingParameterExDto dto = AppIntergrationSettingParameterConverter.ConvertEntityToExDto(settingParameterEntity);
 
 
@@ -1554,6 +1562,10 @@ END";
 
             if (dto.MappingInternalCode == EmAppIntergrationSettingParameterUsageType.ApiTableImportSetting.ToString())
             {
+                // create_from_api copies sample onto the Import Setting row; UI prefers the live parent
+                // ApiOperation sample. Keep own sample as fallback when parent is missing/empty —
+                // otherwise EvaluateBranchReady / returnToCaller falsely refuses complete settings.
+                var ownJsonSampleData = dto.JsonSampleData;
                 dto.ApiconfigParameters = "";
                 dto.APIConfigParameters = null;
                 dto.HttpMethd = "";
@@ -1562,15 +1574,24 @@ END";
                 if (dto.OtherSettingsDto != null && dto.OtherSettingsDto.ParentOperationId.HasValue)
                 {
                     var parentDto = RetrieveOneAppIntergrationSettingParameterExDto(dto.OtherSettingsDto.ParentOperationId.Value);
+                    if (parentDto == null)
+                    {
+                        // Keep the Import Setting readable; Live Import / capture still need a real parent ApiOperation.
+                        dto.ParentOperationName = "(missing ApiOperation #" + dto.OtherSettingsDto.ParentOperationId.Value + ")";
+                    }
+                    else
+                    {
+                        dto.ApiconfigParameters = parentDto.ApiconfigParameters;
+                        dto.APIConfigParameters = parentDto.APIConfigParameters;
+                        dto.HttpMethd = parentDto.HttpMethd;
+                        dto.JsonSampleData = parentDto.JsonSampleData;
 
-                    dto.ApiconfigParameters = parentDto.ApiconfigParameters;
-                    dto.APIConfigParameters = parentDto.APIConfigParameters;
-                    dto.HttpMethd = parentDto.HttpMethd;
-                    dto.JsonSampleData = parentDto.JsonSampleData;
-
-                    dto.ParentOperationName = parentDto.ActionCode;
+                        dto.ParentOperationName = parentDto.ActionCode;
+                    }
                 }
 
+                if (string.IsNullOrWhiteSpace(dto.JsonSampleData))
+                    dto.JsonSampleData = ownJsonSampleData;
             }
 
 
@@ -1580,7 +1601,8 @@ END";
             if (dto.DataSourceId.HasValue)
             {
                 var datasourceRegDto = AppDataSourceRegisterBL.RetrieveOneAppDataSourceRegisterExDto(dto.DataSourceId.Value);
-                dto.DataSourceType = datasourceRegDto.DataSourceType;
+                if (datasourceRegDto != null)
+                    dto.DataSourceType = datasourceRegDto.DataSourceType;
             }
 
 
@@ -3453,6 +3475,9 @@ IF COL_LENGTH('dbo.AppIntergrationSettingParameter', 'McpUsageNotes') IS NULL
             if (dto.IntergrationSettingId.HasValue)
             {
                 var intergrationSettingEntity = RetrieveOneAppIntergrationSettingEntity(dto.IntergrationSettingId);
+                if (intergrationSettingEntity == null)
+                    return;
+
                 AppIntergrationSettingExDto aIntergrationSettingDto = AppIntergrationSettingConverter.ConvertEntityToExDto(intergrationSettingEntity);
 
                 if (!dto.DataSourceId.HasValue)
@@ -3492,7 +3517,9 @@ IF COL_LENGTH('dbo.AppIntergrationSettingParameter', 'McpUsageNotes') IS NULL
 
                 if (dto.DataSourceId.HasValue)
                 {
-                    dto.ConnectionString = AppDataSourceRegisterBL.RetrieveOneAppDataSourceRegisterEntity(dto.DataSourceId.Value).ConnectionString;
+                    var dataSourceEntity = AppDataSourceRegisterBL.RetrieveOneAppDataSourceRegisterEntity(dto.DataSourceId.Value);
+                    if (dataSourceEntity != null)
+                        dto.ConnectionString = dataSourceEntity.ConnectionString;
                 }
 
                 dto.DictProviderEnvironmentVariable = aIntergrationSettingDto.OtherSettingsDto.DictEnvironmentVariable;

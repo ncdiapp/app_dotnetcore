@@ -88,7 +88,10 @@ namespace ExchangeBL
             {
                 apiParameterDTO.BaseUrl = ReplaceAllEnvionmentVariableKeyWithValues(dictEnvironmentVariable, apiParameterDTO.BaseUrl);
                 apiParameterDTO.RequestInfo = "BaseUrl: \"" + apiParameterDTO.BaseUrl + "\"";
-                httpClient.BaseAddress = new Uri(apiParameterDTO.BaseUrl);
+                // HttpClient Uri combine drops the last BaseUrl path segment when BaseUrl has no trailing
+                // slash (e.g. http://localhost/PlmAg + webapi/X → http://localhost/webapi/X). Always
+                // end BaseAddress with '/' and keep relative Url without a leading '/'.
+                httpClient.BaseAddress = new Uri(EnsureTrailingSlash(apiParameterDTO.BaseUrl));
                 httpClient.DefaultRequestHeaders.Accept.Clear();
                 httpClient.DefaultRequestHeaders.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
                 httpClient.Timeout = new TimeSpan(0, 15, 0);
@@ -131,7 +134,7 @@ namespace ExchangeBL
                     }
                 }
 
-                url = Regex.Replace(url, @"\/{2,}", "/");
+                url = NormalizeApiRequestUrl(url);
 
                 apiParameterDTO.RequestInfo += "\nUrl: \"" + url + "\"";
 
@@ -461,6 +464,66 @@ namespace ExchangeBL
                 }
             }
             httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.Default.GetBytes($"{userName}:{password}")));
+        }
+
+        /// <summary>
+        /// Ensures BaseAddress keeps path prefixes when combined with a relative Url.
+        /// Without a trailing slash, HttpClient replaces the last path segment instead of appending.
+        /// </summary>
+        public static string EnsureTrailingSlash(string baseUrl)
+        {
+            if (string.IsNullOrWhiteSpace(baseUrl))
+                return baseUrl;
+
+            var trimmed = baseUrl.Trim();
+            return trimmed.EndsWith("/") ? trimmed : trimmed + "/";
+        }
+
+        /// <summary>
+        /// Prepares the request Url for HttpClient: strip leading '/' on relative paths so they
+        /// append under BaseAddress, and collapse duplicate '/' without breaking "http://".
+        /// </summary>
+        public static string NormalizeApiRequestUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                return url;
+
+            var text = url.Trim();
+            var isAbsoluteHttp = text.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+            if (!isAbsoluteHttp)
+            {
+                text = text.TrimStart('/');
+                return Regex.Replace(text, @"\/{2,}", "/");
+            }
+
+            // Absolute URL: collapse duplicate slashes in the path only (preserve "://").
+            var authorityEnd = text.IndexOf("://", StringComparison.OrdinalIgnoreCase);
+            if (authorityEnd < 0)
+                return text;
+
+            var pathStart = text.IndexOf('/', authorityEnd + 3);
+            if (pathStart < 0)
+                return text;
+
+            return text.Substring(0, pathStart) + Regex.Replace(text.Substring(pathStart), @"\/{2,}", "/");
+        }
+
+        /// <summary>
+        /// Resolves the final request URI the same way CallAPIAsync does after BaseUrl/Url normalization.
+        /// </summary>
+        public static Uri ResolveApiRequestUri(string baseUrl, string url)
+        {
+            var relativeOrAbsolute = NormalizeApiRequestUrl(url ?? string.Empty) ?? string.Empty;
+            if (Uri.TryCreate(relativeOrAbsolute, UriKind.Absolute, out var absolute)
+                && (absolute.Scheme == Uri.UriSchemeHttp || absolute.Scheme == Uri.UriSchemeHttps))
+            {
+                return absolute;
+            }
+
+            var baseAddress = new Uri(EnsureTrailingSlash(baseUrl ?? string.Empty));
+            return new Uri(baseAddress, relativeOrAbsolute);
         }
 
         public static string ReplaceAllEnvionmentVariableKeyWithValues(Dictionary<string, string> dictEnvironmentVariable, string value)

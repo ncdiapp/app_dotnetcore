@@ -516,8 +516,11 @@ VALUES (@K, @S, @U, N'[]', GETUTCDATE())";
             if (detail == null && list.Count == 0 && !IsFixedKey(sessionKey, skillKey, userId))
                 return;
 
+            // Same Run may wait on ask_user (Approve plan) then continue tools — userMessage is still
+            // the original request already in the transcript. Only append when it is not present yet
+            // (do not only check Last: PersistAgentPlan / ask Q&A / advance sit after the original).
             if (!isSessionStart && !string.IsNullOrWhiteSpace(userMessage)
-                && !IsSameUserContent(Last(list), userMessage))
+                && !TranscriptAlreadyHasUserContent(list, userMessage))
             {
                 list.Add(new JObject { ["role"] = "user", ["content"] = userMessage });
             }
@@ -669,6 +672,28 @@ VALUES (@K, @S, @U, N'[]', GETUTCDATE())";
             if (!string.Equals(m.Value<string>("role"), "user", StringComparison.OrdinalIgnoreCase))
                 return false;
             return string.Equals(m.Value<string>("content")?.Trim(), content.Trim(), StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// True when a real user turn (not ask_user answer) already has this content.
+        /// Prevents PersistTurnDone from re-appending the original request after Approve / plan advance.
+        /// </summary>
+        private static bool TranscriptAlreadyHasUserContent(List<JObject> list, string content)
+        {
+            if (list == null || string.IsNullOrWhiteSpace(content)) return false;
+            var want = content.Trim();
+            foreach (var m in list)
+            {
+                if (m == null) continue;
+                if (!string.Equals(m.Value<string>("role"), "user", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (m["askUserAnswer"]?.Value<bool>() == true
+                    || m["AskUserAnswer"]?.Value<bool>() == true)
+                    continue;
+                if (string.Equals(m.Value<string>("content")?.Trim(), want, StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>

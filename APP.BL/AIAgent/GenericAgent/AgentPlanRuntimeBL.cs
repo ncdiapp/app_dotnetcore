@@ -121,7 +121,7 @@ namespace App.BL.AIAgent.GenericAgent
                         ["workflowOwnedNext"] = true,
                         ["nextAction"] = NextActionKind.ContinueInPlace.ToString(),
                         ["currentStepIndex"] = plan.CurrentStepIndex,
-                        ["note"] = "Agent-plan Current is still Scaffold. "
+                        ["note"] = "Agent-plan Current is still Create Automation + placeholder tasks. "
                                    + "Do NOT treat an existing Workflow as shell-done. "
                                    + "Call workflow_plan_configuration (create_workflow + add_task placeholders) first."
                     };
@@ -132,15 +132,19 @@ namespace App.BL.AIAgent.GenericAgent
                     context,
                     skill,
                     advanced,
-                    "Agent plan advanced after Import bind + FilePath"
+                    "Agent plan updated after Import bind + FilePath"
                     + (workflowTransactionId > 0 ? (" on Workflow " + workflowTransactionId) : "")
-                    + ". Follow the Current step (plan-driven).").ConfigureAwait(false);
+                    + ". Decide next from evidence (plan-driven) — do not assume API Hand off.")
+                    .ConfigureAwait(false);
 
+                // LLM-driven: do NOT auto Hand off Current owner (Reuse Import Setting often
+                // already implies parent API — model must call agent_plan_advance or hand off).
                 return await ApplyNextActionAsync(
                     context,
                     advanced,
                     workflowTransactionId,
-                    reasonPrefix: "Bind + FilePath (+ menu) done on Workflow " + workflowTransactionId)
+                    reasonPrefix: "Bind + FilePath (+ menu) done on Workflow " + workflowTransactionId,
+                    autoProposeHandoff: false)
                     .ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -156,12 +160,15 @@ namespace App.BL.AIAgent.GenericAgent
 
         /// <summary>
         /// Given an already-advanced plan, resolve next action and optionally propose Specialist Hand off.
+        /// When <paramref name="autoProposeHandoff"/> is false, returns an EvaluateCurrent note so the
+        /// LLM can call <c>agent_plan_advance</c> (evidence already satisfied) or propose Hand off itself.
         /// </summary>
         public static async Task<JObject> ApplyNextActionAsync(
             AgentToolContext context,
             AgentPlan advanced,
             int workflowTransactionId = 0,
-            string reasonPrefix = null)
+            string reasonPrefix = null,
+            bool autoProposeHandoff = true)
         {
             var next = ResolveNextAction(advanced);
             if (next.Kind == NextActionKind.Finish || next.Kind == NextActionKind.NoPlan)
@@ -183,6 +190,35 @@ namespace App.BL.AIAgent.GenericAgent
                 && !string.IsNullOrWhiteSpace(next.SkillKey)
                 && context != null)
             {
+                // Evidence on the Workflow: REST Import tasks already bound → API Specialist often
+                // unnecessary (Reuse Import Setting carries parent API). Let the LLM advance/skip.
+                if (IsApiProviderSkill(next.SkillKey)
+                    && WorkflowRestImportsAlreadyBound(workflowTransactionId, context))
+                {
+                    return EvaluateCurrentResult(
+                        advanced,
+                        next,
+                        reasonPrefix,
+                        "Import-type REST tasks already have Import Setting ids bound. "
+                        + "Parent APIs are usually already configured on those settings. "
+                        + "If THIS chat evidence shows the user Reused existing Import Settings (or API is otherwise done), "
+                        + "call agent_plan_advance(reason=…) to skip API Provider — do NOT Hand off app-api-configurator. "
+                        + "Only propose_specialist_handoff(app-api-configurator) if a NEW/changed API is still required.");
+                }
+
+                if (!autoProposeHandoff)
+                {
+                    return EvaluateCurrentResult(
+                        advanced,
+                        next,
+                        reasonPrefix,
+                        "Current owner is " + next.SkillKey + " ('" + Trunc(next.StepTitle, 100) + "'). "
+                        + "Decide from THIS chat evidence: if already satisfied (e.g. user Reused Import Setting "
+                        + "with parent API), call agent_plan_advance(reason=…). "
+                        + "Only propose_specialist_handoff(targetSkillKey=" + next.SkillKey
+                        + ") if that Specialist work is still missing. Do NOT re-Approve the trunk plan.");
+                }
+
                 var prefix = string.IsNullOrWhiteSpace(reasonPrefix)
                     ? "Agent-plan Current step is ready"
                     : reasonPrefix.Trim();
@@ -212,6 +248,8 @@ namespace App.BL.AIAgent.GenericAgent
                     ["nextSkillKey"] = next.SkillKey,
                     ["nextStepTitle"] = next.StepTitle,
                     ["currentStepIndex"] = advanced?.CurrentStepIndex,
+                    ["currentSubStepIndex"] = advanced?.CurrentSubStepIndex,
+                    ["currentPointer"] = AgentPlanBL.FormatCurrentPointer(advanced),
                     ["handoffResult"] = proposed ? "proposed" : Trunc(handoffRaw, 300)
                 };
             }
@@ -225,9 +263,75 @@ namespace App.BL.AIAgent.GenericAgent
                 ["nextAction"] = NextActionKind.ContinueInPlace.ToString(),
                 ["nextStepTitle"] = next.StepTitle,
                 ["currentStepIndex"] = advanced?.CurrentStepIndex,
+                ["currentSubStepIndex"] = advanced?.CurrentSubStepIndex,
+                ["currentPointer"] = AgentPlanBL.FormatCurrentPointer(advanced),
                 ["note"] = "Next agent-plan step is Workflow-owned — continue it in this chat "
                            + "(e.g. schedule, more tasks, validate). Do not invent a Specialist."
             };
+        }
+
+        static JObject EvaluateCurrentResult(
+            AgentPlan advanced,
+            NextAction next,
+            string reasonPrefix,
+            string note)
+        {
+            var prefix = string.IsNullOrWhiteSpace(reasonPrefix) ? "" : (reasonPrefix.Trim() + ". ");
+            return new JObject
+            {
+                ["agentPlanAdvanced"] = true,
+                ["agentPlanFinished"] = false,
+                ["specialistHandoffProposed"] = false,
+                ["llmDecideNext"] = true,
+                ["nextAction"] = "EvaluateCurrent",
+                ["nextSkillKey"] = next?.SkillKey,
+                ["nextStepTitle"] = next?.StepTitle,
+                ["currentStepIndex"] = advanced?.CurrentStepIndex,
+                ["currentSubStepIndex"] = advanced?.CurrentSubStepIndex,
+                ["currentPointer"] = AgentPlanBL.FormatCurrentPointer(advanced),
+                ["note"] = prefix + (note ?? "").Trim()
+            };
+        }
+
+        static bool IsApiProviderSkill(string skillKey)
+        {
+            var key = (skillKey ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(key)) return false;
+            return ApiProviderConfigConstants.IsApiProviderConfigKey(key);
+        }
+
+        /// <summary>
+        /// True when every REST API Import task (71) on the Workflow already has a setting id bound.
+        /// </summary>
+        public static bool WorkflowRestImportsAlreadyBound(int workflowTransactionId, AgentToolContext context = null)
+        {
+            try
+            {
+                var tid = workflowTransactionId;
+                if (tid <= 0 && context != null)
+                    Plugins.WorkflowConfigPlugin.TryResolveWorkflow(context, null, out tid, out _, out _);
+                if (tid <= 0) return false;
+
+                var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
+                var commands = dto?.CommandActionList;
+                if (commands == null || commands.Count == 0) return false;
+
+                var anyRest = false;
+                foreach (var c in commands)
+                {
+                    if (c == null) continue;
+                    if (c.ActionType != WorkflowConfig.WorkflowContractCatalog.RestApiImportActionType)
+                        continue;
+                    anyRest = true;
+                    var id = c.ActionAttribute?.RestApiDbImportSettingId;
+                    if (!id.HasValue || id.Value <= 0) return false;
+                }
+                return anyRest;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         /// <summary>Emit agent_plan step event + persist assistant message with agentPlan JSON.</summary>
@@ -314,6 +418,11 @@ namespace App.BL.AIAgent.GenericAgent
                     || ImportConfigConstants.IsImportConfigKey(nextSkill))
                     return false;
 
+                // API Provider: never auto-recover Hand off — Reuse Import Setting often means API
+                // is already done; LLM must agent_plan_advance or propose Hand off from evidence.
+                if (IsApiProviderSkill(nextSkill))
+                    return false;
+
                 int tid = 0;
                 AppTransactionExDto wfDto = null;
                 try
@@ -394,16 +503,18 @@ namespace App.BL.AIAgent.GenericAgent
                     context,
                     skill,
                     advanced,
-                    "Agent plan advanced past Scaffold after Workflow "
+                    "Agent plan advanced past Create Automation + placeholder tasks after Workflow "
                     + workflowTransactionId
                     + " placeholder task tree was applied. Continue the Current fill step.")
                     .ConfigureAwait(false);
 
+                // After shell: let the LLM fill/reuse — do NOT auto Hand off API/Import.
                 return await ApplyNextActionAsync(
                     context,
                     advanced,
                     workflowTransactionId,
-                    reasonPrefix: "Scaffold applied on Workflow " + workflowTransactionId)
+                    reasonPrefix: "Create Automation + placeholder tasks applied on Workflow " + workflowTransactionId,
+                    autoProposeHandoff: false)
                     .ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -570,6 +681,19 @@ namespace App.BL.AIAgent.GenericAgent
 
             var finished = tc.Value<bool?>("agentPlanFinished") == true
                            || tc.Value<bool?>("trunkFinished") == true;
+            if (finished)
+                return "Remaining agent plan is Done — briefly summarize and finish unless the user asks for more.";
+
+            // LLM must decide: advance vs Hand off (do not treat nextSkillKey as mandatory Hand off).
+            if (tc.Value<bool?>("llmDecideNext") == true
+                || string.Equals(tc.Value<string>("nextAction"), "EvaluateCurrent", StringComparison.OrdinalIgnoreCase))
+            {
+                var noteEval = tc.Value<string>("note");
+                return string.IsNullOrWhiteSpace(noteEval)
+                    ? "Evaluate Current from chat evidence: agent_plan_advance if satisfied, else propose_specialist_handoff only if still needed."
+                    : noteEval.Trim();
+            }
+
             if (!string.IsNullOrWhiteSpace(tc.Value<string>("nextSkillKey"))
                 && !finished)
             {
@@ -577,9 +701,6 @@ namespace App.BL.AIAgent.GenericAgent
                 return "REQUIRED NOW: propose_specialist_handoff(targetSkillKey=" + key
                        + ", returnToCaller=false) for the Current agent-plan step. STOP after the card.";
             }
-
-            if (finished)
-                return "Remaining agent plan is Done — briefly summarize and finish unless the user asks for more.";
 
             if (tc.Value<bool?>("workflowOwnedNext") == true)
                 return "Continue the Current Workflow-owned agent-plan step in this chat (schedule / more tasks / etc.).";

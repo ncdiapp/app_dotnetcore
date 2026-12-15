@@ -209,8 +209,8 @@ namespace App.BL.AIAgent.GenericAgent
                     var insert = new AgentPlanStep
                     {
                         Title = string.IsNullOrWhiteSpace(wfKey)
-                            ? "Scaffold Workflow + placeholder task tree"
-                            : "Scaffold Workflow '" + (clone.Steps[first].WorkflowName
+                            ? "Create Automation + placeholder tasks"
+                            : "Create Automation '" + (clone.Steps[first].WorkflowName
                                                        ?? clone.Steps[first].WorkflowKey
                                                        ?? wfKey) + "' + placeholder tasks",
                         Detail =
@@ -260,7 +260,7 @@ namespace App.BL.AIAgent.GenericAgent
             var firstScaffold = clone.Steps.FindIndex(LooksScaffoldStep);
             if (firstScaffold < 0)
             {
-                error = "Plan missing Workflow scaffold step.";
+                error = "Plan missing Create Automation + placeholder tasks step.";
                 return null;
             }
             for (var i = 0; i < firstScaffold; i++)
@@ -268,7 +268,7 @@ namespace App.BL.AIAgent.GenericAgent
                 var s = clone.Steps[i];
                 if (IsUiLeafOwner(s?.OwnerSkillKey))
                 {
-                    error = "UI/Forms steps cannot appear before Workflow scaffold.";
+                    error = "UI/Forms steps cannot appear before Create Automation + placeholder tasks.";
                     return null;
                 }
             }
@@ -293,11 +293,12 @@ namespace App.BL.AIAgent.GenericAgent
             clone.FromPlanner = true;
             // Always start on the first scaffold step after Approve.
             clone.CurrentStepIndex = Math.Max(0, firstScaffold);
+            AgentPlanBL.ResetSubStepForCurrent(clone);
 
             if (string.IsNullOrWhiteSpace(clone.Summary))
             {
                 clone.Summary =
-                    "Workflow-led construction: scaffold task tree(s) first, then fill each task. "
+                    "Workflow-led construction: Create Automation + placeholder tasks first, then fill each task. "
                     + "Step count follows this request.";
             }
             else if (clone.Summary.Length > 280)
@@ -357,13 +358,13 @@ Return ONLY JSON (no markdown) with this shape:
 HARD RULES (shell-first — never violate):
 1) DEFAULT = ONE Workflow Automation. list import → Iteration → detail import are TASKS under the SAME Workflow — do NOT invent wf_list + wf_detail as two create_workflow calls.
 2) Leave workflowKey EMPTY unless the user explicitly asks for nested/multiple Workflows, or clearly separates a data pipeline from a later UI-only Workflow.
-3) First step MUST scaffold create_workflow + placeholder tasks (types+names; omit import/API setting ids) once for that Automation.
+3) First step MUST be titled ""Create Automation + placeholder tasks"" (create_workflow + add_task types+names; omit import/API setting ids) once for that Automation.
 4) Later steps FILL a named Workflow task: provider/API → Import Setting → tables/test → bind onto that taskName. Use subSteps 2.1/2.2/2.3 style ONCE — never paste the same 2.1/2.2/2.3 block repeatedly.
 5) Do NOT put Connect-all-APIs / create-all-Import-Settings before the Workflow task tree exists.
 6) Forms / Form Group / Search / Folder / Linked Search-Target come AFTER data tasks are bound (same Workflow steps, or a separate wf_ui ONLY if user asked for a separate Workflow).
-7) Step count MUST follow the user goal (about 3–20 actionable steps + Done). Simple list→loop→detail ≈ ONE scaffold + list fill + iteration + detail fill (+ forms) + Done. Complex multi-tab: use repeatFor; still prefer ONE Workflow unless user asked to split.
+7) Step count MUST follow the user goal (about 3–20 actionable steps + Done). Simple list→loop→detail ≈ ONE Create Automation + placeholder tasks + list fill + iteration + detail fill (+ forms) + Done. Complex multi-tab: use repeatFor; still prefer ONE Workflow unless user asked to split.
 8) Last step kind=finish titled Done.
-9) Scaffold step ownerSkillKey MUST be app-workflow-configurator (never API/Import/Forms). Prefer app-workflow-configurator for trunk/bind; app-import-configurator or app-api-configurator only on LATER fill steps after the shell exists; app-builder / app-search-view-config for UI leaves after data binds.
+9) Create Automation + placeholder tasks step ownerSkillKey MUST be app-workflow-configurator (never API/Import/Forms). Prefer app-workflow-configurator for trunk/bind; app-import-configurator or app-api-configurator only on LATER fill steps after the shell exists; app-builder / app-search-view-config for UI leaves after data binds.
 10) summary must be ONE short sentence; details live in steps/subSteps. Max 5 unique subSteps per step. Do NOT put secrets, access tokens, or long URLs in subStep detail.
 11) Invent concrete taskName values from the user domain when possible (e.g. Import all material IDs).";
 
@@ -398,7 +399,7 @@ HARD RULES (shell-first — never violate):
                 sb.AppendLine("- User explicitly asked for multiple/nested Workflows — workflowKey splits are allowed.");
             else
                 sb.AppendLine("- Do NOT split into wf_list / wf_detail / two create_workflow unless clearly required.");
-            sb.AppendLine("- Omit setting ids on scaffold add_task; bind later.");
+            sb.AppendLine("- Omit setting ids on Create Automation + placeholder tasks add_task; bind later.");
             return sb.ToString();
         }
 

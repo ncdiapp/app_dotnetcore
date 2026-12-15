@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using App.BL.AIAgent.AiSkill;
+using App.BL.AIAgent.GenericAgent.ApiProvider;
 using App.BL.AIAgent.GenericAgent.Memory;
 using App.BL.AIAgent.GenericAgent.Plugins;
 using App.BL.DbGenie;
@@ -85,12 +86,14 @@ Live JSON / Excel / API import runs through Workflow Import-type tasks (e.g. 66 
 When the user wants sample → configs → live import (and optional Forms): YOU (Workflow Agent) own the trunk.
 Order (shell-first — do not reorder):
 1) If the platform already showed the trunk flowchart and the user clicked Approve plan — do NOT ask_user again for the same plan (no second ""Approve Plan & Start"").
-2) Scaffold the Workflow SHELL first: create_workflow (if needed) + add_task for the full Import/live task tree (types + names under the root). Omit jsonImportSettingId (66/76) and restApiDbImportSettingId (71) until leaf specialists return — do NOT invent Import/API Settings yourself.
+2) Create Automation + placeholder tasks first: create_workflow (if needed) + add_task for the full Import/live task tree (types + names under the root). Omit jsonImportSettingId (66/76) and restApiDbImportSettingId (71) until leaf specialists return — do NOT invent Import/API Settings yourself.
 3) workflow_open (or request_workflow_reload inside the editor) so the user sees the empty-but-typed task tree on the left.
 4) Only THEN propose_specialist_handoff for fill leaves — app-api-configurator and/or app-import-configurator (returnToCaller) — never before the placeholder task tree exists.
+   When handing Import Setting: YOU decide create vs modify — put it in seedGoal/reason explicitly
+   (e.g. mode=create new Import Setting for task … OR mode=modify settingParameterId=N load & edit for task …).
 5) After Import Setting returns: BIND setting ids onto the scaffolded tasks; then MANDATORY interactive live FilePath gate for JSON/Excel (see Import FilePath gate below). API 71 skips FilePath. Never invent a path.
 6) After bind+FilePath: follow the agent plan Current step (finish, Hand off that step's Specialist — App Builder/Forms/Search is only when the plan lists it — or Workflow-owned work like schedule).
-✗ Forbidden: hand off to API Provider / Import Setting / Forms while Current is Scaffold or the Workflow still has only an empty root Composition / no placeholder child tasks. Platform REFUSES those Hand-offs.
+✗ Forbidden: hand off to API Provider / Import Setting / Forms while Current is Create Automation + placeholder tasks or the Workflow still has only an empty root Composition / no placeholder child tasks. Platform REFUSES those Hand-offs.
 ✗ Forbidden: invent JsonFileTableImportSetting / sample JSON / fields / mappings before a real user sample file exists.
 ✗ Forbidden after Import Setting return: hand off Import Setting again instead of bind + FilePath gate.";
 
@@ -98,6 +101,27 @@ Order (shell-first — do not reorder):
         /// Import Setting Agent: sample schema must come from user file upload / server path — never invented JSON.
         /// </summary>
         private static readonly string ImportSampleMustComeFromFileHardRule = @"
+
+## Import Setting create vs modify (platform hard rule — Workflow decides)
+Workflow owns the decision. Read the handoff Goal / seedGoal / reason:
+✓ CREATE NEW (no settingParameterId, or mode=create / ""create new""): first durable write is import_cfg_create_from_api (API) or pick_json_sample → create_from_json_file (JSON). Do NOT finish on a leftover listed id.
+✓ MODIFY existing (Workflow named settingParameterId=N / mode=modify / Reuse / load & edit): get_setting / open that id → mapping / ensure_tables — do NOT create a duplicate.
+✓ import_cfg_list_settings is optional context only — never invent create vs modify from the list alone.
+✗ FORBIDDEN: STOP the branch, FinalResponse with Error Encountered, or returnToCaller solely because an OLD Import Setting will not open (on CREATE: CONTINUE create_from_api / create_from_json_file on a live ApiOperation).
+✗ FORBIDDEN: on a CREATE handoff, ensure_tables / returnToCaller on a leftover listed id.
+✗ FORBIDDEN: skip create_from_api / capture_sample on CREATE because a handoff said ""Do NOT call APIs"" (export rule does not apply on Import Setting leaves).
+✓ If parent ApiOperation was deleted on CREATE: recreate/upsert the API, then import_cfg_create_from_api — do not insist on repairing an orphan Import Setting first.
+
+## Import CREATE — resolve ApiOperation by user/handoff URL (platform)
+On CREATE Import Setting, find a LIVE ApiOperation using the API URL from the user request / handoff (API_URL_HINT lines).
+✓ REQUIRED first: import_cfg_resolve_api_for_create(apiUrl=…) or api_cfg_list_apis(urlContains=…) → import_cfg_create_from_api(apiOperationId=… or apiUrl=…).
+✓ create_from_api AUTO live-captures sample (same as Send Request) when JsonSampleData is empty — do not ask rebuild-vs-use first.
+✓ If auto-capture / URL resolve fails: platform ask_user Create new API vs Open existing API editor (api_cfg_open). Follow that choice.
+✓ create_from_api preview → ask_user Confirm create Import Setting only (not rebuild API).
+✗ FORBIDDEN on CREATE before a NEW trusted Import Setting: list/get/ensure/mapping tools against leftover Import Settings.
+✗ FORBIDDEN: import_cfg_list_settings → take ParentOperationId / old Import Setting id as apiOperationId (often deleted).
+✗ FORBIDDEN ask_user: ""rebuild/recreate API vs use the one I found"" before trying auto-capture — platform offers Create-new vs Open-API only after simple fix fails.
+✗ FORBIDDEN: stop / FinalResponse / returnToCaller after create_from_api fails — follow tool next and retry create.
 
 ## JSON sample source (platform hard rule — cannot invent schema)
 For a NEW JsonFileTableImportSetting (or replacing JSON File sample) — only when the user asked to create/get started, or Workflow handed you this branch:
@@ -129,11 +153,11 @@ Then returnToCaller when this is a Workflow branch.";
 The user already approved the agent plan in the platform Steps UI (Approve plan). Keep building automatically — do not pause for another plan card.
 ✗ FORBIDDEN ask_user for: ""Approve Plan & Start Import"", ""Approve this plan"", ""proposed automated import plan"", Path B / Style 2 checklists, or contextKey confirm_agent_plan / approve_plan. The platform REFUSES those (PLAN_ALREADY_APPROVED) — treat the error as a signal to call write tools immediately.
 ✓ Immediately continue Current Step with tools (no second Approve).
-✓ When Current is Scaffold: THIS TURN call workflow_plan_configuration with create_workflow + add_task placeholders, then apply/open. Do NOT only list/validate an older Workflow and claim Scaffold Done.
-✗ FORBIDDEN: reuse an existing Automation (e.g. list workflows → get_tasks on an old id) as Scaffold completion. Create a NEW Workflow for this approved plan unless the user explicitly asked to reopen that id.
-✗ FORBIDDEN: api_cfg_upsert_api / Reuse-vs-Create-API ask_user / import_cfg_* / Forms while Current is Scaffold — platform removes those tools and REFUSES them.
-✗ FORBIDDEN: propose_specialist_handoff to app-api-configurator / app-import-configurator / app-builder while Current is Scaffold — platform REFUSES until the new shell exists.
-✓ List→loop→detail: Step 1 = scaffold Workflow + placeholder tasks (list 71 → Iteration → detail 71, omit setting ids). Later steps fill each named Workflow task (API → Import Setting → bind). Then Iteration KEY + detail param→-1.
+✓ When Current is Create Automation + placeholder tasks: THIS TURN call workflow_plan_configuration with create_workflow + add_task placeholders, then apply/open. Do NOT only list/validate an older Workflow and claim that step Done.
+✗ FORBIDDEN: reuse an existing Automation (e.g. list workflows → get_tasks on an old id) as Create Automation completion. Create a NEW Workflow for this approved plan unless the user explicitly asked to reopen that id.
+✗ FORBIDDEN: api_cfg_upsert_api / Reuse-vs-Create-API ask_user / import_cfg_* / Forms while Current is Create Automation + placeholder tasks — platform removes those tools and REFUSES them.
+✗ FORBIDDEN: propose_specialist_handoff to app-api-configurator / app-import-configurator / app-builder while Current is Create Automation + placeholder tasks — platform REFUSES until the new shell exists.
+✓ List→loop→detail: Step 1 = Create Automation + placeholder tasks (list 71 → Iteration → detail 71, omit setting ids). Later steps fill each named Workflow task (API → Import Setting → bind). Then Iteration KEY + detail param→-1.
 ✓ For JSON/Excel/API live-import trunk: workflow_plan_configuration (create_workflow + Import-type task tree 66/76/71) then apply (AUTO-APPLIES); omit jsonImportSettingId / restApiDbImportSettingId until Import Setting returns — shell-first, bind later; then FilePath gate for 66/76 only.
 ✗ Do NOT invent samples / skip the approved order of Steps. ✗ Do NOT Hand off to API Config before the Workflow placeholder task tree exists.";
 
@@ -194,9 +218,9 @@ A Specialist just returned (branch complete). YOU are the Workflow trunk owner a
 
 ## Platform continue (hard rule — this turn)
 This turn was started by the platform after Hand off Return (or Resume trunk) — NOT by a casual user chat.
-✓ You MUST call tools and/or propose_specialist_handoff for the Current agent-plan step THIS TURN.
+✓ You MUST call tools this turn: agent_plan_advance when evidence already satisfied Current, and/or propose_specialist_handoff only if Specialist work is still missing, and/or Workflow fill tools.
 ✗ FORBIDDEN: FinalResponse-only summary with no tool calls when Current still has work (Bind, FilePath, Hand off, schedule, scaffold, …).
-✗ FORBIDDEN: ask the user to type CONTINUE / say you are waiting — keep working or show the Hand-off card.
+✗ FORBIDDEN: ask the user to type CONTINUE / say you are waiting — keep working, advance the plan, or show the Hand-off card.
 ";
 
         private static readonly string WorkflowSchedulerRequestHardRule = @"
@@ -211,12 +235,13 @@ The user asked to create or change a BACKEND schedule (frequency / schedule job 
 
         private static readonly string StuckAfterImportBoundContinueTrunkHardRule = @"
 
-## Bind+FilePath done — continue trunk (platform)
-Import Setting is bound and live FilePath is set (menu may already be published). Leave Bind; follow the agent plan's Current / remaining steps.
-✓ If Current is a Specialist step: propose_specialist_handoff(targetSkillKey=<that ownerSkillKey>, returnToCaller=false) — App Builder is only one possible owner among Search, data analysis, other flows, etc.
+## Bind+FilePath done — continue trunk (platform — LLM decides)
+Import Setting is bound and live FilePath is set (menu may already be published). Leave Bind; decide next from evidence.
+✓ If Current looks like API/Import but user already Reused Import Settings (parent APIs exist): agent_plan_advance — do NOT Hand off API Provider.
+✓ If Current is a Specialist step AND that work is still missing: propose_specialist_handoff(targetSkillKey=<ownerSkillKey>, returnToCaller=false).
 ✓ If Current is Done/finish: summarize and finish.
-✓ If Current is Workflow-owned (schedule, more tasks, …): do that work here.
-✗ FORBIDDEN: hard-wire App Builder / Forms when the plan does not list that step.
+✓ If Current is Workflow-owned (Iteration, schedule, more tasks, …): do that work here.
+✗ FORBIDDEN: hard-wire App Builder / Forms / API Hand off when evidence already satisfied the step.
 ✗ FORBIDDEN: re-open Import Setting.";
         private static readonly string RedirectLiveImportToWorkflowHardRule = @"
 
@@ -232,11 +257,13 @@ After Workflow returns, continue only if asked.";
 
 ## Live import BRANCH (platform hard rule — you are the leaf, not the trunk)
 The Workflow Agent already owns the live-import trunk and handed this branch to YOU.
-Do your specialist work now for THIS branch only (e.g. Import Setting: pick sample → mapping → ensure tables; or whatever the handoff seedGoal says — App Builder/Forms is only one example).
-Import Setting first action: import_cfg_pick_json_sample() — wait for the user to Upload or Select a real JSON sample. Never invent sampleJson/fields/columns/mappings.
-After pick returns fileId/localFilePath: IMMEDIATELY create_from_json_file — no Confirm & Start Creating ask_user (platform auto-creates).
-After create (JSON or API): PLATFORM GATE Open Editor vs Auto-suggest — Open → mapping plans + user can correct tables/columns; Auto → propose_mapping auto-applies. Never silent-apply API mapping without GATE.
-✗ FORBIDDEN: propose_specialist_handoff(returnToCaller=true) while create is unfinished (no fileId, no settingParameterId, empty mapping, or no GeneratedTableNameList). The platform will REFUSE early Return.
+Do your specialist work now for THIS branch only — follow handoff seedGoal (create vs modify). App Builder/Forms is only when that leaf was handed.
+Import Setting CREATE (JSON): import_cfg_pick_json_sample() → create_from_json_file — never invent sampleJson/fields/columns/mappings.
+Import Setting CREATE (API): import_cfg_resolve_api_for_create(apiUrl=API_URL_HINT) → capture_sample if needed → create_from_api. ✗ FORBIDDEN: ParentOperationId from old Import Settings. If create fails: follow tool next and retry — never stop or return on a leftover Import Setting.
+Import Setting MODIFY: load the Workflow-named settingParameterId → mapping / ensure_tables — do not create a duplicate.
+After create (JSON or API): PLATFORM GATE Open Editor vs Auto-suggest — Open → mapping plans + user can correct; Auto → propose_mapping auto-applies. Never silent-apply API mapping without GATE.
+✗ FORBIDDEN: propose_specialist_handoff(returnToCaller=true) while the branch is unfinished (no settingParameterId, empty SchemaDataSetMapping, or no GeneratedTableNameList). The platform will REFUSE early Return.
+✗ FORBIDDEN: FinalResponse / stop the branch solely because Return was refused — CONTINUE the missing step, then retry returnToCaller.
 ✗ Do NOT ask the user to Approve a live-import plan again until YOUR branch outcomes exist.
 ✓ Only after settingParameterId + SchemaDataSetMapping + staging tables: propose_specialist_handoff(returnToCaller=true, seedGoal=settingParameterId=<id> + tables + remaining trunk).";
         /// <summary>
@@ -505,6 +532,21 @@ A render button click arrives as a user message. If the user picked a row or a f
                 // Always for Import Setting Agent: schema from user file only — never invent sampleJson.
                 if (isImportSkill)
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportSampleMustComeFromFileHardRule;
+
+                // CREATE branch: block leftover Import Setting tools even if the model still calls them.
+                if (isImportSkill
+                    && ImportCreateBranchGateBL.IsImportCreateMode(new AgentToolContext
+                    {
+                        ChatSessionKey = resolvedChatKey,
+                        SkillKey = skillKey,
+                        UserId = userId,
+                        DataSourceId = dsId
+                    }))
+                {
+                    systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportCreatePhaseOnlyHardRule;
+                    kernel.AutoFunctionInvocationFilters.Add(
+                        new ImportCreatePhaseToolGateFilter(resolvedChatKey, skillKey, userId, dsId));
+                }
 
                 // Schedule create/change must bypass live-import Steps gate (history often still looks like import).
                 if (isWorkflowSkill && schedulerRequest)
@@ -1395,7 +1437,7 @@ A render button click arrives as a user message. If the user picked a row or a f
             var approveDisplay = fromPlanner
                 || string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowApiListLoopDetail,
                     StringComparison.OrdinalIgnoreCase)
-                ? "Approve plan — scaffold Workflow first"
+                ? "Approve plan — create Automation + placeholder tasks first"
                 : "Approve plan — continue in Workflow Builder Agent";
 
             try
@@ -1608,21 +1650,13 @@ A render button click arrives as a user message. If the user picked a row or a f
             if (plan == null || userId <= 0 || string.IsNullOrWhiteSpace(chatSessionKey)) return;
             try
             {
-                var sb = new StringBuilder();
-                sb.AppendLine("**" + (string.IsNullOrWhiteSpace(plan.Title) ? "Plan" : plan.Title.Trim()) + "**");
-                if (!string.IsNullOrWhiteSpace(plan.Summary))
-                    sb.AppendLine(plan.Summary.Trim());
-                sb.AppendLine();
-                foreach (var s in plan.Steps ?? new List<AgentPlanStep>())
-                {
-                    var n = s.Index + 1;
-                    sb.AppendLine(n + ". **" + (s.Title ?? "").Trim() + "**"
-                        + (string.IsNullOrWhiteSpace(s.OwnerName) ? "" : " — " + s.OwnerName.Trim()));
-                    if (!string.IsNullOrWhiteSpace(s.Detail))
-                        sb.AppendLine("   " + s.Detail.Trim());
-                }
-                sb.AppendLine();
-                sb.AppendLine("_Plan approved. Starting Step 1._");
+                // Do not dump the full step list into chat — Plan Rail / Plan tab is canonical.
+                // A short confirm keeps transcript readable; agentPlan JSON feeds the rail.
+                var title = string.IsNullOrWhiteSpace(plan.Title) ? "Plan" : plan.Title.Trim();
+                var pointer = AgentPlanBL.FormatCurrentPointer(plan);
+                var content = string.IsNullOrWhiteSpace(pointer)
+                    ? "_Plan approved. Follow Current in the Plan rail._"
+                    : "_Plan approved._ " + pointer;
 
                 var persistSkill = string.IsNullOrWhiteSpace(skillKey)
                     ? GeneralAgentConstants.SkillKey
@@ -1636,8 +1670,9 @@ A render button click arrives as a user message. If the user picked a row or a f
                     new JObject
                     {
                         ["role"] = "assistant",
-                        ["content"] = sb.ToString().Trim(),
-                        ["agentPlan"] = JObject.FromObject(plan)
+                        ["content"] = content,
+                        ["agentPlan"] = JObject.FromObject(plan),
+                        ["title"] = title
                     });
             }
             catch (Exception ex)
@@ -2710,20 +2745,25 @@ A render button click arrives as a user message. If the user picked a row or a f
         /// <summary>Injected when agent-plan Current is Scaffold — only shell write tools.</summary>
         private static readonly string ScaffoldPhaseOnlyHardRule = @"
 
-## Scaffold phase only (platform)
-Agent-plan Current is Scaffold. Available tools this turn: workflow_plan_configuration, workflow_apply_configuration_plan, workflow_open, request_workflow_reload, ask_user (Application / Workflow name only), explore_platform.
+## Create Automation + placeholder tasks only (platform)
+Agent-plan Current is Create Automation + placeholder tasks. Available tools this turn: workflow_plan_configuration, workflow_apply_configuration_plan, workflow_open, request_workflow_reload, ask_user (Application / Workflow name only), explore_platform.
 ✗ FORBIDDEN: api_cfg_*, import_cfg_*, workflow_list/get/validate/config_one_task on an old Workflow, get_existing_transactions, propose_specialist_handoff, Reuse vs Create API questions.
-✓ Immediately: workflow_plan_configuration { create_workflow + add_task placeholders (71/Iteration/71 or Import types; omit setting ids) } — platform auto-applies scaffold after Approve.";
+✓ Immediately: workflow_plan_configuration { create_workflow + add_task placeholders (71/Iteration/71 or Import types; omit setting ids) } — platform auto-applies after Approve.";
 
         /// <summary>After shell exists: fill Current task only; ask before reusing old Import Setting / DataSet.</summary>
         private static readonly string FillPhaseRecursiveHardRule = @"
 
-## Fill phase — recursive plan (platform)
-Scaffold is done. Follow agent-plan Current step only (one Workflow task at a time).
-Order for a fill step: confirm/create API (ask Reuse vs Create if duplicate) → create or ask-reuse Import Setting → bind onto THAT task → then advance. Iteration / detail / Forms come on later Current steps.
+## Fill phase — recursive plan (platform — LLM decides advance)
+Create Automation + placeholder tasks is done. Follow agent-plan Current, but drive the pointer from THIS chat's evidence — do not treat ownerSkillKey as a mandatory Hand-off script.
+When filling a task: ask Reuse vs Create for Import Setting / API when listing finds leftovers; bind after user confirms.
+✓ If the user Reused an existing Import Setting: its parent API is ALREADY configured — call agent_plan_advance(reason=user reused Import Setting #<id>; parent API already on setting) and do NOT propose_specialist_handoff(app-api-configurator) for that work.
+✓ If Current owner looks like API/Import/Forms but evidence shows the capability is done, agent_plan_advance — never Hand off ""just because"" the plan owner says so.
+✓ Only propose_specialist_handoff when the Specialist work is still missing after looking at binds / user choices / tool results.
 ✗ FORBIDDEN: list_* then silently bind an old Import Setting / DataSet onto the new Workflow. Platform asks Reuse vs Create first.
-✗ FORBIDDEN: configure Iteration while Current is still the list Import fill step.
-✗ FORBIDDEN: jump to Forms / Search before Current data tasks are bound.";
+✗ FORBIDDEN: configure Iteration while Current is still the list Import fill step (unless Current is already Iteration).
+✗ FORBIDDEN: jump to Forms / Search before Current data tasks are bound.
+✗ FORBIDDEN: re-show Approve plan / re-run the trunk plan from Step 1 after a leaf Hand off.
+✓ When you summarize a tool action in chat, lead with the plan pointer (e.g. ""Plan 2/6 · 2.1 …"") so the user always knows where you are.";
 
         // ─────────────────────────────────────────────────────────────────────
         // Auto-function invocation filter: context pruning + iteration cap
@@ -2759,6 +2799,57 @@ Order for a fill step: confirm/create API (ask Reuse vs Create if duplicate) →
                     ctx.Result = new FunctionResult(
                         ctx.Function,
                         AgentPlanBL.ScaffoldPhaseToolRefuseMessage(name));
+                    return;
+                }
+                await next(ctx).ConfigureAwait(false);
+            }
+        }
+
+        private static readonly string ImportCreatePhaseOnlyHardRule = @"
+## IMPORT_BRANCH_MODE=create — leftover tools blocked (platform)
+✗ Do NOT call import_cfg_list_settings / get_setting / ensure_tables / mapping tools on old Import Settings.
+✓ Resolve LIVE ApiOperation by URL → import_cfg_create_from_api (auto live-captures sample when empty).
+✓ If auto-fix fails: follow ask_user Create new API vs Open existing API editor.
+";
+
+        /// <summary>Blocks leftover Import Setting tools during IMPORT_BRANCH_MODE=create.</summary>
+        private sealed class ImportCreatePhaseToolGateFilter : IAutoFunctionInvocationFilter
+        {
+            private readonly AgentToolContext _gateContext;
+
+            public ImportCreatePhaseToolGateFilter(
+                string chatSessionKey, string skillKey, int userId, int dataSourceId)
+            {
+                _gateContext = new AgentToolContext
+                {
+                    ChatSessionKey = (chatSessionKey ?? "").Trim(),
+                    SkillKey = (skillKey ?? "").Trim(),
+                    UserId = userId,
+                    DataSourceId = dataSourceId
+                };
+            }
+
+            public async Task OnAutoFunctionInvocationAsync(
+                AutoFunctionInvocationContext ctx, Func<AutoFunctionInvocationContext, Task> next)
+            {
+                var name = ctx.Function?.Name ?? "";
+                int? sid = null;
+                try
+                {
+                    if (ctx.Arguments != null
+                        && ctx.Arguments.TryGetValue("settingParameterId", out var raw)
+                        && raw != null
+                        && int.TryParse(raw.ToString(), out var parsed)
+                        && parsed > 0)
+                        sid = parsed;
+                }
+                catch { /* ignore */ }
+
+                var refuse = ImportCreateBranchGateBL.TryRefuseLeftoverImportTool(
+                    _gateContext, name, sid);
+                if (refuse != null)
+                {
+                    ctx.Result = new FunctionResult(ctx.Function, refuse);
                     return;
                 }
                 await next(ctx).ConfigureAwait(false);

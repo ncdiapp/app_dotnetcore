@@ -58,6 +58,11 @@ namespace App.BL.AIAgent.GenericAgent
         public string Title { get; set; } = "Plan";
         public string Summary { get; set; } = "";
         public int CurrentStepIndex { get; set; }
+        /// <summary>
+        /// 1-based index into the Current step's <see cref="AgentPlanStep.SubSteps"/>;
+        /// 0 = whole step / no sub-focus.
+        /// </summary>
+        public int CurrentSubStepIndex { get; set; }
         /// <summary>e.g. workflow_owned_live_import — drives routing / plan-gate rules.</summary>
         public string TemplateKey { get; set; } = "";
         /// <summary>True when the plan was produced by the Workflow-led LLM planner (not a fixed pattern-only template).</summary>
@@ -355,7 +360,7 @@ namespace App.BL.AIAgent.GenericAgent
                     new AgentPlanStep
                     {
                         Index = 0,
-                        Title = "Scaffold Workflow + placeholder task tree",
+                        Title = "Create Automation + placeholder tasks",
                         Detail =
                             "Confirm Application if unclear. create_workflow, then add_task placeholders only " +
                             "(types + names; leave restApiDbImportSettingId empty): " +
@@ -561,7 +566,7 @@ namespace App.BL.AIAgent.GenericAgent
                     new AgentPlanStep
                     {
                         Index = 0,
-                        Title = "Scaffold Workflow shell + task tree",
+                        Title = "Create Automation + placeholder tasks",
                         Detail =
                             "create_workflow (if needed) then add_task for the full Import/live tree " +
                             "(Composition + Import-type 66/76/71, and any named sibling tasks). " +
@@ -792,6 +797,7 @@ namespace App.BL.AIAgent.GenericAgent
                     finishIdx = i;
                 var title = (s.Title ?? "") + " " + (s.Detail ?? "") + " " + (s.TaskKey ?? "") + " " + (s.TaskName ?? "");
                 if (title.IndexOf("Scaffold", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("Create Automation", StringComparison.OrdinalIgnoreCase) >= 0
                     || title.IndexOf("placeholder", StringComparison.OrdinalIgnoreCase) >= 0)
                     scaffoldIdx = i;
                 if (title.IndexOf("import_list_ids", StringComparison.OrdinalIgnoreCase) >= 0
@@ -914,6 +920,7 @@ namespace App.BL.AIAgent.GenericAgent
             if (newIndex <= cur) return clone;
             if (newIndex > clone.Steps.Count) newIndex = clone.Steps.Count;
             clone.CurrentStepIndex = newIndex;
+            ResetSubStepForCurrent(clone);
             return clone;
         }
 
@@ -965,6 +972,7 @@ namespace App.BL.AIAgent.GenericAgent
             var next = match + 1;
             if (next > clone.Steps.Count) next = clone.Steps.Count;
             clone.CurrentStepIndex = next;
+            ResetSubStepForCurrent(clone);
             return clone;
         }
 
@@ -981,6 +989,7 @@ namespace App.BL.AIAgent.GenericAgent
             var next = Math.Max(0, clone.CurrentStepIndex) + 1;
             if (next > clone.Steps.Count) next = clone.Steps.Count;
             clone.CurrentStepIndex = next;
+            ResetSubStepForCurrent(clone);
             return clone;
         }
 
@@ -1040,6 +1049,7 @@ namespace App.BL.AIAgent.GenericAgent
             if (s == null) return false;
             var hay = ((s.Title ?? "") + " " + (s.Detail ?? "") + " " + (s.DoneWhen ?? "")).ToLowerInvariant();
             return hay.IndexOf("scaffold", StringComparison.Ordinal) >= 0
+                   || hay.IndexOf("create automation", StringComparison.Ordinal) >= 0
                    || hay.IndexOf("placeholder", StringComparison.Ordinal) >= 0
                    || (hay.IndexOf("create_workflow", StringComparison.Ordinal) >= 0
                        && hay.IndexOf("add_task", StringComparison.Ordinal) >= 0)
@@ -1051,6 +1061,51 @@ namespace App.BL.AIAgent.GenericAgent
         /// <summary>True when agent-plan Current is still the Workflow shell scaffold step.</summary>
         public static bool IsCurrentStepScaffold(AgentPlan plan) =>
             IsScaffoldStep(GetCurrentStep(plan));
+
+        /// <summary>
+        /// After moving Current to a new major step, point sub-focus at the first sub-step (or 0).
+        /// </summary>
+        public static void ResetSubStepForCurrent(AgentPlan plan)
+        {
+            if (plan == null) return;
+            var cur = GetCurrentStep(plan);
+            if (cur?.SubSteps == null || cur.SubSteps.Count == 0)
+            {
+                plan.CurrentSubStepIndex = 0;
+                return;
+            }
+            var first = cur.SubSteps.FirstOrDefault(s => s != null);
+            plan.CurrentSubStepIndex = first != null && first.Index > 0 ? first.Index : 1;
+        }
+
+        /// <summary>Human pointer for UI / tool echo: "Plan 2/6 · 2.1 Configure API".</summary>
+        public static string FormatCurrentPointer(AgentPlan plan)
+        {
+            if (plan?.Steps == null || plan.Steps.Count == 0) return "";
+            var total = plan.Steps.Count;
+            var cur = Math.Max(0, plan.CurrentStepIndex);
+            if (cur >= total)
+                return "Plan Done (" + total + "/" + total + ")";
+            var step = plan.Steps[cur];
+            var title = string.IsNullOrWhiteSpace(step?.Title) ? ("Step " + (cur + 1)) : step.Title.Trim();
+            var sb = new StringBuilder();
+            sb.Append("Plan ").Append(cur + 1).Append('/').Append(total).Append(" · ").Append(title);
+            if (step?.SubSteps != null && step.SubSteps.Count > 0 && plan.CurrentSubStepIndex > 0)
+            {
+                var sub = step.SubSteps.FirstOrDefault(s =>
+                    s != null && s.Index == plan.CurrentSubStepIndex)
+                    ?? step.SubSteps.FirstOrDefault(s => s != null);
+                if (sub != null)
+                {
+                    var subTitle = string.IsNullOrWhiteSpace(sub.Title)
+                        ? ("Sub-step " + sub.Index)
+                        : sub.Title.Trim();
+                    sb.Append(" · ").Append(cur + 1).Append('.').Append(sub.Index > 0 ? sub.Index : plan.CurrentSubStepIndex)
+                        .Append(' ').Append(subTitle);
+                }
+            }
+            return sb.ToString();
+        }
 
         /// <summary>Load latest plan for a Workflow chat and test Scaffold Current.</summary>
         public static bool SessionCurrentIsScaffold(
@@ -1091,7 +1146,7 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         public static string ScaffoldPhaseToolRefuseMessage(string toolName) =>
-            "REFUSED: agent-plan Current is still Scaffold. "
+            "REFUSED: agent-plan Current is still Create Automation + placeholder tasks. "
             + "Do NOT call " + ((toolName ?? "").Trim()) + " yet — and do NOT ask Reuse vs Create API. "
             + "THIS TURN: workflow_plan_configuration (create_workflow + add_task placeholders; omit setting ids) "
             + "then workflow_apply_configuration_plan / auto-apply, then workflow_open. "
@@ -1168,8 +1223,11 @@ namespace App.BL.AIAgent.GenericAgent
             if (TryGetOutgoingSpecialist(plan, out var skill, out var step))
             {
                 var title = string.IsNullOrWhiteSpace(step?.Title) ? skill : step.Title.Trim();
-                return "Next agent-plan step is '" + title + "' — propose_specialist_handoff(targetSkillKey="
-                       + skill + ", returnToCaller=false). Do not invent a different Specialist.";
+                return "Next agent-plan step is '" + title + "' (owner=" + skill + "). "
+                       + "Decide from THIS chat evidence: if already satisfied (e.g. user Reused Import Setting "
+                       + "with parent API), call agent_plan_advance(reason=…). "
+                       + "Only propose_specialist_handoff(targetSkillKey=" + skill
+                       + ") if that Specialist work is still missing. Do not invent a different Specialist.";
             }
             var cur = GetCurrentStep(plan);
             if (cur != null
@@ -1215,6 +1273,7 @@ namespace App.BL.AIAgent.GenericAgent
                 next++;
             if (next > clone.Steps.Count) next = clone.Steps.Count;
             clone.CurrentStepIndex = next;
+            ResetSubStepForCurrent(clone);
             return clone;
         }
 
@@ -1240,6 +1299,9 @@ namespace App.BL.AIAgent.GenericAgent
         {
             if (plan?.Steps == null || plan.Steps.Count == 0) return "";
             var sb = new StringBuilder();
+            var pointer = FormatCurrentPointer(plan);
+            if (!string.IsNullOrWhiteSpace(pointer))
+                sb.AppendLine("Current: " + pointer);
             sb.AppendLine("Remaining agent plan (" + (string.IsNullOrWhiteSpace(plan.Title) ? "Plan" : plan.Title.Trim()) + "):");
             var cur = Math.Max(0, plan.CurrentStepIndex);
             if (cur >= plan.Steps.Count)
@@ -1252,7 +1314,7 @@ namespace App.BL.AIAgent.GenericAgent
                 var s = plan.Steps[i];
                 var label = string.IsNullOrWhiteSpace(s.Title) ? ("Step " + (i + 1)) : s.Title.Trim();
                 var owner = string.IsNullOrWhiteSpace(s.OwnerName) ? s.OwnerSkillKey : s.OwnerName;
-                sb.Append("- ").Append(label);
+                sb.Append(i == cur ? "- ▶ " : "- ").Append(label);
                 if (!string.IsNullOrWhiteSpace(s.WorkflowKey) || !string.IsNullOrWhiteSpace(s.WorkflowName))
                     sb.Append(" {WF: ")
                         .Append(string.IsNullOrWhiteSpace(s.WorkflowName) ? s.WorkflowKey.Trim() : s.WorkflowName.Trim())
@@ -1274,7 +1336,8 @@ namespace App.BL.AIAgent.GenericAgent
                         var subLabel = string.IsNullOrWhiteSpace(sub.Title)
                             ? ("Sub-step " + sub.Index)
                             : sub.Title.Trim();
-                        sb.Append("    · ").Append(i + 1).Append('.').Append(sub.Index)
+                        var onSub = plan.CurrentSubStepIndex > 0 && sub.Index == plan.CurrentSubStepIndex;
+                        sb.Append(onSub ? "    · ▶ " : "    · ").Append(i + 1).Append('.').Append(sub.Index)
                             .Append(" ").Append(subLabel).AppendLine();
                     }
                 }

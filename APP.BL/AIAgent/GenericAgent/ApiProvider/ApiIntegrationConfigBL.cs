@@ -7,6 +7,7 @@ using App.BL;
 using APP.Components.Dto;
 using APP.Components.EntityDto;
 using APP.Framework.Validation;
+using ExchangeBL;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -75,6 +76,16 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
         public static string Fail(string error) =>
             Fail(error, null);
 
+        /// <summary>
+        /// Read/list/get failures on an optional existing Import Setting must NOT stop a create-new branch.
+        /// </summary>
+        public const string ContinueCreateNewImportSettingNext =
+            "CONTINUE. Opening/listing an OLD Import Setting is optional reference only. "
+            + "If this Workflow/Import branch needs a NEW setting (or the listed one is broken/orphaned): "
+            + "proceed with import_cfg_create_from_api(apiOperationId=…) / create_from_json_file — "
+            + "do NOT STOP the branch; do NOT require fixing or reusing the broken setting unless the user explicitly asked to reopen it. "
+            + "Users often keep old settings as history.";
+
         /// <param name="next">Agent instruction after failure (e.g. do not offer Preview; tell user the error).</param>
         public static string Fail(string error, string next) =>
             JsonConvert.SerializeObject(new
@@ -85,6 +96,60 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                 error,
                 next = next ?? "STOP. Tell the user this error clearly. Do NOT proceed to the next optional step (Import / Preview). Offer fix options if known."
             });
+
+        public static string FailContinueCreate(string error) =>
+            Fail(error, ContinueCreateNewImportSettingNext);
+
+        /// <summary>
+        /// create_from_api failed — agent must capture/fix and retry, never stop or return on leftovers.
+        /// </summary>
+        public static string FailCreateFromApiContinue(string error, string continueNext = null) =>
+            Fail(
+                error,
+                (string.IsNullOrWhiteSpace(continueNext)
+                    ? "CONTINUE on Import Setting CREATE: "
+                    : continueNext.Trim().TrimEnd('.') + ". ")
+                + "REQUIRED THIS TURN: follow the fix above (create_from_api auto-captures sample; "
+                + "or Create-new API / Open existing API when offered). "
+                + "✗ FORBIDDEN: FinalResponse / stop / returnToCaller on a leftover Import Setting.");
+
+        /// <summary>
+        /// Live Send Request for Import CREATE auto-fix (no ask_user). GET preferred.
+        /// </summary>
+        public static (bool Ok, string Error) TryLiveCaptureSample(int apiOperationId, string samplePayloadJson = null)
+        {
+            if (apiOperationId <= 0)
+                return (false, "apiOperationId missing");
+            var dto = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(apiOperationId);
+            if (dto?.Id == null)
+                return (false, "API Operation " + apiOperationId + " not found");
+
+            var method = (dto.HttpMethd ?? "").Trim();
+            var isWrite = method.Equals("Post", StringComparison.OrdinalIgnoreCase)
+                          || method.Equals("Put", StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(samplePayloadJson))
+                dto.JsonSampleData = samplePayloadJson;
+            if (isWrite && string.IsNullOrWhiteSpace(dto.JsonSampleData))
+                return (false, "POST/PUT needs samplePayloadJson before live capture");
+
+            try
+            {
+                var callResult = DataExchangeSettingBL.GenerateSampleJsonDataFromApiConfig(dto);
+                if (callResult?.ValidationResult?.HasErrors == true)
+                    return (false, ValidationMessages(callResult.ValidationResult) ?? "Live capture failed");
+
+                var refreshed = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(apiOperationId);
+                if (string.IsNullOrWhiteSpace(refreshed?.JsonSampleData)
+                    && string.IsNullOrWhiteSpace(refreshed?.PostResponseDto?.ResponseJsonData))
+                    return (false, "Live capture returned empty sample");
+
+                return (true, null);
+            }
+            catch (Exception ex)
+            {
+                return (false, ex.Message);
+            }
+        }
 
         public static string Preview(object proposed, string message = null) =>
             Ok(new
@@ -153,6 +218,8 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                 description = Truncate(a.ActionDescription, 240),
                 httpMethod = a.HttpMethd,
                 apiType = a.APIType ?? ResolveApiType(a),
+                apiUrl = Truncate(ApiUrlOf(a), 400),
+                hasSample = !string.IsNullOrWhiteSpace(a.JsonSampleData),
                 providerId = a.IntergrationSettingId,
                 isSimpleQuery = a.IsSimpleQuery,
                 transactionId = a.TranscationId,
@@ -515,6 +582,58 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
 
         public static string ApiUrlOf(AppIntergrationSettingParameterExDto a) =>
             JoinApiUrl(a?.APIConfigParameters?.BaseUrl, a?.APIConfigParameters?.Url);
+
+        /// <summary>
+        /// Live ApiOperation rows whose URL contains the substring (or matches when absolute).
+        /// Used by Import CREATE to resolve by user/handoff URL — not leftover Import Setting parent ids.
+        /// </summary>
+        public static List<AppIntergrationSettingParameterExDto> FindApiOperationsByUrlContains(
+            string urlHint,
+            int max = 40)
+        {
+            var found = new List<AppIntergrationSettingParameterExDto>();
+            var hint = (urlHint ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(hint)) return found;
+            max = Math.Clamp(max <= 0 ? 40 : max, 1, 200);
+
+            var wantNorm = NormalizeApiUrlForCompare(hint);
+            var opCode = EmAppIntergrationSettingParameterUsageType.ApiOperation.ToString();
+            try
+            {
+                AppIntergrationSettingBL.EnsureAppBuiltInProviderExists();
+                foreach (var p in AppIntergrationSettingBL.RetrieveAllAppIntergrationSettingDto(true)
+                         ?? Enumerable.Empty<AppIntergrationSettingExDto>())
+                {
+                    var list = p?.AppIntergrationSettingParameterList;
+                    if (list == null) continue;
+                    foreach (var a in list)
+                    {
+                        if (a?.Id == null) continue;
+                        if (!string.IsNullOrWhiteSpace(a.MappingInternalCode)
+                            && !string.Equals(a.MappingInternalCode, opCode, StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        var url = ApiUrlOf(a) ?? "";
+                        if (string.IsNullOrWhiteSpace(url)) continue;
+
+                        var urlNorm = NormalizeApiUrlForCompare(url);
+                        var match = (!string.IsNullOrEmpty(wantNorm) && string.Equals(urlNorm, wantNorm, StringComparison.Ordinal))
+                                    || url.IndexOf(hint, StringComparison.OrdinalIgnoreCase) >= 0
+                                    || (!string.IsNullOrEmpty(wantNorm)
+                                        && urlNorm.IndexOf(wantNorm, StringComparison.Ordinal) >= 0);
+                        if (!match) continue;
+
+                        found.Add(a);
+                        if (found.Count >= max) return found;
+                    }
+                }
+            }
+            catch
+            {
+                /* best-effort */
+            }
+            return found;
+        }
 
         /// <summary>
         /// Existing ApiOperation rows that match URL (preferred) and/or ActionCode under the same provider.

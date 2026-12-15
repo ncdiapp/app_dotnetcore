@@ -24,10 +24,16 @@ Status: implemented (code) · Tenant test: `TenantDB_WORKFLOW9` recommended
 
 - `AgentPlanRail` sticky above the chat scroll in `SharedAgentChat`.
 - Canonical Current comes from latest `agentPlan` OnStep + message history (not only the first Approve bubble).
+- **Orientation (agreed):** strengthen Rail (expandable full plan, Current step + **sub-step** highlight), not a flowchart side panel yet.
+- `CurrentSubStepIndex` (1-based) on `AgentPlan`; pointer text e.g. `Plan 2/6 · 2.1 …`.
+- Leaf docks: always-on mini Rail + **Plan** tab (force-expanded, read-only peek). Clicking a step only peeks detail — does not change Current.
+- **No dual plan in Chat:** Rail/Plan tab is the only full step tree. Transcript keeps a short Approve strip (first plan, still at Step 1) or a one-line “Plan updated · pointer”; dock Chat “Plan” opens the Plan tab instead of expanding a second tree above the user message.
+- **Approve persist:** `PersistAgentPlan` stores `agentPlan` JSON + a one-line “Plan approved” pointer — not a markdown dump of every step (those lists restarted at `1.` in `AgentMarkdown`).
+- **PersistTurnDone:** after Approve / plan advance, do not re-append the original user request (it is already earlier in the transcript).
 
 ### Shell-first (P1)
 
-- Live-import plan Step 0 = **Scaffold Workflow shell + task tree** (types/names; bindings may be empty).
+- Live-import plan Step 0 = **Create Automation + placeholder tasks** (types/names; bindings may be empty).
 - `add_task` **71** may omit `restApiDbImportSettingId` (same as 66/76 omitting `jsonImportSettingId`); bind after Import/API Setting returns.
 - Contract / tool descriptions updated accordingly.
 
@@ -72,13 +78,25 @@ Status: implemented (code) · Tenant test: `TenantDB_WORKFLOW9` recommended
 3. Refuse Iteration config while plan Current is still list/API fill (recursive step order).
 4. Fill-phase hard rule: one Current task at a time.
 
+### Bug fix: Reuse Import Setting → still Hand off API + re-Approve on leaf
+
+**Symptom (WF 2250):** User Reused Import Settings for both Type 71 tasks; platform still auto Hand off to API Provider (plan Current owner=`app-api-configurator`), leaf showed trunk Plan / Approve again, then `platform_continue` bounced back with Current stuck.
+
+**Cause:** After bind, `AdvanceAfterImportBoundAsync` → `ApplyNextAction` treated Current owner as mandatory Hand off. Reuse does not move the pointer past an API Specialist step; hardcoded path ignored chat evidence (parent API already on the setting).
+
+**Fix (LLM-driven advance — V118):**
+1. Tool **`agent_plan_advance`** — model advances Current with reason/evidence; platform persists only.
+2. Bind / scaffold apply: **`autoProposeHandoff=false`** → EvaluateCurrent note (advance vs Hand off), not auto card.
+3. No API Hand-off recover; Workflow→API refused when REST Import tasks already have setting ids (steer to `agent_plan_advance`).
+4. Fill-phase hard rule: Reuse Import Setting ⇒ skip API Hand off; never re-Approve trunk on a leaf.
+
 ### List → loop → detail plan (Workflow-tree-led)
 
 Old plan was capability-ordered (Connect APIs → Import list → Prepare detail → then “Automate” / build Workflow last). That hid which Automation task each step was finishing.
 
 Pattern template `BuildWorkflowApiListLoopDetailPlan` (fallback when LLM planner fails):
 
-1. **Scaffold Workflow + placeholder task tree** (`Import all reference IDs` → `Iterate each reference ID` → `Import detail for one ID`)
+1. **Create Automation + placeholder tasks** (`Import all reference IDs` → `Iterate each reference ID` → `Import detail for one ID`)
 2. **Fill task: Import all reference IDs** — substeps API → Import Setting → bind onto that task
 3. **Configure task: Iterate each reference ID** — Iteration KEY = list ID column
 4. **Fill task: Import detail for one ID** — substeps API → Import Setting → bind + param→loop KEY
@@ -118,6 +136,7 @@ Model fields: `TaskKey` / `TaskName` / `WorkflowKey` / `RepeatFor` / `SubSteps` 
 | Force next action | `APP.BL/.../AgentPlanRuntimeBL.cs` |
 | Engine hard rules | `APP.BL/.../SharedAgentEngine.cs` |
 | Plan template | `APP.BL/.../AgentPlanBL.cs` |
+| LLM plan advance | `APP.BL/.../Plugins/AgentPlanAdvancePlugin.cs` + `V118__Agent_Plan_Advance_Tool_xhu.sql` |
 | 71 optional bind | `APP.BL/.../WorkflowConfig/WorkflowChangeSet.cs` |
 | Plan Rail + Resume | `AppReact/.../AgentPlanRail.tsx`, `SharedAgentChat.tsx` |
 | Dock auto-continue | `ConfiguratorAgentDock.tsx`, `WorkflowConfiguratorDock.tsx` |

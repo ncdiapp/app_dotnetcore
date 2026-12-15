@@ -26,15 +26,20 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         // ─── List / get (kind=api|json) ───────────────────────────────────────
 
         [AgentTool("import_cfg_list_settings",
-            "List Import Settings. kind=api|json (default api). Returns settingParameterId, actionCode, tablePrefix, tables. Read-only. Prefer over legacy import_cfg_list_api_table_settings.")]
+            "List Import Settings. kind=api|json (default api). Returns settingParameterId, actionCode, tablePrefix, tables. Read-only. Prefer over legacy import_cfg_list_api_table_settings. " +
+            "Optional context only — Workflow decides create vs modify in the handoff. " +
+            "On CREATE: resolve ApiOperation by user/handoff URL (import_cfg_resolve_api_for_create) then create_from_api — " +
+            "✗ FORBIDDEN: use ParentOperationId from a listed leftover (often deleted). " +
+            "On MODIFY: load the Workflow-named settingParameterId. Do not invent create vs modify from this list.")]
         public string ListSettings(
             AgentToolContext context = null,
             [AgentParam("api | json (default api).")] string kind = null,
             [AgentParam("Max rows (default 50, max 200).")] int? take = null)
         {
-            _ = context;
             try
             {
+                var refuse = ImportCreateBranchGateBL.TryRefuseLeftoverImportTool(context, "import_cfg_list_settings");
+                if (refuse != null) return refuse;
                 var k = NormalizeKind(kind) ?? ImportSettingConfigBL.KindApi;
                 var n = ClampTake(take, 50, 200);
                 List<AppIntergrationSettingParameterExDto> list;
@@ -58,19 +63,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             => ListSettings(context, ImportSettingConfigBL.KindApi, take);
 
         [AgentTool("import_cfg_get_setting",
-            "Get one Import Setting (JSON or API) by settingParameterId: kind, tables, compact node summary (no full Properties). Read-only. Prefer import_cfg_get_mapping_summary for node focus.")]
+            "Get one Import Setting (JSON or API) by settingParameterId: kind, tables, compact node summary (no full Properties). Read-only. Prefer import_cfg_get_mapping_summary for node focus. " +
+            "Optional reference only — if this fails (broken/orphaned setting), CONTINUE create_from_api / create_from_json_file; do not stop the branch.")]
         public string GetSetting(
             AgentToolContext context = null,
             [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null)
         {
-            _ = context;
             try
             {
+                var refuse = ImportCreateBranchGateBL.TryRefuseLeftoverImportTool(
+                    context, "import_cfg_get_setting", settingParameterId);
+                if (refuse != null) return refuse;
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
-                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                if (dto == null) return ApiIntegrationConfigBL.FailContinueCreate(err);
                 return ApiIntegrationConfigBL.Ok(SummarizeDetail(dto));
             }
-            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+            catch (Exception ex) { return ApiIntegrationConfigBL.FailContinueCreate(ex.Message); }
         }
 
         [AgentTool("import_cfg_get_api_table_setting",
@@ -142,27 +150,32 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("Exact NodeName for column details.")] string node = null,
             [AgentParam("Max nodes (default 80, max 200).")] int? takeNodes = null)
         {
-            _ = context;
             try
             {
+                var refuse = ImportCreateBranchGateBL.TryRefuseLeftoverImportTool(
+                    context, "import_cfg_get_mapping_summary", settingParameterId);
+                if (refuse != null) return refuse;
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
-                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                if (dto == null) return ApiIntegrationConfigBL.FailContinueCreate(err);
                 return ApiIntegrationConfigBL.Ok(ImportSettingConfigBL.MappingSummary(dto, node, takeNodes));
             }
-            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+            catch (Exception ex) { return ApiIntegrationConfigBL.FailContinueCreate(ex.Message); }
         }
 
         [AgentTool("import_cfg_list_staging_tables",
-            "List staging tables for an Import Setting (GeneratedTableNameList + row counts when possible). Read-only.")]
+            "List staging tables for an Import Setting (GeneratedTableNameList + row counts when possible). Read-only. " +
+            "If load fails on an old setting, CONTINUE create_from_api — do not stop the branch.")]
         public string ListStagingTables(
             AgentToolContext context = null,
             [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null)
         {
-            _ = context;
             try
             {
+                var refuse = ImportCreateBranchGateBL.TryRefuseLeftoverImportTool(
+                    context, "import_cfg_list_staging_tables", settingParameterId);
+                if (refuse != null) return refuse;
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
-                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                if (dto == null) return ApiIntegrationConfigBL.FailContinueCreate(err);
                 var tables = ImportSettingConfigBL.ListStagingTables(dto);
                 return ApiIntegrationConfigBL.Ok(new
                 {
@@ -173,7 +186,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     tables
                 });
             }
-            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+            catch (Exception ex) { return ApiIntegrationConfigBL.FailContinueCreate(ex.Message); }
         }
 
         [AgentTool("import_cfg_preview_table_columns",
@@ -187,21 +200,89 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             try
             {
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
-                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                if (dto == null) return ApiIntegrationConfigBL.FailContinueCreate(err);
                 return ApiIntegrationConfigBL.Ok(ImportSettingConfigBL.PreviewTableColumns(dto, tableName));
             }
-            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+            catch (Exception ex) { return ApiIntegrationConfigBL.FailContinueCreate(ex.Message); }
         }
 
         // ─── Create ──────────────────────────────────────────────────────────
 
+        [AgentTool("import_cfg_resolve_api_for_create",
+            "CREATE Import Setting helper: find live ApiOperation(s) by the user/handoff API URL. " +
+            "Returns apiOperationId + hasSample + url. Prefer hasSample=true, then capture_sample if needed, then create_from_api. " +
+            "✗ FORBIDDEN: resolve from import_cfg_list_settings / old Import Setting ParentOperationId (often deleted).")]
+        public string ResolveApiForCreate(
+            AgentToolContext context = null,
+            [AgentParam("API URL from user request / handoff (full or distinctive path substring).", isRequired: true)] string apiUrl = null,
+            [AgentParam("Max matches (default 20).")] int? take = null)
+        {
+            _ = context;
+            try
+            {
+                var hint = (apiUrl ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(hint))
+                    return ApiIntegrationConfigBL.FailCreateFromApiContinue(
+                        "apiUrl is required.",
+                        "Pass the List/Detail API URL from the handoff / user request. "
+                        + "Then pick a live apiOperationId and import_cfg_create_from_api.");
+
+                var n = Math.Clamp(take ?? 20, 1, 50);
+                var matches = ApiIntegrationConfigBL.FindApiOperationsByUrlContains(hint, n);
+                var rows = matches.Select(a => new
+                {
+                    apiOperationId = Convert.ToInt32(a.Id),
+                    actionCode = a.ActionCode,
+                    httpMethod = a.HttpMethd,
+                    apiUrl = ApiIntegrationConfigBL.ApiUrlOf(a),
+                    hasSample = !string.IsNullOrWhiteSpace(a.JsonSampleData),
+                    sampleChars = a.JsonSampleData?.Length ?? 0,
+                    providerId = a.IntergrationSettingId
+                }).OrderByDescending(r => r.hasSample).ToList();
+
+                if (rows.Count == 0)
+                {
+                    return ApiIntegrationConfigBL.Ok(new
+                    {
+                        count = 0,
+                        apiUrl = hint,
+                        apis = rows,
+                        next = "No live ApiOperation matched this URL. "
+                               + "api_cfg_upsert_api(apiConfig.apiUrl=this URL, …) → api_cfg_capture_sample → "
+                               + "import_cfg_create_from_api. ✗ FORBIDDEN: use ParentOperationId from an old Import Setting."
+                    });
+                }
+
+                var best = rows[0];
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    count = rows.Count,
+                    apiUrl = hint,
+                    preferredApiOperationId = best.apiOperationId,
+                    preferredHasSample = best.hasSample,
+                    apis = rows,
+                    next = best.hasSample
+                        ? "REQUIRED NOW: import_cfg_create_from_api(apiOperationId=" + best.apiOperationId
+                          + ", confirmed=true) — or preview first. Do NOT take ids from import_cfg_list_settings."
+                        : "REQUIRED NOW: api_cfg_capture_sample(apiOperationId=" + best.apiOperationId
+                          + ", confirmed=true) then import_cfg_create_from_api(apiOperationId="
+                          + best.apiOperationId + ", confirmed=true)."
+                });
+            }
+            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
         [AgentTool("import_cfg_create_from_api",
-            "Create an ApiTableImportSetting from an existing API Operation (sample → SchemaDataSetMapping → staging tables). " +
-            "Path B prerequisite. Preview → ask_user → confirmed=true. " +
+            "Create a NEW ApiTableImportSetting from an existing API Operation (sample → SchemaDataSetMapping → staging tables). " +
+            "Pass apiOperationId of a live ApiOperation, or apiUrl (from user/handoff) to resolve one. " +
+            "Empty JsonSampleData → platform AUTO live-captures (Send Request); if that fails → ask_user Create new API vs Open existing (api_cfg_open). " +
+            "✗ FORBIDDEN: pass an Import Setting id or ParentOperationId copied from import_cfg_list_settings leftovers. " +
+            "Preview → ask_user → confirmed=true. " +
             "After create the PLATFORM asks Open Import Setting Editor vs Auto-suggest (same as JSON) — do not skip or invent mapping behind the user's back.")]
         public async Task<string> CreateFromApi(
             AgentToolContext context = null,
-            [AgentParam("API Operation SettingParameterId (MappingInternalCode=ApiOperation).", isRequired: true)] int? apiOperationId = null,
+            [AgentParam("API Operation SettingParameterId (MappingInternalCode=ApiOperation).")] int? apiOperationId = null,
+            [AgentParam("User/handoff API URL — resolves a live ApiOperation when id missing/orphaned.")] string apiUrl = null,
             [AgentParam("When true, map onto existing tables instead of generating new staging tables (default false).")] bool? importToExistingTable = null,
             [AgentParam("Also run GenerateRuntimeSchema + CreateOrAlter tables (default true).")] bool? createTables = null,
             [AgentParam("true after ask_user")] bool? confirmed = null,
@@ -209,22 +290,158 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         {
             try
             {
-                if (!apiOperationId.HasValue || apiOperationId.Value <= 0)
-                    return ApiIntegrationConfigBL.Fail("apiOperationId is required.");
-                var api = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(apiOperationId.Value);
-                if (api == null || api.Id == null)
-                    return ApiIntegrationConfigBL.Fail($"API Operation {apiOperationId} not found.");
-                if (string.Equals(api.MappingInternalCode, EmAppIntergrationSettingParameterUsageType.ApiTableImportSetting.ToString(), StringComparison.OrdinalIgnoreCase))
-                    return ApiIntegrationConfigBL.Fail($"SettingParameterId {apiOperationId} is already an ApiTableImportSetting. Pass the parent API Operation id instead.");
-                if (string.IsNullOrWhiteSpace(api.JsonSampleData))
-                    return ApiIntegrationConfigBL.Fail($"API Operation {apiOperationId} has no JsonSampleData. Capture a sample with api_cfg_capture_sample first.");
+                var urlHint = (apiUrl ?? "").Trim();
+                AppIntergrationSettingParameterExDto api = null;
 
-                var liveSampleErr = ApiLiveSampleGateBL.RefuseCreateWithoutLiveSample(
-                    context?.ChatSessionKey,
-                    apiOperationId.Value,
-                    !string.IsNullOrWhiteSpace(api.JsonSampleData));
-                if (liveSampleErr != null)
-                    return ApiIntegrationConfigBL.Fail(liveSampleErr);
+                if (apiOperationId.HasValue && apiOperationId.Value > 0)
+                    api = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(apiOperationId.Value);
+
+                // Orphaned / wrong id (Import Setting leftover parent) → resolve by user URL.
+                var idMissing = api?.Id == null;
+                var idIsImportSetting = api != null && string.Equals(
+                    api.MappingInternalCode,
+                    EmAppIntergrationSettingParameterUsageType.ApiTableImportSetting.ToString(),
+                    StringComparison.OrdinalIgnoreCase);
+
+                if ((idMissing || idIsImportSetting) && !string.IsNullOrWhiteSpace(urlHint))
+                {
+                    var matches = ApiIntegrationConfigBL.FindApiOperationsByUrlContains(urlHint, 20);
+                    api = matches
+                        .OrderByDescending(a => !string.IsNullOrWhiteSpace(a.JsonSampleData))
+                        .FirstOrDefault();
+                    if (api?.Id != null)
+                        apiOperationId = Convert.ToInt32(api.Id);
+                }
+
+                if (string.IsNullOrWhiteSpace(urlHint))
+                {
+                    var hints = ImportCreateBranchGateBL.GetApiUrlHints(context);
+                    if (hints.Count > 0) urlHint = hints[0];
+                }
+
+                if (!apiOperationId.HasValue || apiOperationId.Value <= 0 || api?.Id == null)
+                {
+                    var hint = !string.IsNullOrWhiteSpace(urlHint)
+                        ? urlHint
+                        : "";
+                    if (!string.IsNullOrWhiteSpace(hint))
+                    {
+                        var matches = ApiIntegrationConfigBL.FindApiOperationsByUrlContains(hint, 20);
+                        if (matches.Count == 0)
+                        {
+                            return await ImportCreateBranchGateBL.OfferCreateNewOrOpenApiAsync(
+                                    context, hint, null,
+                                    "No live ApiOperation matched URL " + hint)
+                                .ConfigureAwait(false);
+                        }
+                        api = matches
+                            .OrderByDescending(a => !string.IsNullOrWhiteSpace(a.JsonSampleData))
+                            .FirstOrDefault();
+                        if (api?.Id != null)
+                            apiOperationId = Convert.ToInt32(api.Id);
+                    }
+                }
+
+                if (!apiOperationId.HasValue || apiOperationId.Value <= 0 || api?.Id == null)
+                {
+                    var hint = !string.IsNullOrWhiteSpace(urlHint)
+                        ? urlHint
+                        : "the List/Detail API URL from the handoff / user request";
+                    return ApiIntegrationConfigBL.FailCreateFromApiContinue(
+                        idMissing && apiOperationId.HasValue
+                            ? $"API Operation {apiOperationId} not found (deleted/orphaned)."
+                            : "apiOperationId is required (or pass apiUrl to resolve).",
+                        "REQUIRED NOW: import_cfg_resolve_api_for_create(apiUrl=" + hint + ") "
+                        + "or api_cfg_list_apis(urlContains=…). Use a LIVE ApiOperation id. "
+                        + "If none: platform will ask Create new API vs Open existing. "
+                        + "✗ FORBIDDEN: ParentOperationId from import_cfg_list_settings leftovers.");
+                }
+
+                if (idIsImportSetting && string.IsNullOrWhiteSpace(urlHint))
+                    return ApiIntegrationConfigBL.FailCreateFromApiContinue(
+                        $"SettingParameterId {apiOperationId} is an ApiTableImportSetting, not an ApiOperation.",
+                        "REQUIRED NOW: import_cfg_resolve_api_for_create(apiUrl=<user/handoff URL>) "
+                        + "then create_from_api(apiOperationId=…). ✗ FORBIDDEN: use Import Setting id as apiOperationId.");
+
+                // Re-load after possible URL resolve
+                api = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(apiOperationId.Value);
+                if (api?.Id == null)
+                    return ApiIntegrationConfigBL.FailCreateFromApiContinue(
+                        $"API Operation {apiOperationId} not found.",
+                        "REQUIRED NOW: import_cfg_resolve_api_for_create(apiUrl=<handoff URL>) — find a live ApiOperation. "
+                        + "✗ FORBIDDEN: keep retrying a deleted id from an old Import Setting.");
+
+                if (string.Equals(api.MappingInternalCode, EmAppIntergrationSettingParameterUsageType.ApiTableImportSetting.ToString(), StringComparison.OrdinalIgnoreCase))
+                    return ApiIntegrationConfigBL.FailCreateFromApiContinue(
+                        $"SettingParameterId {apiOperationId} is already an ApiTableImportSetting. Pass the parent API Operation id instead.",
+                        "REQUIRED NOW: import_cfg_resolve_api_for_create(apiUrl=<handoff URL>) for a live ApiOperation id.");
+
+                // Simple API fix: auto live Send Request (same as api_cfg_capture_sample) when sample empty.
+                var needsSample = string.IsNullOrWhiteSpace(api.JsonSampleData)
+                    || ApiLiveSampleGateBL.NeedsLiveCapture(context?.ChatSessionKey, apiOperationId.Value);
+                if (needsSample)
+                {
+                    var capture = ApiIntegrationConfigBL.TryLiveCaptureSample(apiOperationId.Value);
+                    if (capture.Ok)
+                    {
+                        ApiLiveSampleGateBL.MarkCaptured(context?.ChatSessionKey, apiOperationId.Value);
+                        api = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(apiOperationId.Value)
+                              ?? api;
+                    }
+                    else
+                    {
+                        var altUrl = !string.IsNullOrWhiteSpace(urlHint)
+                            ? urlHint
+                            : ApiIntegrationConfigBL.ApiUrlOf(api);
+                        var alts = string.IsNullOrWhiteSpace(altUrl)
+                            ? new List<AppIntergrationSettingParameterExDto>()
+                            : ApiIntegrationConfigBL.FindApiOperationsByUrlContains(altUrl, 20)
+                                .Where(a => a?.Id != null && Convert.ToInt32(a.Id) != apiOperationId.Value)
+                                .ToList();
+                        AppIntergrationSettingParameterExDto recovered = null;
+                        foreach (var alt in alts)
+                        {
+                            var altId = Convert.ToInt32(alt.Id);
+                            if (!string.IsNullOrWhiteSpace(alt.JsonSampleData))
+                            {
+                                recovered = alt;
+                                break;
+                            }
+                            var altCap = ApiIntegrationConfigBL.TryLiveCaptureSample(altId);
+                            if (altCap.Ok)
+                            {
+                                ApiLiveSampleGateBL.MarkCaptured(context?.ChatSessionKey, altId);
+                                recovered = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(altId);
+                                break;
+                            }
+                        }
+
+                        if (recovered?.Id != null)
+                        {
+                            api = recovered;
+                            apiOperationId = Convert.ToInt32(recovered.Id);
+                        }
+                        else
+                        {
+                            return await ImportCreateBranchGateBL.OfferCreateNewOrOpenApiAsync(
+                                    context,
+                                    altUrl,
+                                    apiOperationId,
+                                    capture.Error ?? "Live capture sample failed")
+                                .ConfigureAwait(false);
+                        }
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(api.JsonSampleData))
+                {
+                    return await ImportCreateBranchGateBL.OfferCreateNewOrOpenApiAsync(
+                            context,
+                            !string.IsNullOrWhiteSpace(urlHint) ? urlHint : ApiIntegrationConfigBL.ApiUrlOf(api),
+                            apiOperationId,
+                            "API still has empty JsonSampleData after live capture")
+                        .ConfigureAwait(false);
+                }
 
                 var toExisting = importToExistingTable == true;
                 var doTables = createTables != false;
@@ -552,16 +769,19 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     }
                 }
 
+                var createdJsonId = Convert.ToInt32(dto.Id);
+                WorkflowFillReuseGateBL.MarkTrustedImportSetting(context, createdJsonId);
+
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     created = true,
                     kind = ImportSettingConfigBL.KindJson,
-                    settingParameterId = Convert.ToInt32(dto.Id),
+                    settingParameterId = createdJsonId,
                     actionCode = dto.ActionCode,
                     tablePrefix = dto.TablePrefix,
                     tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList,
                     tablesNote,
-                    next = "Setting created (settingParameterId=" + Convert.ToInt32(dto.Id) + "). " +
+                    next = "Setting created (settingParameterId=" + createdJsonId + "). " +
                            "If HostContext.mode=list: request_import_setting_reload NOW. " +
                            "REQUIRED GATE ask_user ONCE (exactly 2, mode=single_choice, ui=button_group) — UI build vs auto build: " +
                            "Prompt MUST be: 'Choose how to configure schema mapping:' (never say 'How would you like to proceed'). " +
@@ -775,6 +995,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         {
             try
             {
+                var refuse = ImportCreateBranchGateBL.TryRefuseLeftoverImportTool(
+                    context, "import_cfg_apply_mapping_patch", settingParameterId);
+                if (refuse != null) return refuse;
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
 
@@ -890,9 +1113,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("true after ask_user")] bool? confirmed = null,
             [AgentParam("true = preview only")] bool? dryRun = null)
         {
-            _ = context;
             try
             {
+                var refuse = ImportCreateBranchGateBL.TryRefuseLeftoverImportTool(
+                    context, "import_cfg_reset_from_sample", settingParameterId);
+                if (refuse != null) return refuse;
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
                 if (string.IsNullOrWhiteSpace(dto.JsonSampleData))
@@ -933,9 +1158,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("true after ask_user")] bool? confirmed = null,
             [AgentParam("true = preview only")] bool? dryRun = null)
         {
-            _ = context;
             try
             {
+                var refuse = ImportCreateBranchGateBL.TryRefuseLeftoverImportTool(
+                    context, "import_cfg_update_sample", settingParameterId);
+                if (refuse != null) return refuse;
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
 
@@ -1011,19 +1238,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("import_cfg_inspect_staging_tables",
             "Inspect physical staging tables vs mapping (exists? column types?). " +
-            "Detects int-vs-bigint mismatches: Overwrite Type=bigint in the editor does NOT change an existing int column unless Drop & recreate. Read-only.")]
+            "Detects int-vs-bigint mismatches: Overwrite Type=bigint in the editor does NOT change an existing int column unless Drop & recreate. Read-only. " +
+            "If this fails on an old/orphaned setting, CONTINUE create_from_api for a NEW setting.")]
         public string InspectStagingTables(
             AgentToolContext context = null,
             [AgentParam("SettingParameterId.", isRequired: true)] int? settingParameterId = null)
         {
-            _ = context;
             try
             {
+                var refuse = ImportCreateBranchGateBL.TryRefuseLeftoverImportTool(
+                    context, "import_cfg_inspect_staging_tables", settingParameterId);
+                if (refuse != null) return refuse;
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
-                if (dto == null) return ApiIntegrationConfigBL.Fail(err);
+                if (dto == null) return ApiIntegrationConfigBL.FailContinueCreate(err);
                 return ApiIntegrationConfigBL.Ok(ImportSettingConfigBL.InspectStagingTablesVsMapping(dto));
             }
-            catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+            catch (Exception ex) { return ApiIntegrationConfigBL.FailContinueCreate(ex.Message); }
         }
 
         [AgentTool("import_cfg_ensure_tables",
@@ -1041,6 +1271,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         {
             try
             {
+                var refuse = ImportCreateBranchGateBL.TryRefuseLeftoverImportTool(
+                    context, "import_cfg_ensure_tables", settingParameterId);
+                if (refuse != null) return refuse;
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
 
@@ -1209,9 +1442,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("true after ask_user")] bool? confirmed = null,
             [AgentParam("true = preview only")] bool? dryRun = null)
         {
-            _ = context;
             try
             {
+                var refuse = ImportCreateBranchGateBL.TryRefuseLeftoverImportTool(
+                    context, "import_cfg_drop_staging_tables", settingParameterId);
+                if (refuse != null) return refuse;
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
                 var tables = dto.SchemaDataSetMappingDto?.GeneratedTableNameList ?? new List<string>();
@@ -1256,9 +1491,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("true after ask_user")] bool? confirmed = null,
             [AgentParam("true = preview only")] bool? dryRun = null)
         {
-            _ = context;
             try
             {
+                var refuse = ImportCreateBranchGateBL.TryRefuseLeftoverImportTool(
+                    context, "import_cfg_test_import", settingParameterId);
+                if (refuse != null) return refuse;
                 var dto = LoadJsonOrApiImportOrFail(settingParameterId, out var err);
                 if (dto == null) return ApiIntegrationConfigBL.Fail(err);
                 var kind = ImportSettingConfigBL.KindOf(dto);
@@ -1804,18 +2041,32 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             return dto;
         }
 
-        static object SummarizeListRow(AppIntergrationSettingParameterExDto dto) => new
+        static object SummarizeListRow(AppIntergrationSettingParameterExDto dto)
         {
-            settingParameterId = dto?.Id == null ? (int?)null : Convert.ToInt32(dto.Id),
-            kind = ImportSettingConfigBL.KindOf(dto),
-            actionCode = dto?.ActionCode,
-            tablePrefix = dto?.TablePrefix,
-            dataSourceId = dto?.DataSourceId,
-            parentOperationId = dto?.OtherSettingsDto?.ParentOperationId,
-            parentOperationName = dto?.ParentOperationName,
-            providerName = dto?.ProviderName,
-            tables = dto?.SchemaDataSetMappingDto?.GeneratedTableNameList
-        };
+            var parentId = dto?.OtherSettingsDto?.ParentOperationId;
+            var parentName = dto?.ParentOperationName;
+            var orphanParent = parentId.HasValue && parentId.Value > 0
+                && (string.IsNullOrWhiteSpace(parentName)
+                    || parentName.StartsWith("(missing", StringComparison.OrdinalIgnoreCase));
+            return new
+            {
+                settingParameterId = dto?.Id == null ? (int?)null : Convert.ToInt32(dto.Id),
+                kind = ImportSettingConfigBL.KindOf(dto),
+                actionCode = dto?.ActionCode,
+                tablePrefix = dto?.TablePrefix,
+                dataSourceId = dto?.DataSourceId,
+                parentOperationId = parentId,
+                parentOperationName = orphanParent
+                    ? "(missing ApiOperation #" + parentId.Value + ")"
+                    : parentName,
+                providerName = dto?.ProviderName,
+                tables = dto?.SchemaDataSetMappingDto?.GeneratedTableNameList,
+                orphanedParentApi = orphanParent ? true : (bool?)null,
+                note = orphanParent
+                    ? "Parent ApiOperation missing — prefer create_from_api on a live ApiOperation; do not require fixing this row."
+                    : null
+            };
+        }
 
         static object SummarizeDetail(AppIntergrationSettingParameterExDto dto)
         {

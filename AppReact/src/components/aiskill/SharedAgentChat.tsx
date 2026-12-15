@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSelector } from 'react-redux';
 import { useTheme } from '../../redux/hooks/useTheme';
@@ -32,7 +32,7 @@ import { MicButton } from '../common/MicButton';
 import AppFilePickOrUploadDialog from '../common/AppFilePickOrUploadDialog';
 import { stashBeforeOpenTargetUi } from './agentUiOpenHandoff';
 import { stashWorkflowConfigChatHandoff } from './workflowConfigChatHandoff';
-import AgentPlanRail from './AgentPlanRail';
+import AgentPlanRail, { formatAgentPlanPointer } from './AgentPlanRail';
 import { refreshUserTreeMenu } from '../../helper/userMenuHelper';
 import { store } from '../../redux/store';
 import { incrementMenuRefreshTick } from '../../redux/features/ui/navigation/sidebarSlice';
@@ -299,6 +299,8 @@ interface AgentPlanView {
     title: string;
     summary?: string;
     currentStepIndex: number;
+    /** 1-based sub-step on Current; 0 = whole step. */
+    currentSubStepIndex?: number;
     steps: AgentPlanStepView[];
 }
 
@@ -748,6 +750,8 @@ const parseAgentPlan = (raw: unknown): AgentPlanView | undefined => {
     });
     const curRaw = o.currentStepIndex ?? o.CurrentStepIndex ?? 0;
     const currentStepIndex = typeof curRaw === 'number' ? curRaw : Number(curRaw);
+    const subCurRaw = o.currentSubStepIndex ?? o.CurrentSubStepIndex ?? 0;
+    const currentSubStepIndex = typeof subCurRaw === 'number' ? subCurRaw : Number(subCurRaw);
     return {
         title: String(o.title ?? o.Title ?? 'Plan').trim() || 'Plan',
         summary: (() => {
@@ -755,6 +759,7 @@ const parseAgentPlan = (raw: unknown): AgentPlanView | undefined => {
             return s == null || !String(s).trim() ? undefined : String(s).trim();
         })(),
         currentStepIndex: Number.isFinite(currentStepIndex) ? currentStepIndex : 0,
+        currentSubStepIndex: Number.isFinite(currentSubStepIndex) ? currentSubStepIndex : 0,
         steps,
     };
 };
@@ -941,7 +946,7 @@ const SharedAgentChat: React.FC<Props> = ({
     const [sessionId, setSessionId] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [sidebarOpen, setSidebarOpen] = useState(() => !squareChrome);
-    const [dockSection, setDockSection] = useState<'chat' | 'tools' | 'files'>('chat');
+    const [dockSection, setDockSection] = useState<'chat' | 'tools' | 'files' | 'plan'>('chat');
     const [dockFullscreen, setDockFullscreen] = useState(false);
     const [filesDot, setFilesDot] = useState(false);
     const [overlayMax, setOverlayMax] = useState(false);
@@ -1034,10 +1039,17 @@ const SharedAgentChat: React.FC<Props> = ({
         () => liveAgentPlan || latestAgentPlanFromMessages(messages),
         [liveAgentPlan, messages],
     );
+    const firstAgentPlanMsgIdx = useMemo(() => {
+        for (let i = 0; i < messages.length; i++) {
+            if ((messages[i]?.agentPlan?.steps?.length ?? 0) > 0) return i;
+        }
+        return -1;
+    }, [messages]);
     const showTrunkResume = useMemo(
         () => needsPlatformTrunkResume(messages, isRunning),
         [messages, isRunning],
     );
+    const openPlanTab = useCallback(() => setDockSection('plan'), []);
 
     useEffect(() => {
         const fromMsgs = latestAgentPlanFromMessages(messages);
@@ -1492,6 +1504,50 @@ const SharedAgentChat: React.FC<Props> = ({
             const toolNameEarly = String(evt.ToolName || '');
             // Import Setting editor open — handle even when Workflow/Form dock supplies onHostTool
             // (WorkflowConfiguratorDock previously returned "not a Workflow host tool" and never opened UI).
+            if (toolNameEarly === 'api_cfg_open') {
+                const id = Number(args?.settingParameterId ?? args?.apiOperationId ?? 0);
+                if (!id || Number.isNaN(id)) {
+                    return { ok: false, error: 'settingParameterId is required.' };
+                }
+                try {
+                    addTabAndNavigate(
+                        'third-party-api-editor',
+                        `API ${id}`,
+                        { id },
+                        true,
+                    );
+                    const openResult = {
+                        ok: true,
+                        opened: true,
+                        settingParameterId: id,
+                        note: 'Third-Party API editor opened. Fix & Save, then return to chat for capture_sample → create_from_api.',
+                    };
+                    const sid = sessionIdRef.current || genericAgentSvc.currentSessionId;
+                    setPendingAskUser(null);
+                    setPendingPlan(null);
+                    setPendingSchema(null);
+                    setIsRunning(false);
+                    isRunningRef.current = false;
+                    setMessages(prev => {
+                        const last = prev[prev.length - 1];
+                        if (last?.role === 'assistant' && last.isStreaming) {
+                            return [...prev.slice(0, -1), {
+                                ...last,
+                                isStreaming: false,
+                                content: (last.content || '').trim()
+                                    || `Opened API editor #${id} — fix & Save, then continue in chat.`,
+                            }];
+                        }
+                        return prev;
+                    });
+                    window.setTimeout(() => {
+                        void genericAgentSvc.CancelRun(sid).catch(() => {});
+                    }, 300);
+                    return openResult;
+                } catch (e: any) {
+                    return { ok: false, error: e?.message || 'Could not open Third-Party API editor.' };
+                }
+            }
             if (toolNameEarly === 'import_cfg_open') {
                 const kind = String(args?.kind || 'json').toLowerCase();
                 const id = Number(args?.settingParameterId ?? args?.dataSetId ?? 0);
@@ -1642,6 +1698,50 @@ const SharedAgentChat: React.FC<Props> = ({
                         message:
                             'Reload skipped — open JSON/API Import Setting Management (Configurator dock) to refresh the list. Continue create/mapping here with import_cfg_*.',
                     };
+                }
+                if (tool === 'api_cfg_open') {
+                    const id = Number(args?.settingParameterId ?? args?.apiOperationId ?? 0);
+                    if (!id || Number.isNaN(id)) {
+                        return { ok: false, error: 'settingParameterId is required.' };
+                    }
+                    try {
+                        addTabAndNavigate(
+                            'third-party-api-editor',
+                            `API ${id}`,
+                            { id },
+                            true,
+                        );
+                        const openResult = {
+                            ok: true,
+                            opened: true,
+                            settingParameterId: id,
+                            note: 'Third-Party API editor opened. Fix & Save, then return to chat for capture_sample → create_from_api.',
+                        };
+                        const sid = sessionIdRef.current || genericAgentSvc.currentSessionId;
+                        setPendingAskUser(null);
+                        setPendingPlan(null);
+                        setPendingSchema(null);
+                        setIsRunning(false);
+                        isRunningRef.current = false;
+                        setMessages(prev => {
+                            const last = prev[prev.length - 1];
+                            if (last?.role === 'assistant' && last.isStreaming) {
+                                return [...prev.slice(0, -1), {
+                                    ...last,
+                                    isStreaming: false,
+                                    content: (last.content || '').trim()
+                                        || `Opened API editor #${id} — fix & Save, then continue in chat.`,
+                                }];
+                            }
+                            return prev;
+                        });
+                        window.setTimeout(() => {
+                            void genericAgentSvc.CancelRun(sid).catch(() => {});
+                        }, 300);
+                        return openResult;
+                    } catch (e: any) {
+                        return { ok: false, error: e?.message || 'Could not open Third-Party API editor.' };
+                    }
                 }
                 if (tool === 'import_cfg_open') {
                     const kind = String(args?.kind || 'json').toLowerCase();
@@ -2395,20 +2495,29 @@ const SharedAgentChat: React.FC<Props> = ({
                             }
                         }
                     }
-                    const userTurns = meaningful.filter(m => {
+                    // Drop duplicate original-user rows appended by older PersistTurnDone after Approve.
+                    const seenUserContent = new Set<string>();
+                    const dedupedMsgs = restoredMsgs.filter((row) => {
+                        if (row.role !== 'user' || row.askUserAnswer) return true;
+                        const key = (row.content || '').trim();
+                        if (!key) return true;
+                        if (seenUserContent.has(key)) return false;
+                        seenUserContent.add(key);
+                        return true;
+                    });
+                    const userTurns = dedupedMsgs.filter(m => {
                         if (m.role !== 'user') return false;
-                        const sm = m as StoredChatMessage;
-                        return !(sm.askUserAnswer ?? sm.AskUserAnswer);
+                        return !m.askUserAnswer;
                     }).length;
-                    setMessages(restoredMsgs);
+                    setMessages(dedupedMsgs);
                     setTurnActivities(restoredActs);
                     setCurrentTurnIndex(userTurns);
                     currentTurnIndexRef.current = userTurns;
                     // Return-to-caller appends user(branchReturn) then assistant("Agent plan updated…").
                     // Auto-run must skip that trailing plan assistant or the trunk never resumes.
                     let handoffSeedIdx = -1;
-                    for (let i = restoredMsgs.length - 1; i >= 0; i--) {
-                        const row = restoredMsgs[i];
+                    for (let i = dedupedMsgs.length - 1; i >= 0; i--) {
+                        const row = dedupedMsgs[i];
                         if (!row) continue;
                         if (row.role === 'assistant') {
                             const ac = (row.content || '').trim();
@@ -2431,7 +2540,7 @@ const SharedAgentChat: React.FC<Props> = ({
                         }
                         break;
                     }
-                    const handoffSeed = handoffSeedIdx >= 0 ? restoredMsgs[handoffSeedIdx] : null;
+                    const handoffSeed = handoffSeedIdx >= 0 ? dedupedMsgs[handoffSeedIdx] : null;
                     // Prefer dock autoContinueMessage when present; otherwise platform-continue the Return seed.
                     const shouldAutoRunSeed = !!handoffSeed
                         && !!(handoffSeed.content || '').trim()
@@ -2443,7 +2552,7 @@ const SharedAgentChat: React.FC<Props> = ({
                         && !runSid
                         && !autoContinueMessageRef.current;
                     if (shouldAutoRunSeed && handoffSeed) {
-                        const historyBase = restoredMsgs.slice(0, handoffSeedIdx);
+                        const historyBase = dedupedMsgs.slice(0, handoffSeedIdx);
                         const userMessage = handoffSeed.content;
                         queueMicrotask(() => {
                             if (cancelled) return;
@@ -3402,6 +3511,19 @@ const SharedAgentChat: React.FC<Props> = ({
                             >
                                 Chat
                             </button>
+                            {railPlan && (
+                                <button
+                                    type="button"
+                                    className={`px-2 py-1 text-xs rounded-[4px] ${dockTabCls(dockSection === 'plan' && dockCompact)}`}
+                                    onClick={() => {
+                                        setDockFullscreen(false);
+                                        setDockSection('plan');
+                                    }}
+                                    title="Full agent plan (read-only)"
+                                >
+                                    Plan
+                                </button>
+                            )}
                             <button
                                 type="button"
                                 className={`px-2 py-1 text-xs rounded-[4px] ${dockTabCls(dockSection === 'tools' && dockCompact)}${isRunning ? ' animate-pulse' : ''}`}
@@ -3505,10 +3627,11 @@ const SharedAgentChat: React.FC<Props> = ({
                         </>
                     )}
                 </div>
-                {railPlan && (
+                {railPlan && dockSection !== 'plan' && (
                     <AgentPlanRail
                         plan={railPlan}
                         compact={dockCompact}
+                        onRequestFullPlan={dockCompact ? openPlanTab : undefined}
                         showResume={showTrunkResume}
                         resumeBusy={resumeBusy}
                         onResume={handleResumeTrunk}
@@ -3649,123 +3772,73 @@ const SharedAgentChat: React.FC<Props> = ({
                                         {m.isStreaming && !largeOpen && <span className="inline-block w-0.5 h-4 ml-0.5 align-middle animate-pulse">|</span>}
                                     </div>
                             )}
-                            {hasAgentPlan && m.agentPlan && (
-                                <div className={`w-full max-w-xl rounded-[8px] border px-3 py-2.5 ${theme.mainContentSection} ${regionBorder}`}>
-                                    <div className="flex items-start gap-2 mb-2">
-                                        <div className={`w-7 h-7 rounded-[4px] flex items-center justify-center shrink-0 ${theme.button_default}`}>
-                                            <i className="fa-solid fa-diagram-project" aria-hidden />
-                                        </div>
-                                        <div className="min-w-0 w-1 flex-auto">
-                                            <div className={`text-xs font-medium ${t('text_default')}`}>Agent plan</div>
-                                            <div className={`text-sm mt-0.5 ${t('text_default')}`}>{m.agentPlan.title}</div>
-                                            {m.agentPlan.summary && (
-                                                <div className={`text-xs mt-1 ${theme.label}`}>{m.agentPlan.summary}</div>
-                                            )}
-                                            <div className={`text-xs mt-1 ${theme.label}`}>
-                                                Approve this plan first, then start Step 1 (scaffold the Workflow task tree).
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div className="flex flex-col">
-                                        {m.agentPlan.steps.map((step, si) => {
-                                            const cur = m.agentPlan!.currentStepIndex;
-                                            const done = step.index < cur;
-                                            const current = step.index === cur;
-                                            const kind = (step.kind || '').toLowerCase();
-                                            const icon = kind === 'return'
-                                                ? 'fa-solid fa-rotate-left'
-                                                : kind === 'finish'
-                                                    ? 'fa-solid fa-flag-checkered'
-                                                    : 'fa-solid fa-arrow-right';
-                                            return (
-                                                <div key={`${step.index}-${step.title}`} className="flex flex-col">
-                                                    <div
-                                                        className={`rounded-[6px] border px-2.5 py-2 ${regionBorder} ${
-                                                            current
-                                                                ? theme.button_default
-                                                                : theme.mainContentSection
-                                                        }`}
-                                                    >
-                                                        <div className="flex items-start gap-2">
-                                                            <div className={`text-xs font-medium shrink-0 w-12 ${current ? t('text_default') : theme.label}`}>
-                                                                Step {si + 1}
-                                                            </div>
-                                                            <div className="min-w-0 w-1 flex-auto">
-                                                                <div className={`text-sm flex items-center gap-1.5 ${t('text_default')}`}>
-                                                                    <i className={`${icon} text-xs opacity-70`} aria-hidden />
-                                                                    <span>{step.title}</span>
-                                                                    {done && (
-                                                                        <span className={`text-xs ${theme.label}`}>Done</span>
-                                                                    )}
-                                                                    {current && (
-                                                                        <span className={`text-xs ${theme.label}`}>Current</span>
-                                                                    )}
-                                                                </div>
-                                                                {(step.workflowName || step.workflowKey) && (
-                                                                    <div className={`text-xs mt-0.5 ${theme.label}`}>
-                                                                        Workflow: {step.workflowName || step.workflowKey}
-                                                                        {step.workflowName && step.workflowKey
-                                                                            ? ` (${step.workflowKey})`
-                                                                            : ''}
-                                                                    </div>
-                                                                )}
-                                                                {step.taskName && (
-                                                                    <div className={`text-xs mt-0.5 ${theme.label}`}>
-                                                                        Workflow task: {step.taskName}
-                                                                        {step.taskKey ? ` (${step.taskKey})` : ''}
-                                                                    </div>
-                                                                )}
-                                                                {step.repeatFor && (
-                                                                    <div className={`text-xs mt-0.5 ${theme.label}`}>
-                                                                        Repeat for: {step.repeatFor}
-                                                                    </div>
-                                                                )}
-                                                                {(step.ownerName || step.detail) && (
-                                                                    <div className={`text-xs mt-0.5 ${theme.label}`}>
-                                                                        {step.ownerName || step.detail}
-                                                                    </div>
-                                                                )}
-                                                                {step.ownerName && step.detail && (
-                                                                    <div className={`text-xs mt-0.5 ${theme.label}`}>{step.detail}</div>
-                                                                )}
-                                                                {step.doneWhen && (
-                                                                    <div className={`text-xs mt-0.5 ${theme.label}`}>
-                                                                        Done when: {step.doneWhen}
-                                                                    </div>
-                                                                )}
-                                                                {(step.subSteps?.length ?? 0) > 0 && (
-                                                                    <div className={`mt-1.5 ml-1 pl-2 border-l flex flex-col gap-1 ${regionBorder}`}>
-                                                                        {step.subSteps!.map((sub) => (
-                                                                            <div key={`${step.index}.${sub.index}-${sub.title}`} className="min-w-0">
-                                                                                <div className={`text-xs font-medium ${t('text_default')}`}>
-                                                                                    {si + 1}.{sub.index} {sub.title}
-                                                                                </div>
-                                                                                {sub.detail && (
-                                                                                    <div className={`text-[10px] mt-0.5 ${theme.label}`}>{sub.detail}</div>
-                                                                                )}
-                                                                                {sub.doneWhen && (
-                                                                                    <div className={`text-[10px] mt-0.5 ${theme.label}`}>
-                                                                                        Done when: {sub.doneWhen}
-                                                                                    </div>
-                                                                                )}
-                                                                            </div>
-                                                                        ))}
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                        </div>
+                            {hasAgentPlan && m.agentPlan && (() => {
+                                // Rail (+ Plan tab) is canonical — never paint a second full step tree in the transcript.
+                                const liveCur = railPlan?.currentStepIndex ?? m.agentPlan.currentStepIndex;
+                                const isFirstPlan = i === firstAgentPlanMsgIdx;
+                                const awaitingApprove = isFirstPlan && liveCur === 0;
+                                const pointer = formatAgentPlanPointer(m.agentPlan);
+                                const bodyAlreadyExplains = !!(split.body || '').trim();
+                                if (railPlan && !awaitingApprove) {
+                                    if (bodyAlreadyExplains) return null;
+                                    return (
+                                        <button
+                                            type="button"
+                                            className={`w-full max-w-xl text-left rounded-[6px] border px-2.5 py-1.5 text-xs ${theme.mainContentSection} ${regionBorder}`}
+                                            title="Full plan is in the Plan rail / Plan tab (read-only)"
+                                            onClick={() => { if (dockCompact) openPlanTab(); }}
+                                        >
+                                            <span className={`font-medium ${t('text_default')}`}>Plan updated</span>
+                                            {pointer ? (
+                                                <span className={`ml-1 ${theme.label}`}>{pointer}</span>
+                                            ) : null}
+                                        </button>
+                                    );
+                                }
+                                if (railPlan && awaitingApprove) {
+                                    return (
+                                        <div className={`w-full max-w-xl rounded-[8px] border px-3 py-2.5 ${theme.mainContentSection} ${regionBorder}`}>
+                                            <div className="flex items-start gap-2">
+                                                <div className={`w-7 h-7 rounded-[4px] flex items-center justify-center shrink-0 ${theme.button_default}`}>
+                                                    <i className="fa-solid fa-diagram-project" aria-hidden />
+                                                </div>
+                                                <div className="min-w-0 w-1 flex-auto">
+                                                    <div className={`text-xs font-medium ${t('text_default')}`}>Agent plan</div>
+                                                    <div className={`text-sm mt-0.5 ${t('text_default')}`}>{m.agentPlan.title}</div>
+                                                    {m.agentPlan.summary && (
+                                                        <div className={`text-xs mt-1 ${theme.label}`}>{m.agentPlan.summary}</div>
+                                                    )}
+                                                    <div className={`text-xs mt-1 ${theme.label}`}>
+                                                        Approve this plan in chat, then Step 1 starts (Create Automation + placeholder tasks). Full steps stay in the Plan rail / Plan tab.
                                                     </div>
-                                                    {si < m.agentPlan!.steps.length - 1 && (
-                                                        <div className={`flex justify-center py-0.5 ${theme.label}`} aria-hidden>
-                                                            <i className="fa-solid fa-chevron-down text-[10px]" />
-                                                        </div>
+                                                    {dockCompact && (
+                                                        <button
+                                                            type="button"
+                                                            className={`mt-2 px-2 py-1 text-xs rounded-[4px] ${theme.button_default}`}
+                                                            onClick={openPlanTab}
+                                                        >
+                                                            View full plan
+                                                        </button>
                                                     )}
                                                 </div>
-                                            );
-                                        })}
+                                            </div>
+                                        </div>
+                                    );
+                                }
+                                // Fallback when rail is not mounted yet: keep a compact title/summary only (no step tree).
+                                return (
+                                    <div className={`w-full max-w-xl rounded-[8px] border px-3 py-2.5 ${theme.mainContentSection} ${regionBorder}`}>
+                                        <div className={`text-xs font-medium ${t('text_default')}`}>Agent plan</div>
+                                        <div className={`text-sm mt-0.5 ${t('text_default')}`}>{m.agentPlan.title}</div>
+                                        {m.agentPlan.summary && (
+                                            <div className={`text-xs mt-1 ${theme.label}`}>{m.agentPlan.summary}</div>
+                                        )}
+                                        {pointer && (
+                                            <div className={`text-xs mt-1 ${theme.label}`}>{pointer}</div>
+                                        )}
                                     </div>
-                                </div>
-                            )}
+                                );
+                            })()}
                             {m.role === 'assistant' && ((m.handoffProposals?.length ?? 0) > 0 || !!m.handoff) && (
                                 <div className="w-full max-w-xl flex flex-col gap-2">
                                     {(m.handoffProposals ?? []).slice().sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).map(s => {
@@ -4283,6 +4356,16 @@ const SharedAgentChat: React.FC<Props> = ({
                                 >
                                     Chat
                                 </button>
+                                {railPlan && (
+                                    <button
+                                        type="button"
+                                        className={`px-2 py-1 text-xs rounded-[4px] ${dockTabCls(dockSection === 'plan')}`}
+                                        onClick={() => setDockSection('plan')}
+                                        title="Full agent plan (read-only)"
+                                    >
+                                        Plan
+                                    </button>
+                                )}
                                 <button
                                     type="button"
                                     className={`px-2 py-1 text-xs rounded-[4px] ${dockTabCls(dockSection === 'tools')}${isRunning ? ' animate-pulse' : ''}`}
@@ -4378,7 +4461,17 @@ const SharedAgentChat: React.FC<Props> = ({
                     </div>
                     )}
 
-                    {rightTab === 'result' && openRender && !dockCompact ? (
+                    {dockSection === 'plan' && railPlan ? (
+                        <div className="w-full h-1 flex-auto overflow-y-auto min-h-0 p-1">
+                            <AgentPlanRail
+                                plan={railPlan}
+                                forceExpanded
+                                showResume={showTrunkResume}
+                                resumeBusy={resumeBusy}
+                                onResume={handleResumeTrunk}
+                            />
+                        </div>
+                    ) : rightTab === 'result' && openRender && !dockCompact ? (
                         <div className="w-full h-1 flex-auto overflow-hidden min-w-0 min-h-0 max-w-full p-2 box-border">
                             <ResultChrome
                                 event={openRender}

@@ -86,7 +86,7 @@ type Block =
     | { type: 'h'; level: number; text: string }
     | { type: 'hr' }
     | { type: 'ul'; items: string[] }
-    | { type: 'ol'; items: string[] }
+    | { type: 'ol'; items: string[]; start?: number }
     | { type: 'table'; headers: string[]; rows: string[][] }
     | { type: 'pre'; text: string };
 
@@ -157,14 +157,16 @@ const parseBlocks = (md: string): Block[] => {
             continue;
         }
 
-        // ordered list
+        // ordered list — keep source start so a break (detail line) does not reset every block to "1."
         if (/^\s*\d+\.\s+/.test(line)) {
+            const startMatch = line.match(/^\s*(\d+)\.\s+/);
+            const start = Math.max(1, Number(startMatch?.[1] || 1));
             const items: string[] = [];
             while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
                 items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
                 i++;
             }
-            blocks.push({ type: 'ol', items });
+            blocks.push({ type: 'ol', items, start });
             continue;
         }
 
@@ -308,6 +310,7 @@ export const AgentMarkdown: React.FC<{
                     return (
                         <ol
                             key={idx}
+                            start={b.start && b.start > 1 ? b.start : undefined}
                             className={`${isDoc ? 'mb-2 space-y-1' : 'mb-2 space-y-1'} pl-4 list-decimal ${theme.label}`}
                         >
                             {b.items.map((it, j) => (

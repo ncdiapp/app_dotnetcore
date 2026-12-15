@@ -123,7 +123,7 @@ const MyApplicationEditor: React.FC = () => {
   /** Agent Chat dock width (px); drag divider between main area and dock. */
   const AGENT_DOCK_DEFAULT = 360;
   const AGENT_DOCK_MIN = 280;
-  const AGENT_DOCK_MAX = 720;
+  const AGENT_DOCK_MAX = 1080;
   const [agentDockWidthPx, setAgentDockWidthPx] = useState(AGENT_DOCK_DEFAULT);
   const contentDockSplitRef = useRef<HTMLDivElement | null>(null);
   const agentDockResizeDragRef = useRef(false);

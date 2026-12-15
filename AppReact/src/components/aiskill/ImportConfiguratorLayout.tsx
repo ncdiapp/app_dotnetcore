@@ -10,7 +10,7 @@ import ImportConfiguratorDock, { ImportHostContext } from './ImportConfiguratorD
 
 const CONFIG_DOCK_DEFAULT = 360;
 const CONFIG_DOCK_MIN = 280;
-const CONFIG_DOCK_MAX = 720;
+const CONFIG_DOCK_MAX = 1080;
 
 export type ImportConfiguratorLayoutProps = {
   scope: string;

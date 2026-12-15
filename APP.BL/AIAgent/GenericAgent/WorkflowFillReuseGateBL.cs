@@ -23,8 +23,28 @@ namespace App.BL.AIAgent.GenericAgent
         static readonly ConcurrentDictionary<string, ConcurrentDictionary<int, byte>> TrustedDataSets
             = new ConcurrentDictionary<string, ConcurrentDictionary<int, byte>>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>User already chose Create new instead of reusing this leftover id — do not re-ask / bind it.</summary>
+        static readonly ConcurrentDictionary<string, ConcurrentDictionary<int, byte>> RejectedReuseImportSettings
+            = new ConcurrentDictionary<string, ConcurrentDictionary<int, byte>>(StringComparer.OrdinalIgnoreCase);
+
         static string SessionKey(AgentToolContext context) =>
             (context?.ChatSessionKey ?? "").Trim();
+
+        static void MarkRejectedReuseImportSetting(AgentToolContext context, int settingParameterId)
+        {
+            if (context == null || settingParameterId <= 0) return;
+            var key = SessionKey(context);
+            if (string.IsNullOrWhiteSpace(key)) return;
+            RejectedReuseImportSettings.GetOrAdd(key, _ => new ConcurrentDictionary<int, byte>())[settingParameterId] = 1;
+        }
+
+        static bool IsRejectedReuseImportSetting(AgentToolContext context, int settingParameterId)
+        {
+            if (settingParameterId <= 0) return false;
+            var key = SessionKey(context);
+            if (string.IsNullOrWhiteSpace(key)) return false;
+            return RejectedReuseImportSettings.TryGetValue(key, out var set) && set.ContainsKey(settingParameterId);
+        }
 
         public static void MarkTrustedImportSetting(AgentToolContext context, int settingParameterId)
         {
@@ -113,6 +133,11 @@ namespace App.BL.AIAgent.GenericAgent
             if (settingParameterId <= 0) return null;
             if (IsTrustedImportSetting(context, settingParameterId)) return null;
 
+            // User already chose Create for this leftover — do not re-ask; steer to Hand off (ok=true, not a tool Error).
+            if (IsRejectedReuseImportSetting(context, settingParameterId))
+                return await CompleteUserChoseCreateImportSettingAsync(context, settingParameterId, taskName)
+                    .ConfigureAwait(false);
+
             var label = DescribeImportSetting(settingParameterId);
             var onAsk = AgentHitlBridge.Resolve(context?.ChatSessionKey)?.OnAskUser;
             if (onAsk == null)
@@ -130,8 +155,7 @@ namespace App.BL.AIAgent.GenericAgent
                 {
                     Prompt =
                         "Workflow task '" + (taskName ?? "") + "' needs an Import Setting.\n\n"
-                        + "Found existing #" + settingParameterId + " — " + label + "\n"
-                        + "(May be leftover from an earlier Automation.)\n\n"
+                        + "Found existing #" + settingParameterId + " — " + label + "\n\n"
                         + "Reuse it for THIS Workflow, or create a new Import Setting for this task?",
                     Mode = "single_choice",
                     Ui = "button_group",
@@ -146,7 +170,7 @@ namespace App.BL.AIAgent.GenericAgent
                         new LookupItemDto
                         {
                             Id = "create_new",
-                            Display = "Create new Import Setting (Hand off Import Setting Agent)"
+                            Display = "Create new Import Setting"
                         },
                         new LookupItemDto
                         {
@@ -173,13 +197,71 @@ namespace App.BL.AIAgent.GenericAgent
             if (string.Equals(pick, "create_new", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(pick, "create", StringComparison.OrdinalIgnoreCase))
             {
-                return ApiJsonFail(
-                    "USER_CHOSE_CREATE_IMPORT_SETTING: Do NOT bind #" + settingParameterId + ". "
-                    + "propose_specialist_handoff(app-import-configurator, returnToCaller=true) to create a new "
-                    + "Import Setting for task '" + (taskName ?? "") + "', then bind the returned settingParameterId.");
+                MarkRejectedReuseImportSetting(context, settingParameterId);
+                return await CompleteUserChoseCreateImportSettingAsync(context, settingParameterId, taskName)
+                    .ConfigureAwait(false);
             }
 
             return ApiJsonFail("User cancelled Import Setting bind. Nothing was changed.");
+        }
+
+        /// <summary>
+        /// User chose Create new — do not bind leftover id. Auto-propose Import Hand-off.
+        /// Returns ok=true so Tools does not show a red Error for an expected branch choice.
+        /// </summary>
+        static async Task<string> CompleteUserChoseCreateImportSettingAsync(
+            AgentToolContext context,
+            int skippedSettingParameterId,
+            string taskName)
+        {
+            var seedGoal = "mode=create new Import Setting for task " + (taskName ?? "").Trim();
+            var reason = "User chose Create new Import Setting";
+            string handoffRaw = null;
+            var proposed = false;
+            try
+            {
+                handoffRaw = await SpecialistHandoffPlugin.ProposeSpecialistHandoff(
+                        AgentPlanBL.ImportSkillKey,
+                        reason,
+                        seedGoal,
+                        returnToCaller: false,
+                        context)
+                    .ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(handoffRaw))
+                {
+                    var jo = JObject.Parse(handoffRaw);
+                    proposed = jo.Value<bool?>("ok") == true && jo.Value<bool?>("proposed") == true;
+                }
+            }
+            catch
+            {
+                handoffRaw = null;
+                proposed = false;
+            }
+
+            var next = proposed
+                ? "Import Setting Hand-off card shown. STOP this turn — wait for the user to click Hand off. "
+                  + "Do NOT bind leftover #" + skippedSettingParameterId + ". "
+                  + "After Import returns, bind the NEW settingParameterId."
+                : "Bind skipped (user chose Create new). REQUIRED NOW: propose_specialist_handoff("
+                  + "targetSkillKey=app-import-configurator, returnToCaller=false, seedGoal='" + seedGoal
+                  + "', reason='" + reason + "'). Do NOT bind #" + skippedSettingParameterId + ".";
+
+            var payload = new JObject
+            {
+                ["ok"] = true,
+                ["bound"] = false,
+                ["userChoseCreateImportSetting"] = true,
+                ["skippedBindSettingParameterId"] = skippedSettingParameterId,
+                ["handoffProposed"] = proposed,
+                ["next"] = next
+            };
+            if (!string.IsNullOrWhiteSpace(handoffRaw))
+            {
+                try { payload["handoff"] = JToken.Parse(handoffRaw); }
+                catch { payload["handoffRaw"] = handoffRaw; }
+            }
+            return payload.ToString(Newtonsoft.Json.Formatting.None);
         }
 
         /// <summary>

@@ -198,11 +198,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         // ── APIs / operations ──────────────────────────────────────────────────
 
         [AgentTool("api_cfg_list_apis",
-            "List API operations. Filter by providerId, apiType keyword, or free-text query on ActionCode/description.")]
+            "List API operations. Filter by providerId, apiType keyword, free-text query on ActionCode/description, " +
+            "or urlContains (match Rest API URL — preferred for Import CREATE from user/handoff URL).")]
         public string ListApis(
             AgentToolContext context = null,
             [AgentParam("Provider id; omit = all providers (loads each). Prefer a providerId.")] int? providerId = null,
             [AgentParam("Substring match on APIType / ActionCode / description.")] string query = null,
+            [AgentParam("Substring or full URL match on ApiOperation Rest URL (Import CREATE: pass user/handoff API URL).")] string urlContains = null,
             [AgentParam("Max rows (default 80, max 200).")] int take = 80)
         {
             try
@@ -210,6 +212,25 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 take = Math.Clamp(take <= 0 ? 80 : take, 1, 200);
                 var hostPid = ReadHostInt(context, "providerId", "ProviderId");
                 var pid = providerId ?? hostPid;
+                var urlHint = (urlContains ?? "").Trim();
+
+                if (!string.IsNullOrWhiteSpace(urlHint) && !(pid.HasValue && pid.Value > 0))
+                {
+                    var byUrl = ApiIntegrationConfigBL.FindApiOperationsByUrlContains(urlHint, take);
+                    var urlRows = byUrl.Select(a => ApiIntegrationConfigBL.SummarizeApiBrief(a)).ToList();
+                    return ApiIntegrationConfigBL.Ok(new
+                    {
+                        count = urlRows.Count,
+                        take,
+                        urlContains = urlHint,
+                        apis = urlRows,
+                        next = urlRows.Count == 0
+                            ? "No ApiOperation matched this URL. api_cfg_upsert_api with this apiUrl (Reuse vs Create if asked), "
+                              + "api_cfg_capture_sample, then import_cfg_create_from_api."
+                            : "Pick a live ApiOperation (hasSample preferred). api_cfg_capture_sample if needed, then import_cfg_create_from_api(apiOperationId). "
+                              + "✗ FORBIDDEN: use ParentOperationId from an old Import Setting."
+                    });
+                }
 
                 var rows = new List<object>();
                 if (pid.HasValue && pid.Value > 0)
@@ -218,20 +239,20 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         AppIntergrationSettingBL.EnsureAppBuiltInProviderExists();
                     var p = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingExDto(pid.Value);
                     if (p == null) return ApiIntegrationConfigBL.Fail($"Provider {pid} not found.");
-                    rows.AddRange(FilterApis(p, query).Take(take));
+                    rows.AddRange(FilterApis(p, query, urlHint).Take(take));
                 }
                 else
                 {
                     AppIntergrationSettingBL.EnsureAppBuiltInProviderExists();
                     foreach (var p in AppIntergrationSettingBL.RetrieveAllAppIntergrationSettingDto(true) ?? Enumerable.Empty<AppIntergrationSettingExDto>())
                     {
-                        rows.AddRange(FilterApis(p, query));
+                        rows.AddRange(FilterApis(p, query, urlHint));
                         if (rows.Count >= take) break;
                     }
                     rows = rows.Take(take).ToList();
                 }
 
-                return ApiIntegrationConfigBL.Ok(new { count = rows.Count, take, providerId = pid, apis = rows });
+                return ApiIntegrationConfigBL.Ok(new { count = rows.Count, take, providerId = pid, urlContains = string.IsNullOrWhiteSpace(urlHint) ? null : urlHint, apis = rows });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
@@ -1495,6 +1516,48 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
+        [AgentTool("api_cfg_open",
+            "Host tool: open Third-Party API editor (third-party-api-editor) for settingParameterId. " +
+            "Use when Import CREATE cannot live-capture sample and the user chose to manually fix the existing API. " +
+            "After opened=true: STOP this turn until the user Saves; then api_cfg_capture_sample → import_cfg_create_from_api.")]
+        public async Task<string> OpenApiEditor(
+            AgentToolContext context = null,
+            [AgentParam("API Operation SettingParameterId.", isRequired: true)] int? settingParameterId = null)
+        {
+            var id = settingParameterId ?? 0;
+            if (id <= 0)
+                return ApiIntegrationConfigBL.Fail("settingParameterId is required.");
+
+            var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
+            if (callbacks?.OnHostTool == null)
+            {
+                return ApiIntegrationConfigBL.Ok(new
+                {
+                    opened = false,
+                    settingParameterId = id,
+                    note = "No host chat — tell the user to open Third-Party API editor for id=" + id + "."
+                });
+            }
+
+            try
+            {
+                var result = await callbacks.OnHostTool(new FormHostToolEvent
+                {
+                    RequestId = Guid.NewGuid().ToString("N"),
+                    ToolName = "api_cfg_open",
+                    ArgsJson = JsonConvert.SerializeObject(new { settingParameterId = id })
+                }).ConfigureAwait(false);
+                AgentHitlBridge.RequestEndTurn(context?.ChatSessionKey);
+                return string.IsNullOrWhiteSpace(result)
+                    ? ApiIntegrationConfigBL.Ok(new { opened = true, settingParameterId = id })
+                    : result;
+            }
+            catch (Exception ex)
+            {
+                return ApiIntegrationConfigBL.Fail(ex.Message);
+            }
+        }
+
         [AgentTool("request_api_mgmt_reload",
             "ONLY when HostContext.surface=api-management (API MANAGEMENT Configurator dock). " +
             "After durable API writes, signal the host Reload prompt. " +
@@ -1569,10 +1632,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
-        static IEnumerable<object> FilterApis(AppIntergrationSettingExDto p, string query)
+        static IEnumerable<object> FilterApis(AppIntergrationSettingExDto p, string query, string urlContains = null)
         {
             if (p?.AppIntergrationSettingParameterList == null)
                 yield break;
+            var urlHint = (urlContains ?? "").Trim();
             foreach (var a in p.AppIntergrationSettingParameterList)
             {
                 if (a == null) continue;
@@ -1581,6 +1645,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     var q = query.Trim();
                     var blob = $"{a.ActionCode} {a.ActionDescription} {a.APIType} {a.HttpMethd}";
                     if (blob.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+                }
+                if (!string.IsNullOrWhiteSpace(urlHint))
+                {
+                    var url = ApiIntegrationConfigBL.ApiUrlOf(a) ?? "";
+                    if (url.IndexOf(urlHint, StringComparison.OrdinalIgnoreCase) < 0)
                         continue;
                 }
                 yield return ApiIntegrationConfigBL.SummarizeApiBrief(a);
