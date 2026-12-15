@@ -92,7 +92,21 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
 
                 var before = AgentPlanBL.GetCurrentStep(plan);
-                var advanced = AgentPlanBL.AdvanceToStepIndex(plan, target);
+                var allowJump = toStepIndex.HasValue && target > cur + 1;
+                if (!AgentPlanBL.TrySyncPlanPointer(
+                        plan,
+                        AgentPlanBL.PlanSyncReason.ModelAdvance,
+                        new AgentPlanBL.PlanSyncEvidence
+                        {
+                            ToStepIndex = target,
+                            AllowMultiStepJump = allowJump
+                        },
+                        out var advanced)
+                    || advanced == null)
+                {
+                    return Fail("Could not advance agent-plan Current (pointer unchanged).");
+                }
+
                 var content =
                     "Agent plan advanced by model decision. "
                     + "Reason: " + Trunc(why, 280)

@@ -27,8 +27,15 @@ namespace App.BL.AIAgent.GenericAgent
         static readonly ConcurrentDictionary<string, ConcurrentDictionary<int, byte>> RejectedReuseImportSettings
             = new ConcurrentDictionary<string, ConcurrentDictionary<int, byte>>(StringComparer.OrdinalIgnoreCase);
 
+        const string TrustImportKey = "importSettings";
+        const string TrustDataSetKey = "dataSets";
+        const string TrustRejectedImportKey = "rejectedImportSettings";
+
         static string SessionKey(AgentToolContext context) =>
             (context?.ChatSessionKey ?? "").Trim();
+
+        static int DataSourceId(AgentToolContext context) =>
+            context == null ? 0 : context.DataSourceId;
 
         static void MarkRejectedReuseImportSetting(AgentToolContext context, int settingParameterId)
         {
@@ -36,6 +43,7 @@ namespace App.BL.AIAgent.GenericAgent
             var key = SessionKey(context);
             if (string.IsNullOrWhiteSpace(key)) return;
             RejectedReuseImportSettings.GetOrAdd(key, _ => new ConcurrentDictionary<int, byte>())[settingParameterId] = 1;
+            PersistId(key, DataSourceId(context), TrustRejectedImportKey, settingParameterId);
         }
 
         static bool IsRejectedReuseImportSetting(AgentToolContext context, int settingParameterId)
@@ -43,22 +51,27 @@ namespace App.BL.AIAgent.GenericAgent
             if (settingParameterId <= 0) return false;
             var key = SessionKey(context);
             if (string.IsNullOrWhiteSpace(key)) return false;
-            return RejectedReuseImportSettings.TryGetValue(key, out var set) && set.ContainsKey(settingParameterId);
+            if (RejectedReuseImportSettings.TryGetValue(key, out var set) && set.ContainsKey(settingParameterId))
+                return true;
+            HydrateFromStore(key, DataSourceId(context));
+            return RejectedReuseImportSettings.TryGetValue(key, out set) && set.ContainsKey(settingParameterId);
         }
 
         public static void MarkTrustedImportSetting(AgentToolContext context, int settingParameterId)
         {
             if (context == null || settingParameterId <= 0) return;
-            var key = SessionKey(context);
-            if (string.IsNullOrWhiteSpace(key)) return;
-            TrustedImportSettings.GetOrAdd(key, _ => new ConcurrentDictionary<int, byte>())[settingParameterId] = 1;
+            MarkTrustedImportSetting(SessionKey(context), settingParameterId, DataSourceId(context));
         }
 
-        public static void MarkTrustedImportSetting(string chatSessionKey, int settingParameterId)
+        public static void MarkTrustedImportSetting(string chatSessionKey, int settingParameterId) =>
+            MarkTrustedImportSetting(chatSessionKey, settingParameterId, dataSourceId: 0);
+
+        public static void MarkTrustedImportSetting(string chatSessionKey, int settingParameterId, int dataSourceId)
         {
             var key = (chatSessionKey ?? "").Trim();
             if (string.IsNullOrWhiteSpace(key) || settingParameterId <= 0) return;
             TrustedImportSettings.GetOrAdd(key, _ => new ConcurrentDictionary<int, byte>())[settingParameterId] = 1;
+            PersistId(key, dataSourceId, TrustImportKey, settingParameterId);
         }
 
         public static void MarkTrustedDataSet(AgentToolContext context, int dataSetId)
@@ -67,6 +80,7 @@ namespace App.BL.AIAgent.GenericAgent
             var key = SessionKey(context);
             if (string.IsNullOrWhiteSpace(key)) return;
             TrustedDataSets.GetOrAdd(key, _ => new ConcurrentDictionary<int, byte>())[dataSetId] = 1;
+            PersistId(key, DataSourceId(context), TrustDataSetKey, dataSetId);
         }
 
         public static bool IsTrustedImportSetting(AgentToolContext context, int settingParameterId)
@@ -74,7 +88,10 @@ namespace App.BL.AIAgent.GenericAgent
             if (settingParameterId <= 0) return false;
             var key = SessionKey(context);
             if (string.IsNullOrWhiteSpace(key)) return false;
-            return TrustedImportSettings.TryGetValue(key, out var set) && set.ContainsKey(settingParameterId);
+            if (TrustedImportSettings.TryGetValue(key, out var set) && set.ContainsKey(settingParameterId))
+                return true;
+            HydrateFromStore(key, DataSourceId(context));
+            return TrustedImportSettings.TryGetValue(key, out set) && set.ContainsKey(settingParameterId);
         }
 
         public static bool IsTrustedDataSet(AgentToolContext context, int dataSetId)
@@ -82,7 +99,69 @@ namespace App.BL.AIAgent.GenericAgent
             if (dataSetId <= 0) return false;
             var key = SessionKey(context);
             if (string.IsNullOrWhiteSpace(key)) return false;
-            return TrustedDataSets.TryGetValue(key, out var set) && set.ContainsKey(dataSetId);
+            if (TrustedDataSets.TryGetValue(key, out var set) && set.ContainsKey(dataSetId))
+                return true;
+            HydrateFromStore(key, DataSourceId(context));
+            return TrustedDataSets.TryGetValue(key, out set) && set.ContainsKey(dataSetId);
+        }
+
+        static void PersistId(string sessionKey, int dataSourceId, string arrayKey, int id)
+        {
+            if (string.IsNullOrWhiteSpace(sessionKey) || id <= 0 || string.IsNullOrWhiteSpace(arrayKey))
+                return;
+            try
+            {
+                AppGenericAgentSessionBL.MergeSessionTrustJson(sessionKey, dataSourceId, trust =>
+                {
+                    if (trust == null) return;
+                    var arr = trust[arrayKey] as JArray ?? new JArray();
+                    var exists = false;
+                    foreach (var t in arr)
+                    {
+                        if (t != null && int.TryParse(t.ToString(), out var existing) && existing == id)
+                        {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists) arr.Add(id);
+                    trust[arrayKey] = arr;
+                });
+            }
+            catch
+            {
+                /* non-blocking — memory cache still holds the id for this process */
+            }
+        }
+
+        static void HydrateFromStore(string sessionKey, int dataSourceId)
+        {
+            if (string.IsNullOrWhiteSpace(sessionKey)) return;
+            try
+            {
+                var trust = AppGenericAgentSessionBL.LoadSessionTrustJson(sessionKey, dataSourceId);
+                if (trust == null || !trust.HasValues) return;
+                LoadIds(trust[TrustImportKey] as JArray,
+                    TrustedImportSettings.GetOrAdd(sessionKey, _ => new ConcurrentDictionary<int, byte>()));
+                LoadIds(trust[TrustDataSetKey] as JArray,
+                    TrustedDataSets.GetOrAdd(sessionKey, _ => new ConcurrentDictionary<int, byte>()));
+                LoadIds(trust[TrustRejectedImportKey] as JArray,
+                    RejectedReuseImportSettings.GetOrAdd(sessionKey, _ => new ConcurrentDictionary<int, byte>()));
+            }
+            catch
+            {
+                /* non-blocking */
+            }
+        }
+
+        static void LoadIds(JArray arr, ConcurrentDictionary<int, byte> into)
+        {
+            if (arr == null || into == null) return;
+            foreach (var t in arr)
+            {
+                if (t != null && int.TryParse(t.ToString(), out var id) && id > 0)
+                    into[id] = 1;
+            }
         }
 
         /// <summary>

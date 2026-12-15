@@ -44,7 +44,9 @@ IF COL_LENGTH('dbo.AppGenericAgentSession', 'AgentID') IS NOT NULL
         SELECT 1 FROM sys.columns
         WHERE object_id = OBJECT_ID(N'dbo.AppGenericAgentSession')
           AND name = N'AgentID' AND is_nullable = 0)
-    ALTER TABLE dbo.AppGenericAgentSession ALTER COLUMN AgentID INT NULL";
+    ALTER TABLE dbo.AppGenericAgentSession ALTER COLUMN AgentID INT NULL;
+IF COL_LENGTH('dbo.AppGenericAgentSession', 'TrustJson') IS NULL
+    ALTER TABLE dbo.AppGenericAgentSession ADD TrustJson NVARCHAR(MAX) NULL";
 
         public static string MakeFixedKey(string skillKey, int userId) =>
             $"{skillKey}:{userId}";
@@ -1158,6 +1160,74 @@ ELSE
             catch (Exception ex)
             {
                 NLog.LogManager.GetCurrentClassLogger().Error(ex, nameof(EnsureSchema));
+            }
+        }
+
+        /// <summary>
+        /// Load durable Fill-phase trust markers (Import Setting / DataSet ids) for a chat session.
+        /// Returns empty object when missing.
+        /// </summary>
+        public static JObject LoadSessionTrustJson(string sessionKey, int dataSourceId)
+        {
+            var key = (sessionKey ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(key)) return new JObject();
+            try
+            {
+                var fixture = Fixture(dataSourceId);
+                if (fixture == null) return new JObject();
+                EnsureSchema(fixture);
+                var sql = @"SELECT TrustJson FROM dbo.AppGenericAgentSession WHERE SessionKey=@K";
+                var table = fixture.RetriveDataTable(sql, new List<DbParameter>
+                {
+                    P(fixture, "@K", key)
+                });
+                if (table == null || table.Rows.Count == 0) return new JObject();
+                var raw = ColStr(table.Rows[0], "TrustJson");
+                if (string.IsNullOrWhiteSpace(raw)) return new JObject();
+                var parsed = JToken.Parse(raw) as JObject;
+                return parsed ?? new JObject();
+            }
+            catch (Exception ex)
+            {
+                NLog.LogManager.GetCurrentClassLogger().Warn(ex, nameof(LoadSessionTrustJson));
+                return new JObject();
+            }
+        }
+
+        /// <summary>
+        /// Persist Fill-phase trust markers. Merges via <paramref name="mutate"/> onto existing TrustJson.
+        /// No-op when the session row does not exist yet.
+        /// </summary>
+        public static bool MergeSessionTrustJson(string sessionKey, int dataSourceId, Action<JObject> mutate)
+        {
+            var key = (sessionKey ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(key) || mutate == null) return false;
+            try
+            {
+                var fixture = Fixture(dataSourceId);
+                if (fixture == null) return false;
+                EnsureSchema(fixture);
+
+                var current = LoadSessionTrustJson(key, dataSourceId) ?? new JObject();
+                mutate(current);
+                var json = current.ToString(Formatting.None);
+
+                var sql = @"
+IF EXISTS (SELECT 1 FROM dbo.AppGenericAgentSession WHERE SessionKey=@K)
+    UPDATE dbo.AppGenericAgentSession
+    SET TrustJson=@J, UpdatedAt=GETUTCDATE()
+    WHERE SessionKey=@K";
+                fixture.ExecuteNonQueryResult(sql, new List<DbParameter>
+                {
+                    P(fixture, "@K", key),
+                    P(fixture, "@J", json)
+                });
+                return true;
+            }
+            catch (Exception ex)
+            {
+                NLog.LogManager.GetCurrentClassLogger().Warn(ex, nameof(MergeSessionTrustJson));
+                return false;
             }
         }
 

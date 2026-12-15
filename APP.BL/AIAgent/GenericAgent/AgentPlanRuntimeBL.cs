@@ -35,6 +35,27 @@ namespace App.BL.AIAgent.GenericAgent
             public AgentPlan Plan { get; set; }
         }
 
+        /// <summary>What triggered <see cref="ResolveAndDriveNextAsync"/> — single orchestration entry.</summary>
+        public enum DriveTrigger
+        {
+            AfterImportBind = 1,
+            AfterScaffoldApply = 2,
+            ReconcileListLoop = 3,
+            RecoverOutgoingHandoff = 4,
+            ForceContinueAfterReturn = 5
+        }
+
+        /// <summary>Input for the unified plan driver.</summary>
+        public sealed class DriveRequest
+        {
+            public DriveTrigger Trigger { get; set; }
+            public int WorkflowTransactionId { get; set; }
+            public string ReturnedSkillKey { get; set; }
+            public IReadOnlyList<AppProjectWorkFlowActionExDto> Commands { get; set; }
+            public bool CreatedWorkflow { get; set; }
+            public string ReasonPrefix { get; set; }
+        }
+
         /// <summary>Pure resolve: what should the trunk do at Current after the pointer is already advanced.</summary>
         public static NextAction ResolveNextAction(AgentPlan plan)
         {
@@ -73,79 +94,92 @@ namespace App.BL.AIAgent.GenericAgent
             };
         }
 
-        /// <summary>Advance plan after a Specialist Return (Import / App Builder / …).</summary>
-        public static AgentPlan AdvanceAfterBranchReturn(AgentPlan plan, string completedBranchSkillKey) =>
-            AgentPlanBL.AdvanceAfterBranchReturn(plan, completedBranchSkillKey);
+        /// <summary>Advance plan after a Specialist Return (Import / App Builder / …) via SyncPlanPointer.</summary>
+        public static AgentPlan AdvanceAfterBranchReturn(AgentPlan plan, string completedBranchSkillKey)
+        {
+            if (!AgentPlanBL.TrySyncPlanPointer(
+                    plan,
+                    AgentPlanBL.PlanSyncReason.BranchReturn,
+                    new AgentPlanBL.PlanSyncEvidence { CompletedBranchSkillKey = completedBranchSkillKey },
+                    out var updated)
+                || updated == null)
+                return plan;
+            return updated;
+        }
 
         /// <summary>
-        /// After Import bind + FilePath: advance past Bind, persist/emit, then auto-propose Hand off
-        /// when Current is a Specialist — otherwise Finish or ContinueInPlace (plan-driven).
+        /// Unified next-step driver: sync pointer (when needed) then resolve Hand off / Finish / Continue.
+        /// Prefer this over calling recover / reconcile / force-continue paths separately.
         /// </summary>
-        public static async Task<JObject> AdvanceAfterImportBoundAsync(
+        public static async Task<JObject> ResolveAndDriveNextAsync(
             AgentToolContext context,
-            int workflowTransactionId)
+            DriveRequest request)
         {
             if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
                 return null;
+            request ??= new DriveRequest { Trigger = DriveTrigger.ForceContinueAfterReturn };
 
             try
             {
                 var skill = string.IsNullOrWhiteSpace(context.SkillKey)
                     ? AgentPlanBL.WorkflowSkillKey
                     : context.SkillKey.Trim();
+                var isWorkflow = string.Equals(skill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase);
+
+                // Recover / ForceContinue are Workflow-trunk only.
+                if ((request.Trigger == DriveTrigger.RecoverOutgoingHandoff
+                     || request.Trigger == DriveTrigger.ForceContinueAfterReturn)
+                    && !isWorkflow)
+                    return request.Trigger == DriveTrigger.RecoverOutgoingHandoff
+                        ? null
+                        : null;
+
                 var detail = AppGenericAgentSessionBL.LoadBySessionKey(
                     context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
                 var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
-                if (plan == null)
+                var tid = request.WorkflowTransactionId;
+                if (tid <= 0
+                    && (request.Trigger == DriveTrigger.ForceContinueAfterReturn
+                        || request.Trigger == DriveTrigger.RecoverOutgoingHandoff
+                        || request.Trigger == DriveTrigger.ReconcileListLoop))
                 {
-                    return new JObject
+                    try
                     {
-                        ["agentPlanAdvanced"] = false,
-                        ["agentPlanFinished"] = false,
-                        ["specialistHandoffProposed"] = false,
-                        ["nextAction"] = NextActionKind.NoPlan.ToString(),
-                        ["note"] = "No agent plan in session — bind done. Follow the user's remaining goals "
-                                   + "(finish, another Specialist, schedule, more Workflow tasks). "
-                                   + "Do NOT invent App Builder / Forms unless the user or plan asks."
-                    };
+                        Plugins.WorkflowConfigPlugin.TryResolveWorkflow(context, null, out tid, out _, out _);
+                    }
+                    catch { /* host may not bind a Workflow yet */ }
                 }
 
-                // Existing fully-bound Workflow must not mark Scaffold Done / skip create_workflow.
-                if (AgentPlanBL.IsCurrentStepScaffold(plan))
+                switch (request.Trigger)
                 {
-                    return new JObject
+                    case DriveTrigger.AfterImportBind:
+                        return await DriveAfterImportBindAsync(context, skill, plan, tid).ConfigureAwait(false);
+
+                    case DriveTrigger.AfterScaffoldApply:
+                        return await DriveAfterScaffoldApplyAsync(
+                            context, skill, plan, tid, request.Commands, request.CreatedWorkflow)
+                            .ConfigureAwait(false);
+
+                    case DriveTrigger.ReconcileListLoop:
+                        return await DriveReconcileListLoopAsync(context, skill, plan, tid, request.Commands)
+                            .ConfigureAwait(false);
+
+                    case DriveTrigger.RecoverOutgoingHandoff:
                     {
-                        ["agentPlanAdvanced"] = false,
-                        ["agentPlanFinished"] = false,
-                        ["specialistHandoffProposed"] = false,
-                        ["workflowOwnedNext"] = true,
-                        ["nextAction"] = NextActionKind.ContinueInPlace.ToString(),
-                        ["currentStepIndex"] = plan.CurrentStepIndex,
-                        ["note"] = "Agent-plan Current is still Create Automation + placeholder tasks. "
-                                   + "Do NOT treat an existing Workflow as shell-done. "
-                                   + "Call workflow_plan_configuration (create_workflow + add_task placeholders) first."
-                    };
+                        var recovered = await DriveRecoverOutgoingAsync(context, skill, plan, tid)
+                            .ConfigureAwait(false);
+                        // Legacy bool API reads specialistHandoffProposed; keep shape as JObject.
+                        return recovered;
+                    }
+
+                    case DriveTrigger.ForceContinueAfterReturn:
+                        return await DriveForceContinueAsync(
+                            context, skill, plan, tid, request.ReturnedSkillKey, request.ReasonPrefix)
+                            .ConfigureAwait(false);
+
+                    default:
+                        return null;
                 }
-
-                var advanced = AgentPlanBL.AdvancePastBindFilePathStep(plan);
-                await EmitAndPersistAsync(
-                    context,
-                    skill,
-                    advanced,
-                    "Agent plan updated after Import bind + FilePath"
-                    + (workflowTransactionId > 0 ? (" on Workflow " + workflowTransactionId) : "")
-                    + ". Decide next from evidence (plan-driven) — do not assume API Hand off.")
-                    .ConfigureAwait(false);
-
-                // LLM-driven: do NOT auto Hand off Current owner (Reuse Import Setting often
-                // already implies parent API — model must call agent_plan_advance or hand off).
-                return await ApplyNextActionAsync(
-                    context,
-                    advanced,
-                    workflowTransactionId,
-                    reasonPrefix: "Bind + FilePath (+ menu) done on Workflow " + workflowTransactionId,
-                    autoProposeHandoff: false)
-                    .ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -157,6 +191,263 @@ namespace App.BL.AIAgent.GenericAgent
                 };
             }
         }
+
+        static async Task<JObject> DriveAfterImportBindAsync(
+            AgentToolContext context, string skill, AgentPlan plan, int workflowTransactionId)
+        {
+            if (plan == null)
+            {
+                return new JObject
+                {
+                    ["agentPlanAdvanced"] = false,
+                    ["agentPlanFinished"] = false,
+                    ["specialistHandoffProposed"] = false,
+                    ["nextAction"] = NextActionKind.NoPlan.ToString(),
+                    ["note"] = "No agent plan in session — bind done. Follow the user's remaining goals "
+                               + "(finish, another Specialist, schedule, more Workflow tasks). "
+                               + "Do NOT invent App Builder / Forms unless the user or plan asks."
+                };
+            }
+
+            // Existing fully-bound Workflow must not mark Scaffold Done / skip create_workflow.
+            if (AgentPlanBL.IsCurrentStepScaffold(plan))
+            {
+                return new JObject
+                {
+                    ["agentPlanAdvanced"] = false,
+                    ["agentPlanFinished"] = false,
+                    ["specialistHandoffProposed"] = false,
+                    ["workflowOwnedNext"] = true,
+                    ["nextAction"] = NextActionKind.ContinueInPlace.ToString(),
+                    ["currentStepIndex"] = plan.CurrentStepIndex,
+                    ["note"] = "Agent-plan Current is still Create Automation + placeholder tasks. "
+                               + "Do NOT treat an existing Workflow as shell-done. "
+                               + "Call workflow_plan_configuration (create_workflow + add_task placeholders) first."
+                };
+            }
+
+            AgentPlan advanced = plan;
+            if (AgentPlanBL.TrySyncPlanPointer(
+                    plan,
+                    AgentPlanBL.PlanSyncReason.ImportBindComplete,
+                    null,
+                    out var synced)
+                && synced != null)
+            {
+                advanced = synced;
+                await EmitAndPersistAsync(
+                    context,
+                    skill,
+                    advanced,
+                    "Agent plan updated after Import bind + FilePath"
+                    + (workflowTransactionId > 0 ? (" on Workflow " + workflowTransactionId) : "")
+                    + ". Decide next from evidence (plan-driven) — do not assume API Hand off.")
+                    .ConfigureAwait(false);
+            }
+
+            // LLM-driven: do NOT auto Hand off Current owner (Reuse Import Setting often
+            // already implies parent API — model must call agent_plan_advance or hand off).
+            return await ApplyNextActionAsync(
+                context,
+                advanced,
+                workflowTransactionId,
+                reasonPrefix: "Bind + FilePath (+ menu) done on Workflow " + workflowTransactionId,
+                autoProposeHandoff: false)
+                .ConfigureAwait(false);
+        }
+
+        static async Task<JObject> DriveAfterScaffoldApplyAsync(
+            AgentToolContext context,
+            string skill,
+            AgentPlan plan,
+            int workflowTransactionId,
+            IReadOnlyList<AppProjectWorkFlowActionExDto> commands,
+            bool createdWorkflow)
+        {
+            if (workflowTransactionId <= 0) return null;
+            if (plan == null || !AgentPlanBL.IsCurrentStepScaffold(plan)) return null;
+
+            var cmds = commands?.ToList() ?? new List<AppProjectWorkFlowActionExDto>();
+            if (cmds.Count == 0)
+            {
+                var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(
+                    workflowTransactionId, null);
+                cmds = (dto?.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
+            }
+
+            _ = createdWorkflow;
+            var placeholderReady = cmds.Any(c =>
+                                           c != null
+                                           && (c.ActionType == WorkflowConfig.WorkflowContractCatalog.JsonImportActionType
+                                               || c.ActionType == WorkflowConfig.WorkflowContractCatalog.ExcelImportActionType
+                                               || c.ActionType == WorkflowConfig.WorkflowContractCatalog.MultiJsonImportActionType
+                                               || c.ActionType == WorkflowConfig.WorkflowContractCatalog.MultiExcelImportActionType
+                                               || c.ActionType == WorkflowConfig.WorkflowContractCatalog.RestApiImportActionType))
+                                   || cmds.Count > 1;
+            if (!placeholderReady)
+                return null;
+
+            if (!AgentPlanBL.TrySyncPlanPointer(
+                    plan,
+                    AgentPlanBL.PlanSyncReason.ScaffoldApplied,
+                    null,
+                    out var advanced)
+                || advanced == null)
+                return null;
+
+            await EmitAndPersistAsync(
+                context,
+                skill,
+                advanced,
+                "Agent plan advanced past Create Automation + placeholder tasks after Workflow "
+                + workflowTransactionId
+                + " placeholder task tree was applied. Continue the Current fill step.")
+                .ConfigureAwait(false);
+
+            return await ApplyNextActionAsync(
+                context,
+                advanced,
+                workflowTransactionId,
+                reasonPrefix: "Create Automation + placeholder tasks applied on Workflow " + workflowTransactionId,
+                autoProposeHandoff: false)
+                .ConfigureAwait(false);
+        }
+
+        static async Task<JObject> DriveReconcileListLoopAsync(
+            AgentToolContext context,
+            string skill,
+            AgentPlan plan,
+            int workflowTransactionId,
+            IReadOnlyList<AppProjectWorkFlowActionExDto> commands)
+        {
+            if (plan == null
+                || !string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowApiListLoopDetail,
+                    StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            var cmds = commands;
+            if (cmds == null || cmds.Count == 0)
+            {
+                if (workflowTransactionId <= 0) return null;
+                var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(
+                    workflowTransactionId, null);
+                cmds = (dto?.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
+            }
+
+            if (!AgentPlanBL.TrySyncPlanPointer(
+                    plan,
+                    AgentPlanBL.PlanSyncReason.ListLoopReconcile,
+                    new AgentPlanBL.PlanSyncEvidence { Commands = cmds },
+                    out var advanced)
+                || advanced == null)
+                return null;
+
+            await EmitAndPersistAsync(
+                context,
+                skill,
+                advanced,
+                "Agent plan advanced to match Workflow list→loop→detail progress"
+                + (workflowTransactionId > 0 ? (" on Workflow " + workflowTransactionId) : "")
+                + ".").ConfigureAwait(false);
+
+            // Reconcile must not auto Hand off — same LLM-decide policy as bind/scaffold.
+            return await ApplyNextActionAsync(
+                context,
+                advanced,
+                workflowTransactionId,
+                reasonPrefix: "List→loop→detail Workflow already matches later plan steps",
+                autoProposeHandoff: false)
+                .ConfigureAwait(false);
+        }
+
+        static async Task<JObject> DriveRecoverOutgoingAsync(
+            AgentToolContext context, string skill, AgentPlan plan, int workflowTransactionId)
+        {
+            if (plan == null || !AgentPlanBL.TryGetOutgoingSpecialist(plan, out var nextSkill, out var step))
+                return null;
+
+            if (AgentPlanBL.IsCurrentStepScaffold(plan))
+                return null;
+
+            if (string.Equals(nextSkill, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                || ImportConfigConstants.IsImportConfigKey(nextSkill))
+                return null;
+
+            if (IsApiProviderSkill(nextSkill))
+                return null;
+
+            AppTransactionExDto wfDto = null;
+            try
+            {
+                Plugins.WorkflowConfigPlugin.TryResolveWorkflow(
+                    context, null, out workflowTransactionId, out wfDto, out _);
+            }
+            catch { /* host may not have a Workflow yet */ }
+
+            if (workflowTransactionId <= 0
+                || !SpecialistHandoffPlugin.WorkflowHasPlaceholderTaskShellForRecover(wfDto))
+                return null;
+
+            return await ApplyNextActionAsync(
+                context,
+                plan,
+                workflowTransactionId,
+                reasonPrefix: "Plan Current is already '"
+                              + (string.IsNullOrWhiteSpace(step?.Title) ? nextSkill : step.Title.Trim())
+                              + "' — recovering Hand-off card",
+                autoProposeHandoff: true)
+                .ConfigureAwait(false);
+        }
+
+        static async Task<JObject> DriveForceContinueAsync(
+            AgentToolContext context,
+            string skill,
+            AgentPlan plan,
+            int workflowTransactionId,
+            string returnedSkillKey,
+            string reasonPrefix)
+        {
+            if (plan == null)
+            {
+                return new JObject
+                {
+                    ["agentPlanAdvanced"] = false,
+                    ["agentPlanFinished"] = false,
+                    ["specialistHandoffProposed"] = false,
+                    ["workflowOwnedNext"] = true,
+                    ["nextAction"] = NextActionKind.ContinueInPlace.ToString(),
+                    ["note"] = "No agent plan — continue Workflow trunk from the Returned-from outcomes."
+                };
+            }
+
+            var prefix = !string.IsNullOrWhiteSpace(reasonPrefix)
+                ? reasonPrefix.Trim()
+                : (string.IsNullOrWhiteSpace(returnedSkillKey)
+                    ? "Returned from Specialist — force plan-driven continue"
+                    : ("Returned from " + returnedSkillKey.Trim() + " — force plan-driven continue"));
+
+            return await ApplyNextActionAsync(
+                context,
+                plan,
+                workflowTransactionId,
+                reasonPrefix: prefix,
+                autoProposeHandoff: true)
+                .ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// After Import bind + FilePath: advance past Bind, persist/emit, then resolve next action.
+        /// </summary>
+        public static Task<JObject> AdvanceAfterImportBoundAsync(
+            AgentToolContext context,
+            int workflowTransactionId) =>
+            ResolveAndDriveNextAsync(
+                context,
+                new DriveRequest
+                {
+                    Trigger = DriveTrigger.AfterImportBind,
+                    WorkflowTransactionId = workflowTransactionId
+                });
 
         /// <summary>
         /// Given an already-advanced plan, resolve next action and optionally propose Specialist Hand off.
@@ -575,30 +866,14 @@ namespace App.BL.AIAgent.GenericAgent
         /// </summary>
         public static AgentPlan ClampImportReturnAwayFromPrematureDone(AgentPlan plan, bool bindStillNeeded)
         {
-            if (plan?.Steps == null || plan.Steps.Count == 0 || !bindStillNeeded)
+            if (!AgentPlanBL.TrySyncPlanPointer(
+                    plan,
+                    AgentPlanBL.PlanSyncReason.ClampPrematureDone,
+                    new AgentPlanBL.PlanSyncEvidence { BindStillNeeded = bindStillNeeded },
+                    out var updated)
+                || updated == null)
                 return plan;
-            if (!AgentPlanBL.IsPlanCompleteOrFinish(plan))
-                return plan;
-
-            var lastWork = -1;
-            for (var i = 0; i < plan.Steps.Count; i++)
-            {
-                var s = plan.Steps[i];
-                if (s == null) continue;
-                if (string.Equals(s.Kind, "finish", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if (string.IsNullOrWhiteSpace(s.OwnerSkillKey)
-                    && ((s.Title ?? "").IndexOf("Done", StringComparison.OrdinalIgnoreCase) >= 0
-                        || string.Equals(s.Kind, "done", StringComparison.OrdinalIgnoreCase)))
-                    continue;
-                lastWork = i;
-            }
-            if (lastWork < 0) return plan;
-            if (Math.Max(0, plan.CurrentStepIndex) <= lastWork) return plan;
-            var clone = AgentPlanBL.Clone(plan) ?? plan;
-            clone.CurrentStepIndex = lastWork;
-            AgentPlanBL.ResetSubStepForCurrent(clone);
-            return clone;
+            return updated;
         }
 
         /// <summary>Emit agent_plan step event + persist assistant message with agentPlan JSON.</summary>
@@ -659,208 +934,48 @@ namespace App.BL.AIAgent.GenericAgent
         /// </summary>
         public static async Task<bool> TryRecoverOutgoingSpecialistHandoffAsync(AgentToolContext context)
         {
-            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
-                return false;
-
-            try
-            {
-                var skill = string.IsNullOrWhiteSpace(context.SkillKey)
-                    ? AgentPlanBL.WorkflowSkillKey
-                    : context.SkillKey.Trim();
-                if (!string.Equals(skill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
-                    return false;
-
-                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
-                    context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
-                var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
-                if (plan == null || !AgentPlanBL.TryGetOutgoingSpecialist(plan, out var nextSkill, out var step))
-                    return false;
-
-                // Still on Scaffold — never recover a leaf Hand-off; trunk must create_workflow + add_task first.
-                if (AgentPlanBL.IsCurrentStepScaffold(plan))
-                    return false;
-
-                // Import Setting Current is opened by the live-import trunk itself — don't steal that turn.
-                if (string.Equals(nextSkill, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
-                    || ImportConfigConstants.IsImportConfigKey(nextSkill))
-                    return false;
-
-                // API Provider: never auto-recover Hand off — Reuse Import Setting often means API
-                // is already done; LLM must agent_plan_advance or propose Hand off from evidence.
-                if (IsApiProviderSkill(nextSkill))
-                    return false;
-
-                int tid = 0;
-                AppTransactionExDto wfDto = null;
-                try
-                {
-                    Plugins.WorkflowConfigPlugin.TryResolveWorkflow(context, null, out tid, out wfDto, out _);
-                }
-                catch { /* host may not have a Workflow yet */ }
-
-                // No placeholder task tree yet — do not auto-propose API/Forms Hand-off after Approve.
-                if (tid <= 0 || !SpecialistHandoffPlugin.WorkflowHasPlaceholderTaskShellForRecover(wfDto))
-                    return false;
-
-                var result = await ApplyNextActionAsync(
-                    context,
-                    plan,
-                    tid,
-                    reasonPrefix: "Plan Current is already '"
-                                  + (string.IsNullOrWhiteSpace(step?.Title) ? nextSkill : step.Title.Trim())
-                                  + "' — recovering Hand-off card").ConfigureAwait(false);
-
-                return result != null && result.Value<bool?>("specialistHandoffProposed") == true;
-            }
-            catch
-            {
-                return false;
-            }
+            var result = await ResolveAndDriveNextAsync(
+                context,
+                new DriveRequest { Trigger = DriveTrigger.RecoverOutgoingHandoff })
+                .ConfigureAwait(false);
+            return result != null && result.Value<bool?>("specialistHandoffProposed") == true;
         }
 
         /// <summary>
         /// After workflow_apply of create_workflow / placeholder add_task: advance Current past Scaffold
         /// when THIS Workflow now has a placeholder task tree. Does not run for empty/root-only trees.
         /// </summary>
-        public static async Task<JObject> TryAdvancePastScaffoldAfterApplyAsync(
+        public static Task<JObject> TryAdvancePastScaffoldAfterApplyAsync(
             AgentToolContext context,
             int workflowTransactionId,
             IReadOnlyList<AppProjectWorkFlowActionExDto> commands,
-            bool createdWorkflow)
-        {
-            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
-                return null;
-            if (workflowTransactionId <= 0) return null;
-
-            try
-            {
-                var skill = string.IsNullOrWhiteSpace(context.SkillKey)
-                    ? AgentPlanBL.WorkflowSkillKey
-                    : context.SkillKey.Trim();
-                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
-                    context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
-                var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
-                if (plan == null || !AgentPlanBL.IsCurrentStepScaffold(plan))
-                    return null;
-
-                var cmds = commands?.ToList() ?? new List<AppProjectWorkFlowActionExDto>();
-                if (cmds.Count == 0)
+            bool createdWorkflow) =>
+            ResolveAndDriveNextAsync(
+                context,
+                new DriveRequest
                 {
-                    var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(
-                        workflowTransactionId, null);
-                    cmds = (dto?.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
-                }
-
-                // Placeholder tree = Import-type task(s) and/or more than root Composition alone.
-                // createdWorkflow with only root is not enough — wait until add_task lands.
-                _ = createdWorkflow;
-                var placeholderReady = cmds.Any(c =>
-                                               c != null
-                                               && (c.ActionType == WorkflowConfig.WorkflowContractCatalog.JsonImportActionType
-                                                   || c.ActionType == WorkflowConfig.WorkflowContractCatalog.ExcelImportActionType
-                                                   || c.ActionType == WorkflowConfig.WorkflowContractCatalog.MultiJsonImportActionType
-                                                   || c.ActionType == WorkflowConfig.WorkflowContractCatalog.MultiExcelImportActionType
-                                                   || c.ActionType == WorkflowConfig.WorkflowContractCatalog.RestApiImportActionType))
-                                       || cmds.Count > 1;
-                if (!placeholderReady)
-                    return null;
-
-                var advanced = AgentPlanBL.AdvancePastScaffoldStep(plan);
-                await EmitAndPersistAsync(
-                    context,
-                    skill,
-                    advanced,
-                    "Agent plan advanced past Create Automation + placeholder tasks after Workflow "
-                    + workflowTransactionId
-                    + " placeholder task tree was applied. Continue the Current fill step.")
-                    .ConfigureAwait(false);
-
-                // After shell: let the LLM fill/reuse — do NOT auto Hand off API/Import.
-                return await ApplyNextActionAsync(
-                    context,
-                    advanced,
-                    workflowTransactionId,
-                    reasonPrefix: "Create Automation + placeholder tasks applied on Workflow " + workflowTransactionId,
-                    autoProposeHandoff: false)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                return new JObject
-                {
-                    ["error"] = ex.Message,
-                    ["agentPlanAdvanced"] = false
-                };
-            }
-        }
+                    Trigger = DriveTrigger.AfterScaffoldApply,
+                    WorkflowTransactionId = workflowTransactionId,
+                    Commands = commands,
+                    CreatedWorkflow = createdWorkflow
+                });
 
         /// <summary>
         /// After Workflow writes for list→loop→detail: move Steps Current to match the real tree
         /// (so chat does not stay on "Prepare detail" when Automation is already built).
         /// </summary>
-        public static async Task<JObject> ReconcileApiListLoopDetailAsync(
+        public static Task<JObject> ReconcileApiListLoopDetailAsync(
             AgentToolContext context,
             int workflowTransactionId,
-            IReadOnlyList<AppProjectWorkFlowActionExDto> commands = null)
-        {
-            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
-                return null;
-
-            try
-            {
-                var skill = string.IsNullOrWhiteSpace(context.SkillKey)
-                    ? AgentPlanBL.WorkflowSkillKey
-                    : context.SkillKey.Trim();
-                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
-                    context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
-                var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
-                if (plan == null
-                    || !string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowApiListLoopDetail,
-                        StringComparison.OrdinalIgnoreCase))
-                    return null;
-
-                var cmds = commands;
-                if (cmds == null || cmds.Count == 0)
+            IReadOnlyList<AppProjectWorkFlowActionExDto> commands = null) =>
+            ResolveAndDriveNextAsync(
+                context,
+                new DriveRequest
                 {
-                    if (workflowTransactionId <= 0)
-                    {
-                        Plugins.WorkflowConfigPlugin.TryResolveWorkflow(
-                            context, null, out workflowTransactionId, out _, out _);
-                    }
-                    if (workflowTransactionId <= 0) return null;
-                    var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(
-                        workflowTransactionId, null);
-                    cmds = (dto?.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
-                }
-
-                var suggested = AgentPlanBL.SuggestApiListLoopDetailCurrentIndex(plan, cmds);
-                if (suggested == null) return null;
-
-                var advanced = AgentPlanBL.AdvanceToStepIndex(plan, suggested.Value);
-                await EmitAndPersistAsync(
-                    context,
-                    skill,
-                    advanced,
-                    "Agent plan advanced to match Workflow list→loop→detail progress"
-                    + (workflowTransactionId > 0 ? (" on Workflow " + workflowTransactionId) : "")
-                    + ".").ConfigureAwait(false);
-
-                return await ApplyNextActionAsync(
-                    context,
-                    advanced,
-                    workflowTransactionId,
-                    reasonPrefix: "List→loop→detail Workflow already matches later plan steps")
-                    .ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                return new JObject
-                {
-                    ["error"] = ex.Message,
-                    ["agentPlanAdvanced"] = false
-                };
-            }
-        }
+                    Trigger = DriveTrigger.ReconcileListLoop,
+                    WorkflowTransactionId = workflowTransactionId,
+                    Commands = commands
+                });
 
         /// <summary>
         /// After Return (or auto-continue of a Returned-from turn): resolve plan Current and
@@ -869,69 +984,18 @@ namespace App.BL.AIAgent.GenericAgent
         /// Returns null when there is nothing to force (ContinueInPlace / NoPlan — caller injects hard rules).
         /// When non-null with specialistHandoffProposed or agentPlanFinished, the engine should STOP.
         /// </summary>
-        public static async Task<JObject> TryForceContinueAfterReturnAsync(
+        public static Task<JObject> TryForceContinueAfterReturnAsync(
             AgentToolContext context,
             int workflowTransactionId = 0,
-            string returnedSkillKey = null)
-        {
-            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
-                return null;
-
-            try
-            {
-                var skill = string.IsNullOrWhiteSpace(context.SkillKey)
-                    ? AgentPlanBL.WorkflowSkillKey
-                    : context.SkillKey.Trim();
-                if (!string.Equals(skill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
-                    return null;
-
-                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
-                    context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
-                var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
-                if (plan == null)
+            string returnedSkillKey = null) =>
+            ResolveAndDriveNextAsync(
+                context,
+                new DriveRequest
                 {
-                    return new JObject
-                    {
-                        ["agentPlanAdvanced"] = false,
-                        ["agentPlanFinished"] = false,
-                        ["specialistHandoffProposed"] = false,
-                        ["workflowOwnedNext"] = true,
-                        ["nextAction"] = NextActionKind.ContinueInPlace.ToString(),
-                        ["note"] = "No agent plan — continue Workflow trunk from the Returned-from outcomes."
-                    };
-                }
-
-                if (workflowTransactionId <= 0)
-                {
-                    try
-                    {
-                        Plugins.WorkflowConfigPlugin.TryResolveWorkflow(
-                            context, null, out workflowTransactionId, out _, out _);
-                    }
-                    catch { /* host may not bind a Workflow yet */ }
-                }
-
-                var prefix = string.IsNullOrWhiteSpace(returnedSkillKey)
-                    ? "Returned from Specialist — force plan-driven continue"
-                    : ("Returned from " + returnedSkillKey.Trim() + " — force plan-driven continue");
-
-                return await ApplyNextActionAsync(
-                    context,
-                    plan,
-                    workflowTransactionId,
-                    reasonPrefix: prefix).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                return new JObject
-                {
-                    ["error"] = ex.Message,
-                    ["agentPlanFinished"] = false,
-                    ["specialistHandoffProposed"] = false,
-                    ["nextAction"] = NextActionKind.ContinueInPlace.ToString()
-                };
-            }
-        }
+                    Trigger = DriveTrigger.ForceContinueAfterReturn,
+                    WorkflowTransactionId = workflowTransactionId,
+                    ReturnedSkillKey = returnedSkillKey
+                });
 
         /// <summary>Tool NextStep text from <see cref="AdvanceAfterImportBoundAsync"/> / <see cref="ApplyNextActionAsync"/> result.</summary>
         public static string FormatNextAfterContinue(JObject tc)

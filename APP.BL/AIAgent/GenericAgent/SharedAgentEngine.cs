@@ -1014,7 +1014,15 @@ A render button click arrives as a user message. If the user picked a row or a f
                          && !AgentPlanBL.SessionCurrentIsScaffold(
                              resolvedChatKey, skillKey, userId, dsId))
                 {
+                    var fillPlan = AgentPlanBL.TryFindLatest(
+                        AppGenericAgentSessionBL.LoadBySessionKey(
+                            resolvedChatKey, skillKey, userId, dsId)?.Messages);
+                    callableTools = callableTools
+                        .Where(r => r != null && AgentPlanBL.IsFillPhaseToolAllowed(r.ToolName, fillPlan))
+                        .ToList();
                     systemPrompt = (systemPrompt ?? "") + "\n\n" + FillPhaseRecursiveHardRule;
+                    kernel.AutoFunctionInvocationFilters.Add(
+                        new FillPhaseToolGateFilter(resolvedChatKey, skillKey, userId, dsId));
                 }
                 if (callableTools.Count > 0)
                     kernel.Plugins.AddFromFunctions("tools",
@@ -2814,18 +2822,13 @@ Agent-plan Current is Create Automation + placeholder tasks. Available tools thi
         /// <summary>After shell exists: fill Current task only; ask before reusing old Import Setting / DataSet.</summary>
         private static readonly string FillPhaseRecursiveHardRule = @"
 
-## Fill phase — recursive plan (platform — LLM decides advance)
-Create Automation + placeholder tasks is done. Follow agent-plan Current, but drive the pointer from THIS chat's evidence — do not treat ownerSkillKey as a mandatory Hand-off script.
-When filling a task: ask Reuse vs Create for Import Setting / API when listing finds leftovers; bind after user confirms.
-✓ If the user Reused an existing Import Setting: its parent API is ALREADY configured — call agent_plan_advance(reason=user reused Import Setting #<id>; parent API already on setting) and do NOT propose_specialist_handoff(app-api-configurator) for that work.
-✓ If Current owner looks like API/Import/Forms but evidence shows the capability is done, agent_plan_advance — never Hand off ""just because"" the plan owner says so.
-✓ Only propose_specialist_handoff when the Specialist work is still missing after looking at binds / user choices / tool results.
-✗ FORBIDDEN: list_* then silently bind an old Import Setting / DataSet onto the new Workflow. Platform asks Reuse vs Create first.
-✗ FORBIDDEN: configure Iteration while Current is still the list Import fill step (unless Current is already Iteration).
-✗ FORBIDDEN: Hand off Import Setting for the detail child while list is bound and Loop still has IsBatchCommand OFF — configure Iteration Main Loop FIRST, then detail Import.
-✗ FORBIDDEN: jump to Forms / Search before Current data tasks are bound.
-✗ FORBIDDEN: re-show Approve plan / re-run the trunk plan from Step 1 after a leaf Hand off.
-✓ When you summarize a tool action in chat, lead with the plan pointer (e.g. ""Plan 2/6 · 2.1 …"") so the user always knows where you are.";
+## Fill phase (platform tool gate active)
+Scaffold is done. Available tools depend on agent-plan Current:
+• Workflow-owned Current: workflow_*, api_cfg_*, import_cfg_* (list/bind), agent_plan_advance, propose_specialist_handoff, ask_user.
+• Specialist-owned Current: only propose_specialist_handoff / agent_plan_advance / ask_user — do leaf work after Hand off.
+✓ Reuse Import Setting ⇒ parent API done ⇒ agent_plan_advance (do NOT Hand off API Provider).
+✓ Platform asks Reuse vs Create before binding leftover Import Setting / DataSet.
+✗ No Forms/Search leaf tools on trunk; no re-Approve trunk plan; Iteration before detail Import Hand off.";
 
         // ─────────────────────────────────────────────────────────────────────
         // Auto-function invocation filter: context pruning + iteration cap
@@ -2861,6 +2864,49 @@ When filling a task: ask Reuse vs Create for Import Setting / API when listing f
                     ctx.Result = new FunctionResult(
                         ctx.Function,
                         AgentPlanBL.ScaffoldPhaseToolRefuseMessage(name));
+                    return;
+                }
+                await next(ctx).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Blocks out-of-phase tools during Fill (past Scaffold, approved plan).</summary>
+        private sealed class FillPhaseToolGateFilter : IAutoFunctionInvocationFilter
+        {
+            private readonly string _chatSessionKey;
+            private readonly string _skillKey;
+            private readonly int _userId;
+            private readonly int _dataSourceId;
+
+            public FillPhaseToolGateFilter(
+                string chatSessionKey, string skillKey, int userId, int dataSourceId)
+            {
+                _chatSessionKey = (chatSessionKey ?? "").Trim();
+                _skillKey = (skillKey ?? "").Trim();
+                _userId = userId;
+                _dataSourceId = dataSourceId;
+            }
+
+            public async Task OnAutoFunctionInvocationAsync(
+                AutoFunctionInvocationContext ctx, Func<AutoFunctionInvocationContext, Task> next)
+            {
+                var name = ctx.Function?.Name ?? "";
+                AgentPlan plan = null;
+                try
+                {
+                    var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                        _chatSessionKey, _skillKey, _userId, _dataSourceId);
+                    plan = AgentPlanBL.TryFindLatest(detail?.Messages);
+                }
+                catch { /* non-blocking */ }
+
+                if (plan != null
+                    && !AgentPlanBL.IsCurrentStepScaffold(plan)
+                    && !AgentPlanBL.IsFillPhaseToolAllowed(name, plan))
+                {
+                    ctx.Result = new FunctionResult(
+                        ctx.Function,
+                        AgentPlanBL.FillPhaseToolRefuseMessage(name, plan));
                     return;
                 }
                 await next(ctx).ConfigureAwait(false);

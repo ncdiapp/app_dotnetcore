@@ -1160,6 +1160,214 @@ namespace App.BL.AIAgent.GenericAgent
             + "then workflow_apply_configuration_plan / auto-apply, then workflow_open. "
             + "API / Import / Forms come only after the new Workflow task tree exists.";
 
+        /// <summary>
+        /// Why the plan pointer is moving — all pointer writes should go through
+        /// <see cref="TrySyncPlanPointer"/> so AdvancePast* / reconcile / model advance share one path.
+        /// </summary>
+        public enum PlanSyncReason
+        {
+            ScaffoldApplied = 1,
+            ImportBindComplete = 2,
+            BranchReturn = 3,
+            ListLoopReconcile = 4,
+            ModelAdvance = 5,
+            ClampPrematureDone = 6
+        }
+
+        /// <summary>Evidence for <see cref="TrySyncPlanPointer"/>.</summary>
+        public sealed class PlanSyncEvidence
+        {
+            public IReadOnlyList<AppProjectWorkFlowActionExDto> Commands { get; set; }
+            public string CompletedBranchSkillKey { get; set; }
+            public int? ToStepIndex { get; set; }
+            public bool BindStillNeeded { get; set; }
+            /// <summary>When true, ModelAdvance may jump more than +1 (caller already validated evidence).</summary>
+            public bool AllowMultiStepJump { get; set; }
+        }
+
+        /// <summary>
+        /// Single write path for agent-plan Current. Returns false when nothing changed
+        /// (or reconcile found no forward step). <paramref name="updated"/> is never null when plan was non-null —
+        /// on no-op it is the original plan reference.
+        /// </summary>
+        public static bool TrySyncPlanPointer(
+            AgentPlan plan,
+            PlanSyncReason reason,
+            PlanSyncEvidence evidence,
+            out AgentPlan updated)
+        {
+            updated = plan;
+            if (plan?.Steps == null || plan.Steps.Count == 0) return false;
+            evidence ??= new PlanSyncEvidence();
+
+            switch (reason)
+            {
+                case PlanSyncReason.ScaffoldApplied:
+                {
+                    var next = AdvancePastScaffoldStep(plan);
+                    if (ReferenceEquals(next, plan)
+                        || next.CurrentStepIndex == plan.CurrentStepIndex)
+                        return false;
+                    updated = next;
+                    return true;
+                }
+                case PlanSyncReason.ImportBindComplete:
+                {
+                    var next = AdvancePastBindFilePathStep(plan);
+                    if (ReferenceEquals(next, plan)
+                        || next.CurrentStepIndex == plan.CurrentStepIndex)
+                        return false;
+                    updated = next;
+                    return true;
+                }
+                case PlanSyncReason.BranchReturn:
+                {
+                    var next = AdvanceAfterBranchReturn(plan, evidence.CompletedBranchSkillKey);
+                    if (next == null) return false;
+                    if (next.CurrentStepIndex == plan.CurrentStepIndex
+                        && next.CurrentSubStepIndex == plan.CurrentSubStepIndex)
+                        return false;
+                    updated = next;
+                    return true;
+                }
+                case PlanSyncReason.ListLoopReconcile:
+                {
+                    var suggested = SuggestApiListLoopDetailCurrentIndex(plan, evidence.Commands);
+                    if (suggested == null) return false;
+                    var next = AdvanceToStepIndex(plan, suggested.Value);
+                    if (next.CurrentStepIndex == plan.CurrentStepIndex) return false;
+                    updated = next;
+                    return true;
+                }
+                case PlanSyncReason.ModelAdvance:
+                {
+                    var cur = Math.Max(0, plan.CurrentStepIndex);
+                    var target = evidence.ToStepIndex ?? (cur + 1);
+                    if (target <= cur) return false;
+                    if (target > plan.Steps.Count) target = plan.Steps.Count;
+                    if (!evidence.AllowMultiStepJump && target > cur + 1)
+                        target = cur + 1;
+                    var next = AdvanceToStepIndex(plan, target);
+                    if (next.CurrentStepIndex == plan.CurrentStepIndex) return false;
+                    updated = next;
+                    return true;
+                }
+                case PlanSyncReason.ClampPrematureDone:
+                {
+                    var next = ClampAwayFromPrematureDone(plan, evidence.BindStillNeeded);
+                    if (ReferenceEquals(next, plan)
+                        || next.CurrentStepIndex == plan.CurrentStepIndex)
+                        return false;
+                    updated = next;
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// If pointer landed on Done/finish but bind work remains, pull Current back onto
+        /// the last Workflow-owned work step.
+        /// </summary>
+        public static AgentPlan ClampAwayFromPrematureDone(AgentPlan plan, bool bindStillNeeded)
+        {
+            if (plan?.Steps == null || plan.Steps.Count == 0 || !bindStillNeeded)
+                return plan;
+            if (!IsPlanCompleteOrFinish(plan))
+                return plan;
+
+            var lastWork = -1;
+            for (var i = 0; i < plan.Steps.Count; i++)
+            {
+                var s = plan.Steps[i];
+                if (s == null) continue;
+                if (string.Equals(s.Kind, "finish", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (string.IsNullOrWhiteSpace(s.OwnerSkillKey)
+                    && ((s.Title ?? "").IndexOf("Done", StringComparison.OrdinalIgnoreCase) >= 0
+                        || string.Equals(s.Kind, "done", StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                lastWork = i;
+            }
+            if (lastWork < 0) return plan;
+            if (Math.Max(0, plan.CurrentStepIndex) <= lastWork) return plan;
+            var clone = Clone(plan) ?? plan;
+            clone.CurrentStepIndex = lastWork;
+            ResetSubStepForCurrent(clone);
+            return clone;
+        }
+
+        /// <summary>
+        /// Fill phase (approved plan, past Scaffold): when Current is Workflow-owned, allow
+        /// Workflow / list-evidence / plan tools. When Current is a Specialist owner, trunk may
+        /// only Hand off / advance / ask — not do leaf specialist work in-place.
+        /// </summary>
+        public static bool IsFillPhaseToolAllowed(string toolName, AgentPlan plan)
+        {
+            var n = (toolName ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(n)) return false;
+
+            // Always available during Fill.
+            if (n.Equals("ask_user", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("explore_platform", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("agent_plan_advance", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("propose_specialist_handoff", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("approve_agent_plan", StringComparison.OrdinalIgnoreCase)) return false;
+
+            if (plan == null || IsPlanCompleteOrFinish(plan))
+                return true;
+
+            if (IsCurrentStepScaffold(plan))
+                return IsScaffoldPhaseToolAllowed(n);
+
+            var cur = GetCurrentStep(plan);
+            var owner = (cur?.OwnerSkillKey ?? "").Trim();
+            var workflowOwned = string.IsNullOrWhiteSpace(owner)
+                || string.Equals(owner, WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(owner, "__general_agent__", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(cur?.Kind, "trunk", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(cur?.Kind, "return", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(cur?.Kind, "finish", StringComparison.OrdinalIgnoreCase);
+
+            if (!workflowOwned)
+            {
+                // Specialist Current on the trunk: Hand off or advance only.
+                return false;
+            }
+
+            // Workflow-owned Current: Workflow + evidence tools (list/get), not Forms/Search leaf tools.
+            if (n.StartsWith("workflow_", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("request_workflow_reload", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.StartsWith("api_cfg_", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.StartsWith("import_cfg_", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.StartsWith("schedule_", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("get_existing_transactions", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("open_transaction", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        public static string FillPhaseToolRefuseMessage(string toolName, AgentPlan plan)
+        {
+            var n = (toolName ?? "").Trim();
+            var cur = GetCurrentStep(plan);
+            var owner = (cur?.OwnerSkillKey ?? "").Trim();
+            var title = string.IsNullOrWhiteSpace(cur?.Title) ? "Current" : cur.Title.Trim();
+            if (!string.IsNullOrWhiteSpace(owner)
+                && !string.Equals(owner, WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(owner, "__general_agent__", StringComparison.OrdinalIgnoreCase))
+            {
+                return "REFUSED: agent-plan Current is '" + title + "' (owner=" + owner + "). "
+                       + "Do NOT call " + n + " on the Workflow trunk. "
+                       + "Decide from evidence: agent_plan_advance if already satisfied, else "
+                       + "propose_specialist_handoff(targetSkillKey=" + owner + "). "
+                       + "Do NOT re-Approve the trunk plan.";
+            }
+            return "REFUSED: Fill-phase tool gate blocked " + n + " while Current is '" + title + "'. "
+                   + "Use Workflow / api_cfg_* / import_cfg_* list tools, agent_plan_advance, or "
+                   + "propose_specialist_handoff — not Forms/Search leaf tools before data tasks are done.";
+        }
+
         /// <summary>True when Current is past the last step, or on a finish/Done marker with no owner.</summary>
         public static bool IsPlanCompleteOrFinish(AgentPlan plan)
         {
