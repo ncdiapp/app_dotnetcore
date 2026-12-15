@@ -378,4 +378,5 @@ List pages default dock **closed** (`defaultOpen={false}`); editors default **op
 | 2026-12-08 | Handoff keeps Original user request / trunk plan verbatim (`CreateHandoffAsync`). |
 | 2026-12-08 | Flow tree: after any Specialist branch, `propose_specialist_handoff(returnToCaller=true)` resumes the caller (incl. General) to continue the trunk. `V110 BRANCH RETURN TO CALLER`. |
 | 2026-12-08 | Multi-step: agent plan HITL before Step-1 Hand-off (`AgentPlanBL` + `agent_plan` UI card; legacy `trunkPlan`/`trunk_plan` still read); return advances persisted `agentPlan`. |
+| 2026-12-14 | Platform continue after Return (`platformContinue` + `TryForceContinueAfterReturnAsync`); sticky Plan Rail + Resume; shell-first Workflow plan; 71 may omit `restApiDbImportSettingId` at scaffold. See `Workflow-Agent-Plan-Continue-UX.md`. |
 | 2026-12-08 | Live import trunk: Workflow owns sample→live load; Import Setting is mapping/staging branch only (`V112_Workflow_Agent_Update_xhu.sql`, scoring + plan templates). |

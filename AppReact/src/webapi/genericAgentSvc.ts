@@ -57,6 +57,11 @@ export interface UniversalHandoffResult {
     TargetName: string;
     Summary: string;
     ReturnToCaller?: boolean;
+    /** Backend sets true on Return so the Workflow dock must auto-continue (no typed CONTINUE). */
+    PlatformContinuePending?: boolean;
+    WorkflowTransactionId?: number;
+    AgentPlanCurrentStepIndex?: number | null;
+    NextAction?: string;
 }
 
 function firstValidationMessage(data: { ValidationResult?: { Items?: Array<{ Message?: string }> } } | null): string {

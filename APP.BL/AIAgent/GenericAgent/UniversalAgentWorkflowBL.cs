@@ -41,6 +41,17 @@ namespace App.BL.AIAgent.GenericAgent
         public string Summary { get; set; } = "";
         /// <summary>True when resuming an existing caller chat (branch return), not opening a new Specialist.</summary>
         public bool ReturnToCaller { get; set; }
+        /// <summary>
+        /// Frontend must auto-start a trunk turn after Return (platform continue).
+        /// Always true for successful returnToCaller so the dock does not wait for the user to type CONTINUE.
+        /// </summary>
+        public bool PlatformContinuePending { get; set; }
+        /// <summary>Workflow TransactionId when the caller was remapped to an editor-bound session.</summary>
+        public int WorkflowTransactionId { get; set; }
+        /// <summary>Agent-plan Current index after AdvanceAfterBranchReturn (informational).</summary>
+        public int? AgentPlanCurrentStepIndex { get; set; }
+        /// <summary>Finish | HandoffSpecialist | ContinueInPlace | NoPlan</summary>
+        public string NextAction { get; set; } = "";
     }
 
     /// <summary>
@@ -514,6 +525,9 @@ namespace App.BL.AIAgent.GenericAgent
 
             AgentDataAnalyzeCacheBL.CopySession(branchSessionKey, callerSession);
 
+            var nextAction = AgentPlanRuntimeBL.ResolveNextAction(advancedPlan);
+            var nextActionName = nextAction?.Kind.ToString() ?? AgentPlanRuntimeBL.NextActionKind.NoPlan.ToString();
+
             AppGenericAgentSessionBL.AppendMessage(
                 callerSession,
                 callerSkill,
@@ -527,7 +541,13 @@ namespace App.BL.AIAgent.GenericAgent
                         ? "UniversalAgent"
                         : branchSkillKey,
                     ["sourceSessionKey"] = branchSessionKey,
-                    ["branchReturn"] = true
+                    ["branchReturn"] = true,
+                    // Frontend + SharedAgentEngine: force a trunk turn (do not wait for typed CONTINUE).
+                    ["platformContinue"] = true,
+                    ["platformContinueNonce"] = Guid.NewGuid().ToString("N"),
+                    ["returnedSkillKey"] = branchSkillKey,
+                    ["nextAction"] = nextActionName,
+                    ["agentPlanCurrentStepIndex"] = advancedPlan?.CurrentStepIndex
                 });
 
             if (advancedPlan != null)
@@ -543,7 +563,8 @@ namespace App.BL.AIAgent.GenericAgent
                         {
                             ["role"] = "assistant",
                             ["content"] = "Agent plan updated after return from " + branchLabel + ".",
-                            ["agentPlan"] = JObject.FromObject(advancedPlan)
+                            ["agentPlan"] = JObject.FromObject(advancedPlan),
+                            ["platformPlanSnapshot"] = true
                         });
                 }
                 catch (Exception swallowed)
@@ -571,7 +592,9 @@ namespace App.BL.AIAgent.GenericAgent
                         ["targetSessionKey"] = callerSession,
                         ["targetName"] = string.IsNullOrWhiteSpace(callerLabel) ? callerSkill : callerLabel,
                         ["summary"] = summary,
-                        ["returnToCaller"] = true
+                        ["returnToCaller"] = true,
+                        ["platformContinuePending"] = true,
+                        ["workflowTransactionId"] = wfIdForContent > 0 ? wfIdForContent : 0
                     }
                 });
 
@@ -581,7 +604,11 @@ namespace App.BL.AIAgent.GenericAgent
                 TargetSessionKey = callerSession,
                 TargetName = string.IsNullOrWhiteSpace(callerLabel) ? callerSkill : callerLabel,
                 Summary = summary,
-                ReturnToCaller = true
+                ReturnToCaller = true,
+                PlatformContinuePending = true,
+                WorkflowTransactionId = wfIdForContent > 0 ? wfIdForContent : 0,
+                AgentPlanCurrentStepIndex = advancedPlan?.CurrentStepIndex,
+                NextAction = nextActionName
             };
         }
 

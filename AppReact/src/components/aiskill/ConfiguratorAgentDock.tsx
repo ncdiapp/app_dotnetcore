@@ -24,7 +24,7 @@ export const WORKFLOW_CONFIG_SKILL_KEY = 'app-workflow-configurator';
 
 /** After Agent Management → editor handoff via workflow_open / Import Setting Return. */
 const WORKFLOW_EDITOR_AUTO_CONTINUE_IMPORT_RETURN =
-  'The Workflow editor is open on the left — keep configuring beside the task tree. ' +
+  '[platform_continue] The Workflow editor is open on the left — keep configuring beside the task tree. ' +
   'Do not re-ask for the same trunk-plan approval. ' +
   'This chat just received Returned from Import Setting (branch complete): ' +
   'platform often already bound jsonImportSettingId — call request_workflow_reload so File / Import Settings shows it. ' +
@@ -34,23 +34,26 @@ const WORKFLOW_EDITOR_AUTO_CONTINUE_IMPORT_RETURN =
   'workflow_pick_live_import_source for App File/Folder OR ask_user text for path/URL/FTP → ' +
   'workflow_config_one_task filePath (+ ftp creds if needed), request_workflow_reload. ' +
   'Never invent FilePath. ✗ FORBIDDEN: propose returnToCaller or hand off Import Setting again. ' +
+  '✗ FORBIDDEN: FinalResponse-only / ask user to type CONTINUE — act with tools THIS TURN. ' +
   'After bind+FilePath(+publish): platform advances agent plan and follows the plan Current step ' +
   '(finish, or Hand off whichever Specialist that step names — App Builder/Forms is only one possible example; or Workflow-owned work like schedule). ' +
   'Otherwise if Tasks has only a root Composition (no Import-type child 66/76/71): add_task Import-type, apply, reload, then hand off Import Setting (returnToCaller).';
 
 /** After any non-Import Specialist Return — follow remaining plan; do not empty-handoff same branch. */
 const WORKFLOW_EDITOR_AUTO_CONTINUE_SPECIALIST_RETURN =
-  'The Workflow editor is open on the left. ' +
+  '[platform_continue] The Workflow editor is open on the left. ' +
   'This chat just received Returned from a Specialist (branch complete). ' +
   'Follow the Remaining agent plan (plan-driven): Done → finish; next Specialist → Hand off that ownerSkillKey; Workflow-owned → do it here. ' +
   '✗ FORBIDDEN: propose_specialist_handoff to the SAME Specialist that just returned (empty Hand off ping-pong). ' +
   '✗ FORBIDDEN: invent App Builder / Forms / Search / Scheduler unless the plan Current step asks for it. ' +
-  '✗ FORBIDDEN: re-run Import Setting bind / FilePath gate as if Import just returned (unless Current is still Bind).';
+  '✗ FORBIDDEN: re-run Import Setting bind / FilePath gate as if Import just returned (unless Current is still Bind). ' +
+  '✗ FORBIDDEN: FinalResponse-only / ask user to type CONTINUE — call tools or show Hand-off THIS TURN.';
 
 const WORKFLOW_EDITOR_AUTO_CONTINUE_GENERIC =
-  'The Workflow editor is open on the left — keep configuring beside the task tree. ' +
+  '[platform_continue] The Workflow editor is open on the left — keep configuring beside the task tree. ' +
   'Do not re-ask for the same trunk-plan approval. ' +
-  'Resume only the next remaining trunk step (plan-driven). Do not re-do completed Specialist branches.';
+  'Resume only the next remaining trunk step (plan-driven). Do not re-do completed Specialist branches. ' +
+  '✗ FORBIDDEN: FinalResponse-only idle — act THIS TURN.';
 
 function latestAgentPlanIsDone(
   messages: Array<{ role?: string; content?: unknown; agentPlan?: any; AgentPlan?: any }> | null | undefined,

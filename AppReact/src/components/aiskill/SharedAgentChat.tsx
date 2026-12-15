@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSelector } from 'react-redux';
 import { useTheme } from '../../redux/hooks/useTheme';
@@ -32,6 +32,7 @@ import { MicButton } from '../common/MicButton';
 import AppFilePickOrUploadDialog from '../common/AppFilePickOrUploadDialog';
 import { stashBeforeOpenTargetUi } from './agentUiOpenHandoff';
 import { stashWorkflowConfigChatHandoff } from './workflowConfigChatHandoff';
+import AgentPlanRail from './AgentPlanRail';
 import { refreshUserTreeMenu } from '../../helper/userMenuHelper';
 import { store } from '../../redux/store';
 import { incrementMenuRefreshTick } from '../../redux/features/ui/navigation/sidebarSlice';
@@ -40,6 +41,12 @@ const SESSION_START = '[session_start]';
 const RUN_IN_PROGRESS = '[run_in_progress]';
 const IMPORT_CONFIG_SKILL_KEY = 'app-import-configurator';
 const WORKFLOW_CONFIG_SKILL_KEY = 'app-workflow-configurator';
+
+/** User-visible / platform Resume text when Return auto-continue stalls. */
+export const PLATFORM_TRUNK_RESUME_MESSAGE =
+    '[platform_continue] Resume the Workflow trunk now. '
+    + 'Follow the Remaining agent plan Current step (bind / FilePath / Hand off / Workflow-owned work). '
+    + '✗ FORBIDDEN: idle FinalResponse or ask the user to type CONTINUE.';
 
 type StoredChatMessage = {
     role: string;
@@ -71,6 +78,12 @@ type StoredChatMessage = {
     AgentPlan?: unknown;
     trunkPlan?: unknown;
     TrunkPlan?: unknown;
+    branchReturn?: boolean;
+    BranchReturn?: boolean;
+    platformContinue?: boolean;
+    PlatformContinue?: boolean;
+    platformContinueNonce?: string;
+    PlatformContinueNonce?: string;
 };
 
 /** Normalize persisted Ui/Layout to DataRenderPanel keys (server often stores Layout in Ui, e.g. "cards"). */
@@ -250,6 +263,17 @@ interface ChatMessage {
     /** Read-only ask_user answer bubble on the user side. */
     askUserAnswer?: boolean;
     sourceAgent?: string;
+    /** True when this user turn is a Specialist → caller Return. */
+    branchReturn?: boolean;
+    /** Platform requested an automatic trunk continue after Return. */
+    platformContinue?: boolean;
+}
+
+interface AgentPlanSubStepView {
+    index: number;
+    title: string;
+    detail?: string;
+    doneWhen?: string;
 }
 
 interface AgentPlanStepView {
@@ -260,6 +284,15 @@ interface AgentPlanStepView {
     ownerName?: string;
     doneWhen?: string;
     kind?: string;
+    /** Workflow Automation task key this step fills. */
+    taskKey?: string;
+    /** Workflow task display name in the editor tree. */
+    taskName?: string;
+    workflowKey?: string;
+    workflowName?: string;
+    /** e.g. each tab in the template — repeated fill pattern. */
+    repeatFor?: string;
+    subSteps?: AgentPlanSubStepView[];
 }
 
 interface AgentPlanView {
@@ -635,6 +668,26 @@ const parseAgentPlan = (raw: unknown): AgentPlanView | undefined => {
         const step = (s && typeof s === 'object') ? s as Record<string, unknown> : {};
         const indexRaw = step.index ?? step.Index ?? i;
         const index = typeof indexRaw === 'number' ? indexRaw : Number(indexRaw);
+        const subRaw = step.subSteps ?? step.SubSteps;
+        const subSteps: AgentPlanSubStepView[] | undefined = Array.isArray(subRaw)
+            ? subRaw.map((ss, j) => {
+                const sub = (ss && typeof ss === 'object') ? ss as Record<string, unknown> : {};
+                const siRaw = sub.index ?? sub.Index ?? (j + 1);
+                const si = typeof siRaw === 'number' ? siRaw : Number(siRaw);
+                return {
+                    index: Number.isFinite(si) ? si : (j + 1),
+                    title: String(sub.title ?? sub.Title ?? `Sub-step ${j + 1}`).trim() || `Sub-step ${j + 1}`,
+                    detail: (() => {
+                        const d = sub.detail ?? sub.Detail;
+                        return d == null || !String(d).trim() ? undefined : String(d).trim();
+                    })(),
+                    doneWhen: (() => {
+                        const d = sub.doneWhen ?? sub.DoneWhen;
+                        return d == null || !String(d).trim() ? undefined : String(d).trim();
+                    })(),
+                };
+            })
+            : undefined;
         return {
             index: Number.isFinite(index) ? index : i,
             title: String(step.title ?? step.Title ?? `Step ${i + 1}`).trim() || `Step ${i + 1}`,
@@ -658,6 +711,27 @@ const parseAgentPlan = (raw: unknown): AgentPlanView | undefined => {
                 const k = step.kind ?? step.Kind;
                 return k == null || !String(k).trim() ? undefined : String(k).trim().toLowerCase();
             })(),
+            taskKey: (() => {
+                const k = step.taskKey ?? step.TaskKey;
+                return k == null || !String(k).trim() ? undefined : String(k).trim();
+            })(),
+            taskName: (() => {
+                const n = step.taskName ?? step.TaskName;
+                return n == null || !String(n).trim() ? undefined : String(n).trim();
+            })(),
+            workflowKey: (() => {
+                const k = step.workflowKey ?? step.WorkflowKey;
+                return k == null || !String(k).trim() ? undefined : String(k).trim();
+            })(),
+            workflowName: (() => {
+                const n = step.workflowName ?? step.WorkflowName;
+                return n == null || !String(n).trim() ? undefined : String(n).trim();
+            })(),
+            repeatFor: (() => {
+                const r = step.repeatFor ?? step.RepeatFor;
+                return r == null || !String(r).trim() ? undefined : String(r).trim();
+            })(),
+            subSteps: subSteps && subSteps.length > 0 ? subSteps : undefined,
         };
     });
     const curRaw = o.currentStepIndex ?? o.CurrentStepIndex ?? 0;
@@ -675,6 +749,50 @@ const parseAgentPlan = (raw: unknown): AgentPlanView | undefined => {
 
 const parseStoredAgentPlan = (stored: StoredChatMessage): AgentPlanView | undefined =>
     parseAgentPlan(stored.agentPlan ?? stored.AgentPlan ?? stored.trunkPlan ?? stored.TrunkPlan);
+
+const latestAgentPlanFromMessages = (msgs: ChatMessage[] | null | undefined): AgentPlanView | undefined => {
+    if (!msgs || msgs.length === 0) return undefined;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+        const p = msgs[i]?.agentPlan;
+        if (p && (p.steps?.length ?? 0) > 0) return p;
+    }
+    return undefined;
+};
+
+/** True when the last trunk signal is a Return that still needs a real continue turn. */
+const needsPlatformTrunkResume = (
+    msgs: ChatMessage[] | null | undefined,
+    isRunningNow: boolean,
+): boolean => {
+    if (isRunningNow || !msgs || msgs.length === 0) return false;
+    let returnIdx = -1;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (!m || m.role !== 'user' || m.askUserAnswer) continue;
+        const c = (m.content || '').trim();
+        if (m.branchReturn || m.platformContinue || /^returned from\b/i.test(c)) {
+            returnIdx = i;
+            break;
+        }
+        // Stop at the first real user turn that is not a return.
+        if (c && c !== SESSION_START && !c.startsWith('[platform_continue]')) break;
+    }
+    if (returnIdx < 0) return false;
+    for (let i = returnIdx + 1; i < msgs.length; i++) {
+        const m = msgs[i];
+        if (!m || m.role !== 'assistant') continue;
+        const c = (m.content || '').trim();
+        // Plan snapshot alone does not count as trunk work.
+        if (/agent plan updated after return/i.test(c) && !(m.toolSteps?.length) && !(m.handoffProposals?.length)) {
+            continue;
+        }
+        if ((m.toolSteps?.length ?? 0) > 0) return false;
+        if ((m.handoffProposals?.length ?? 0) > 0) return false;
+        if (m.handoff) return false;
+        if (c && !/agent plan updated after return/i.test(c)) return false;
+    }
+    return true;
+};
 
 const findSkillKeyInValue = (v: unknown, depth = 0): string | undefined => {
     if (depth > 4 || v == null) return undefined;
@@ -786,6 +904,9 @@ const SharedAgentChat: React.FC<Props> = ({
     const { theme, t } = useTheme();
     const displayName = useSelector((s: RootState) => String(s.userSession?.userContext?.DisplayName || ''));
     const [messages, setMessages] = useState<ChatMessage[]>([]);
+    /** Canonical plan for sticky Plan Rail (updated on agent_plan OnStep + message restore). */
+    const [liveAgentPlan, setLiveAgentPlan] = useState<AgentPlanView | undefined>(undefined);
+    const [resumeBusy, setResumeBusy] = useState(false);
     const [turnActivities, setTurnActivities] = useState<TurnActivity[]>([]);
     const [currentTurnIndex, setCurrentTurnIndex] = useState(0);
     const [input, setInput] = useState('');
@@ -896,6 +1017,31 @@ const SharedAgentChat: React.FC<Props> = ({
     const onAutoRunStartedRef = useRef(onAutoRunStarted);
     onAutoRunStartedRef.current = onAutoRunStarted;
     const isGeneralAgent = isGeneralAgentKey(skillKey);
+
+    const railPlan = useMemo(
+        () => liveAgentPlan || latestAgentPlanFromMessages(messages),
+        [liveAgentPlan, messages],
+    );
+    const showTrunkResume = useMemo(
+        () => needsPlatformTrunkResume(messages, isRunning),
+        [messages, isRunning],
+    );
+
+    useEffect(() => {
+        const fromMsgs = latestAgentPlanFromMessages(messages);
+        if (fromMsgs) setLiveAgentPlan(fromMsgs);
+    }, [messages]);
+
+    const handleResumeTrunk = () => {
+        if (resumeBusy || isRunningRef.current) return;
+        setResumeBusy(true);
+        void runAgentTurnRef.current({
+            userMessage: PLATFORM_TRUNK_RESUME_MESSAGE,
+            hideUserBubble: true,
+        }).finally(() => {
+            setResumeBusy(false);
+        });
+    };
 
     // Late-arriving autoContinue (e.g. Return stash while Workflow list dock already mounted).
     useEffect(() => {
@@ -1227,6 +1373,7 @@ const SharedAgentChat: React.FC<Props> = ({
                     try { return s.Details ? JSON.parse(s.Details) : null; } catch { return null; }
                 })());
                 if (!plan) return;
+                setLiveAgentPlan(plan);
                 setMessages(prev => {
                     const last = prev[prev.length - 1];
                     if (last?.role === 'assistant' && (last.isStreaming || isRunningRef.current)) {
@@ -2186,6 +2333,11 @@ const SharedAgentChat: React.FC<Props> = ({
                                 content,
                                 askUserAnswer: isAskAnswer || undefined,
                                 sourceAgent: String(storedMsg.sourceAgent ?? storedMsg.SourceAgent ?? '') || undefined,
+                                branchReturn: !!(storedMsg.branchReturn ?? storedMsg.BranchReturn)
+                                    || /^returned from\b/i.test(content),
+                                platformContinue: !!(storedMsg.platformContinue ?? storedMsg.PlatformContinue)
+                                    || !!(storedMsg.branchReturn ?? storedMsg.BranchReturn)
+                                    || /^returned from\b/i.test(content),
                             });
                         } else if (m.role === 'assistant') {
                             const pendingOnMsg = parseAskUser(
@@ -2248,24 +2400,37 @@ const SharedAgentChat: React.FC<Props> = ({
                         if (!row) continue;
                         if (row.role === 'assistant') {
                             const ac = (row.content || '').trim();
-                            if (!ac || /agent plan updated after return/i.test(ac)) continue;
+                            // Skip plan snapshots; keep scanning for the Return user turn.
+                            if (!ac || /agent plan updated after return/i.test(ac)
+                                || (!!(row.agentPlan?.steps?.length) && !(row.toolSteps?.length)
+                                    && !(row.handoffProposals?.length) && !row.handoff)) {
+                                continue;
+                            }
                             break;
                         }
                         if (row.role === 'user'
                             && !row.askUserAnswer
-                            && !!(row.sourceAgent || '').trim()
-                            && (row.content || '').trim()) {
+                            && (row.content || '').trim()
+                            && (row.branchReturn
+                                || row.platformContinue
+                                || !!(row.sourceAgent || '').trim()
+                                || /^returned from\b/i.test(row.content || ''))) {
                             handoffSeedIdx = i;
                         }
                         break;
                     }
                     const handoffSeed = handoffSeedIdx >= 0 ? restoredMsgs[handoffSeedIdx] : null;
-                    const shouldAutoRun = (autoRunPendingUserRef.current || !!handoffSeed)
+                    // Prefer dock autoContinueMessage when present; otherwise platform-continue the Return seed.
+                    const shouldAutoRunSeed = !!handoffSeed
+                        && !!(handoffSeed.content || '').trim()
+                        && (autoRunPendingUserRef.current
+                            || !!handoffSeed.platformContinue
+                            || !!handoffSeed.branchReturn
+                            || /^returned from\b/i.test(handoffSeed.content || ''))
                         && !pendingFromStore
                         && !runSid
-                        && !!handoffSeed
-                        && !!(handoffSeed.content || '').trim();
-                    if (shouldAutoRun && handoffSeed) {
+                        && !autoContinueMessageRef.current;
+                    if (shouldAutoRunSeed && handoffSeed) {
                         const historyBase = restoredMsgs.slice(0, handoffSeedIdx);
                         const userMessage = handoffSeed.content;
                         queueMicrotask(() => {
@@ -2594,6 +2759,8 @@ const SharedAgentChat: React.FC<Props> = ({
         persistSnapshotToTab();
         setIsRunning(false);
         setMessages([]);
+        setLiveAgentPlan(undefined);
+        setResumeBusy(false);
         setTurnActivities([]);
         setCurrentTurnIndex(0);
         setSessionId(null);
@@ -2924,10 +3091,13 @@ const SharedAgentChat: React.FC<Props> = ({
             const isWorkflowTarget = targetSkill === 'app-workflow-configurator'
                 || targetSkill.toLowerCase().indexOf('workflow') >= 0;
             if (created.ReturnToCaller && isWorkflowTarget) {
-                const wfId = parseWorkflowIdFromHandoff(created, proposal);
+                const wfId = Number(created.WorkflowTransactionId) > 0
+                    ? Number(created.WorkflowTransactionId)
+                    : parseWorkflowIdFromHandoff(created, proposal);
                 let continueKey = String(created.TargetSessionKey || '').trim();
-                // Always stash so Workflow dock remount / list resume can auto-continue after Return.
-                    if (continueKey) stashWorkflowConfigChatHandoff(continueKey, true);
+                // Always stash + autoContinue so Workflow dock resumes without typed CONTINUE.
+                const wantAuto = created.PlatformContinuePending !== false;
+                if (continueKey) stashWorkflowConfigChatHandoff(continueKey, wantAuto);
                 if (wfId > 0) {
                     // Prefer editor-bound key when return still points at list chat (:0:).
                     const m = /^workflow-config:\d+:(\d+):(.+)$/i.exec(continueKey);
@@ -2940,7 +3110,7 @@ const SharedAgentChat: React.FC<Props> = ({
                                 scope,
                                 continueKey || undefined,
                             );
-                            if (continueKey) stashWorkflowConfigChatHandoff(continueKey, true);
+                            if (continueKey) stashWorkflowConfigChatHandoff(continueKey, wantAuto);
                         } catch {
                             // keep original continueKey; ConfiguratorAgentDock will adopt on open
                         }
@@ -3323,6 +3493,35 @@ const SharedAgentChat: React.FC<Props> = ({
                         </>
                     )}
                 </div>
+                {railPlan && (
+                    <AgentPlanRail
+                        plan={railPlan}
+                        compact={dockCompact}
+                        showResume={showTrunkResume}
+                        resumeBusy={resumeBusy}
+                        onResume={handleResumeTrunk}
+                    />
+                )}
+                {!railPlan && showTrunkResume && (
+                    <div className={`w-full shrink-0 border-b px-2 py-1.5 flex items-center justify-between gap-2 ${theme.mainContentSection}`}>
+                        <span className={`text-xs ${theme.label}`}>
+                            Trunk paused after Return — resume to continue the plan.
+                        </span>
+                        <button
+                            type="button"
+                            className={`px-2 py-1 rounded-[4px] text-xs shrink-0 ${theme.button_default}`}
+                            disabled={resumeBusy || isRunning}
+                            onClick={handleResumeTrunk}
+                        >
+                            {resumeBusy ? (
+                                <i className="fa-solid fa-spinner fa-spin mr-1" aria-hidden />
+                            ) : (
+                                <i className="fa-solid fa-play mr-1" aria-hidden />
+                            )}
+                            Resume
+                        </button>
+                    </div>
+                )}
                 <div
                     ref={scrollRef}
                     className={`w-full h-1 flex-auto overflow-auto flex flex-col ${dockScrollCls}`}
@@ -3451,7 +3650,7 @@ const SharedAgentChat: React.FC<Props> = ({
                                                 <div className={`text-xs mt-1 ${theme.label}`}>{m.agentPlan.summary}</div>
                                             )}
                                             <div className={`text-xs mt-1 ${theme.label}`}>
-                                                Approve this plan first, then Hand off Step 1.
+                                                Approve this plan first, then start Step 1 (scaffold the Workflow task tree).
                                             </div>
                                         </div>
                                     </div>
@@ -3490,6 +3689,25 @@ const SharedAgentChat: React.FC<Props> = ({
                                                                         <span className={`text-xs ${theme.label}`}>Current</span>
                                                                     )}
                                                                 </div>
+                                                                {(step.workflowName || step.workflowKey) && (
+                                                                    <div className={`text-xs mt-0.5 ${theme.label}`}>
+                                                                        Workflow: {step.workflowName || step.workflowKey}
+                                                                        {step.workflowName && step.workflowKey
+                                                                            ? ` (${step.workflowKey})`
+                                                                            : ''}
+                                                                    </div>
+                                                                )}
+                                                                {step.taskName && (
+                                                                    <div className={`text-xs mt-0.5 ${theme.label}`}>
+                                                                        Workflow task: {step.taskName}
+                                                                        {step.taskKey ? ` (${step.taskKey})` : ''}
+                                                                    </div>
+                                                                )}
+                                                                {step.repeatFor && (
+                                                                    <div className={`text-xs mt-0.5 ${theme.label}`}>
+                                                                        Repeat for: {step.repeatFor}
+                                                                    </div>
+                                                                )}
                                                                 {(step.ownerName || step.detail) && (
                                                                     <div className={`text-xs mt-0.5 ${theme.label}`}>
                                                                         {step.ownerName || step.detail}
@@ -3501,6 +3719,25 @@ const SharedAgentChat: React.FC<Props> = ({
                                                                 {step.doneWhen && (
                                                                     <div className={`text-xs mt-0.5 ${theme.label}`}>
                                                                         Done when: {step.doneWhen}
+                                                                    </div>
+                                                                )}
+                                                                {(step.subSteps?.length ?? 0) > 0 && (
+                                                                    <div className={`mt-1.5 ml-1 pl-2 border-l flex flex-col gap-1 ${regionBorder}`}>
+                                                                        {step.subSteps!.map((sub) => (
+                                                                            <div key={`${step.index}.${sub.index}-${sub.title}`} className="min-w-0">
+                                                                                <div className={`text-xs font-medium ${t('text_default')}`}>
+                                                                                    {si + 1}.{sub.index} {sub.title}
+                                                                                </div>
+                                                                                {sub.detail && (
+                                                                                    <div className={`text-[10px] mt-0.5 ${theme.label}`}>{sub.detail}</div>
+                                                                                )}
+                                                                                {sub.doneWhen && (
+                                                                                    <div className={`text-[10px] mt-0.5 ${theme.label}`}>
+                                                                                        Done when: {sub.doneWhen}
+                                                                                    </div>
+                                                                                )}
+                                                                            </div>
+                                                                        ))}
                                                                     </div>
                                                                 )}
                                                             </div>
@@ -3587,20 +3824,40 @@ const SharedAgentChat: React.FC<Props> = ({
                                         if (onlyReturnToCaller) return null;
 
                                         const sk = (skillKey || '').trim().toLowerCase();
+                                        const isWorkflowCaller = sk === WORKFLOW_CONFIG_SKILL_KEY || sk.includes('workflow');
+                                        const isImportCaller = sk === IMPORT_CONFIG_SKILL_KEY || sk.includes('import');
+                                        const isApiCaller = sk === 'app-api-configurator' || sk.includes('api-config');
+                                        const isGeneralCaller = isGeneralSkillKey(skillKey);
                                         const stayAsCancel = (m.handoffProposals ?? []).some(p => {
                                             if (p.stayAsCancel) return true;
-                                            // Fallback when payload predates stayAsCancel flag.
+                                            // Fallback when payload predates stayAsCancel / new required targets.
                                             const t = (p.targetSkillKey || '').trim().toLowerCase();
-                                            if (sk === WORKFLOW_CONFIG_SKILL_KEY) {
-                                                return t === IMPORT_CONFIG_SKILL_KEY || t === 'app-builder';
+                                            if (isGeneralCaller) {
+                                                return t === WORKFLOW_CONFIG_SKILL_KEY
+                                                    || t === IMPORT_CONFIG_SKILL_KEY
+                                                    || t === 'app-builder'
+                                                    || t === 'app-api-configurator'
+                                                    || t === 'app-search-view-config';
                                             }
-                                            if (sk === IMPORT_CONFIG_SKILL_KEY) {
-                                                return t === WORKFLOW_CONFIG_SKILL_KEY || t === 'app-builder';
+                                            if (isWorkflowCaller) {
+                                                return t === IMPORT_CONFIG_SKILL_KEY
+                                                    || t === 'app-builder'
+                                                    || t === 'app-api-configurator'
+                                                    || t === 'app-search-view-config';
+                                            }
+                                            if (isImportCaller) {
+                                                return t === WORKFLOW_CONFIG_SKILL_KEY
+                                                    || t === 'app-builder'
+                                                    || t === 'app-api-configurator';
+                                            }
+                                            if (isApiCaller) {
+                                                return t === WORKFLOW_CONFIG_SKILL_KEY
+                                                    || t === IMPORT_CONFIG_SKILL_KEY;
                                             }
                                             return false;
                                         });
-                                        // Required handoff (Workflow → Import Setting / App Builder, etc.):
-                                        // Cancel only dismisses the card — hide it; keep Hand off only.
+                                        // Required handoff: hide Stay/Continue — only Hand off can finish the step.
+                                        // Optional handoff keeps both cards (Hand off + Stay/Continue).
                                         if (stayAsCancel) return null;
 
                                         return (

@@ -528,14 +528,16 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             };
 
         /// <summary>
-        /// Import file tasks (66/67/76/77) may be scaffolded without setting id / FilePath;
-        /// live-import binds them after Import Setting return via workflow_config_one_task.
+        /// Import tasks may be scaffolded without setting id / FilePath (shell-first):
+        /// 66/67/76/77 file imports and 71 Rest API import. Live-import binds them after
+        /// Import/API Setting return via workflow_config_one_task.
         /// </summary>
         public static bool IsLiveImportDeferredBindActionType(int actionType)
             => actionType == WorkflowContractCatalog.JsonImportActionType
                || actionType == WorkflowContractCatalog.ExcelImportActionType
                || actionType == WorkflowContractCatalog.MultiJsonImportActionType
-               || actionType == WorkflowContractCatalog.MultiExcelImportActionType;
+               || actionType == WorkflowContractCatalog.MultiExcelImportActionType
+               || actionType == WorkflowContractCatalog.RestApiImportActionType;
 
         /// <summary>
         /// Plan preview must not treat deferred Import bind gaps on NEW scaffold tasks as PLAN_WOULD_BREAK_WORKFLOW.

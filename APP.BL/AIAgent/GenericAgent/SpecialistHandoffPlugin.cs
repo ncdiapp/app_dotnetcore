@@ -185,30 +185,67 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         /// <summary>
-        /// Handoffs where staying in the caller chat cannot complete the work — UI shows Cancel, not Continue.
+        /// Handoffs where staying in the caller chat cannot complete the work — UI hides Stay/Continue
+        /// (Hand off only). Optional handoffs keep both buttons.
         /// </summary>
-        static bool IsRequiredSpecialistHandoff(string callerSkill, string targetSkillKey)
+        public static bool IsRequiredSpecialistHandoff(string callerSkill, string targetSkillKey)
         {
             var caller = (callerSkill ?? "").Trim();
             var target = (targetSkillKey ?? "").Trim();
             if (string.IsNullOrWhiteSpace(caller) || string.IsNullOrWhiteSpace(target)) return false;
 
-            // Workflow trunk → Import Setting / App Builder: must open that Specialist.
+            // General Agent has no configurator tools — specialist leaf work requires Hand off.
+            if (GeneralAgentConstants.IsGeneralAgentKey(caller))
+            {
+                if (string.Equals(target, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (string.Equals(target, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                    || ImportConfigConstants.IsImportConfigKey(target))
+                    return true;
+                if (string.Equals(target, ApiProviderConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                    || ApiProviderConfigConstants.IsApiProviderConfigKey(target))
+                    return true;
+                if (string.Equals(target, "app-builder", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (string.Equals(target, "app-search-view-config", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            // Workflow trunk → leaf specialists that own provider/API/import/forms/search tools.
             if (string.Equals(caller, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
             {
                 if (string.Equals(target, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
                     return true;
+                if (ImportConfigConstants.IsImportConfigKey(target))
+                    return true;
                 if (string.Equals(target, "app-builder", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (string.Equals(target, ApiProviderConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                    || ApiProviderConfigConstants.IsApiProviderConfigKey(target))
+                    return true;
+                if (string.Equals(target, "app-search-view-config", StringComparison.OrdinalIgnoreCase))
                     return true;
             }
 
-            // Import Setting → App Builder / Workflow when leaf cannot do Forms or live path alone.
+            // Import Setting → App Builder / Workflow / API when leaf cannot finish alone.
             if (string.Equals(caller, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
                 || ImportConfigConstants.IsImportConfigKey(caller))
             {
                 if (string.Equals(target, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
                     return true;
                 if (string.Equals(target, "app-builder", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (string.Equals(target, ApiProviderConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            // API Provider → Workflow / Import when caller cannot finish live-import trunk alone.
+            if (string.Equals(caller, ApiProviderConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                || ApiProviderConfigConstants.IsApiProviderConfigKey(caller))
+            {
+                if (string.Equals(target, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (string.Equals(target, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
                     return true;
             }
 

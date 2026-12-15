@@ -382,6 +382,77 @@ namespace App.BL.AIAgent.GenericAgent
             }
         }
 
+        /// <summary>
+        /// After Return (or auto-continue of a Returned-from turn): resolve plan Current and
+        /// auto-propose Specialist Hand off / Finish when possible so the trunk does not stall
+        /// waiting for the LLM to "remember" CONTINUE.
+        /// Returns null when there is nothing to force (ContinueInPlace / NoPlan — caller injects hard rules).
+        /// When non-null with specialistHandoffProposed or agentPlanFinished, the engine should STOP.
+        /// </summary>
+        public static async Task<JObject> TryForceContinueAfterReturnAsync(
+            AgentToolContext context,
+            int workflowTransactionId = 0,
+            string returnedSkillKey = null)
+        {
+            if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey) || context.UserId <= 0)
+                return null;
+
+            try
+            {
+                var skill = string.IsNullOrWhiteSpace(context.SkillKey)
+                    ? AgentPlanBL.WorkflowSkillKey
+                    : context.SkillKey.Trim();
+                if (!string.Equals(skill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+                    return null;
+
+                var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                    context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
+                var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
+                if (plan == null)
+                {
+                    return new JObject
+                    {
+                        ["agentPlanAdvanced"] = false,
+                        ["agentPlanFinished"] = false,
+                        ["specialistHandoffProposed"] = false,
+                        ["workflowOwnedNext"] = true,
+                        ["nextAction"] = NextActionKind.ContinueInPlace.ToString(),
+                        ["note"] = "No agent plan — continue Workflow trunk from the Returned-from outcomes."
+                    };
+                }
+
+                if (workflowTransactionId <= 0)
+                {
+                    try
+                    {
+                        Plugins.WorkflowConfigPlugin.TryResolveWorkflow(
+                            context, null, out workflowTransactionId, out _, out _);
+                    }
+                    catch { /* host may not bind a Workflow yet */ }
+                }
+
+                var prefix = string.IsNullOrWhiteSpace(returnedSkillKey)
+                    ? "Returned from Specialist — force plan-driven continue"
+                    : ("Returned from " + returnedSkillKey.Trim() + " — force plan-driven continue");
+
+                return await ApplyNextActionAsync(
+                    context,
+                    plan,
+                    workflowTransactionId,
+                    reasonPrefix: prefix).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                return new JObject
+                {
+                    ["error"] = ex.Message,
+                    ["agentPlanFinished"] = false,
+                    ["specialistHandoffProposed"] = false,
+                    ["nextAction"] = NextActionKind.ContinueInPlace.ToString()
+                };
+            }
+        }
+
         /// <summary>Tool NextStep text from <see cref="AdvanceAfterImportBoundAsync"/> / <see cref="ApplyNextActionAsync"/> result.</summary>
         public static string FormatNextAfterContinue(JObject tc)
         {

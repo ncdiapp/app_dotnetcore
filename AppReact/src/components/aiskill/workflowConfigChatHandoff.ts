@@ -6,7 +6,8 @@
 const KEY = 'workflowConfig.continueChatKey';
 const AT = 'workflowConfig.continueAt';
 const AUTO = 'workflowConfig.autoContinue';
-const TTL_MS = 5 * 60 * 1000;
+const NONCE = 'workflowConfig.continueNonce';
+const TTL_MS = 10 * 60 * 1000;
 
 export const WORKFLOW_CONFIG_HANDOFF_EVENT = 'workflowConfigHandoff';
 
@@ -17,6 +18,7 @@ export function stashWorkflowConfigChatHandoff(chatSessionKey: string, autoConti
     sessionStorage.setItem(KEY, key);
     sessionStorage.setItem(AT, String(Date.now()));
     sessionStorage.setItem(AUTO, autoContinue ? '1' : '0');
+    sessionStorage.setItem(NONCE, `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
     try {
       window.dispatchEvent(new CustomEvent(WORKFLOW_CONFIG_HANDOFF_EVENT));
     } catch {
@@ -62,6 +64,7 @@ export function consumeWorkflowConfigChatHandoff(): {
     sessionStorage.removeItem(KEY);
     sessionStorage.removeItem(AT);
     sessionStorage.removeItem(AUTO);
+    sessionStorage.removeItem(NONCE);
     return peeked;
   } catch {
     return { chatKey: null, autoContinue: false };

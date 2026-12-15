@@ -18,9 +18,10 @@ import {
 } from './workflowConfigChatHandoff';
 
 const LIST_RETURN_AUTO_CONTINUE =
-  'Returned from a Specialist branch (Import Setting or other). ' +
+  '[platform_continue] Returned from a Specialist branch (Import Setting or other). ' +
   'Resume the Workflow trunk now: bind Import Setting if needed, FilePath gate, publish menu. ' +
   '✗ FORBIDDEN: hand off Import Setting again or propose returnToCaller. ' +
+  '✗ FORBIDDEN: FinalResponse-only / ask the user to type CONTINUE — act with tools THIS TURN. ' +
   'Follow the Returned-from message and Remaining agent plan.';
 
 

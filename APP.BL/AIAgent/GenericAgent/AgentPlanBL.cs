@@ -14,6 +14,15 @@ using Newtonsoft.Json.Linq;
 
 namespace App.BL.AIAgent.GenericAgent
 {
+    /// <summary>Nested checklist under a trunk step (e.g. 2.1 register API, 2.2 Import Setting).</summary>
+    internal sealed class AgentPlanSubStep
+    {
+        public int Index { get; set; }
+        public string Title { get; set; } = "";
+        public string Detail { get; set; } = "";
+        public string DoneWhen { get; set; } = "";
+    }
+
     internal sealed class AgentPlanStep
     {
         public int Index { get; set; }
@@ -23,8 +32,25 @@ namespace App.BL.AIAgent.GenericAgent
         public string OwnerSkillKey { get; set; } = "";
         public string OwnerName { get; set; } = "";
         public string DoneWhen { get; set; } = "";
-        /// <summary>return | specialist | finish</summary>
+        /// <summary>return | specialist | finish | trunk</summary>
         public string Kind { get; set; } = "specialist";
+        /// <summary>Workflow task key this step fills (placeholder in the Automation tree), e.g. import_list_ids.</summary>
+        public string TaskKey { get; set; } = "";
+        /// <summary>Workflow task display name as it appears (or will appear) in the editor tree.</summary>
+        public string TaskName { get; set; } = "";
+        /// <summary>
+        /// Which Workflow this step belongs to when the outcome splits into multiple Automations
+        /// (e.g. wf_list, wf_detail_loop, wf_ui). Empty = single/default Workflow.
+        /// </summary>
+        public string WorkflowKey { get; set; } = "";
+        /// <summary>Optional display name for <see cref="WorkflowKey"/>.</summary>
+        public string WorkflowName { get; set; } = "";
+        /// <summary>
+        /// When set (e.g. "each tab in template"), UI may fold repeated fills; executor expands per item.
+        /// </summary>
+        public string RepeatFor { get; set; } = "";
+        /// <summary>Optional nested sub-steps (2.1 / 2.2 …) for fill/bind work under this trunk step.</summary>
+        public List<AgentPlanSubStep> SubSteps { get; set; }
     }
 
     internal sealed class AgentPlan
@@ -34,6 +60,8 @@ namespace App.BL.AIAgent.GenericAgent
         public int CurrentStepIndex { get; set; }
         /// <summary>e.g. workflow_owned_live_import — drives routing / plan-gate rules.</summary>
         public string TemplateKey { get; set; } = "";
+        /// <summary>True when the plan was produced by the Workflow-led LLM planner (not a fixed pattern-only template).</summary>
+        public bool FromPlanner { get; set; }
         public List<AgentPlanStep> Steps { get; set; } = new List<AgentPlanStep>();
 
         public AgentPlanStep Step1Specialist =>
@@ -60,6 +88,22 @@ namespace App.BL.AIAgent.GenericAgent
         public const string TemplateWorkflowOwnedLiveImport = "workflow_owned_live_import";
         /// <summary>API list/all-IDs → loop → get-one detail (Path B style); Steps UI, mostly Workflow-owned.</summary>
         public const string TemplateWorkflowApiListLoopDetail = "workflow_api_list_loop_detail";
+        /// <summary>LLM-assembled Workflow construction plan (shell-first; step count follows the user goal).</summary>
+        public const string TemplateWorkflowLedConstruction = "workflow_led_construction";
+
+        /// <summary>True when a persisted plan is a Workflow trunk plan (templates or planner).</summary>
+        public static bool IsWorkflowTrunkPlan(AgentPlan plan)
+        {
+            if (plan == null) return false;
+            var key = (plan.TemplateKey ?? "").Trim();
+            if (string.Equals(key, TemplateWorkflowOwnedLiveImport, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (string.Equals(key, TemplateWorkflowApiListLoopDetail, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (string.Equals(key, TemplateWorkflowLedConstruction, StringComparison.OrdinalIgnoreCase))
+                return true;
+            return plan.FromPlanner;
+        }
 
         public static bool LooksMultiStep(string userMessage, List<JObject> chatHistory = null)
         {
@@ -284,15 +328,26 @@ namespace App.BL.AIAgent.GenericAgent
         /// Plain-language Steps UI for API list/all-IDs → loop → get-one detail.
         /// Most steps are Workflow-owned (Kind=trunk) — no Specialist jump required until optional Forms.
         /// </summary>
+        /// <summary>
+        /// Workflow-tree-first plan: Step 1 scaffolds the Automation task shell; later steps
+        /// fill each placeholder task (API → Import Setting → bind). SubSteps show 2.1 / 2.2 …
+        /// Task names are defaults — agent may rename to match the user's domain (materials, orders, …).
+        /// </summary>
         public static AgentPlan BuildWorkflowApiListLoopDetailPlan(bool includeForms)
         {
+            const string listTaskKey = "import_list_ids";
+            const string listTaskName = "Import all reference IDs";
+            const string loopTaskKey = "iterate_each_id";
+            const string loopTaskName = "Iterate each reference ID";
+            const string detailTaskKey = "import_one_detail";
+            const string detailTaskName = "Import detail for one ID";
+
             var plan = new AgentPlan
             {
-                Title = "Import via list → loop → detail",
+                Title = "Workflow: list → loop → detail",
                 Summary =
-                    "Connect the APIs, load the ID list into its own tables, prepare detail import, " +
-                    "then automate: load all IDs and for each ID load full details. " +
-                    "Screens to browse data are optional at the end.",
+                    "Build and fill the Automation task tree (list → Iteration → detail). " +
+                    "Rename tasks to match the user's APIs when known. Browse screens optional at the end.",
                 TemplateKey = TemplateWorkflowApiListLoopDetail,
                 CurrentStepIndex = 0,
                 Steps = new List<AgentPlanStep>
@@ -300,51 +355,161 @@ namespace App.BL.AIAgent.GenericAgent
                     new AgentPlanStep
                     {
                         Index = 0,
-                        Title = "Connect APIs (and access token)",
+                        Title = "Scaffold Workflow + placeholder task tree",
                         Detail =
-                            "Register the provider and each API the user named (shared header token when required). " +
-                            "Capture a sample response for every API.",
+                            "Confirm Application if unclear. create_workflow, then add_task placeholders only " +
+                            "(types + names; leave restApiDbImportSettingId empty): " +
+                            "(1) '" + listTaskName + "' (Import Rest 71) under root — loads all reference IDs; " +
+                            "(2) '" + loopTaskName + "' (Composition with Iteration / IsBatchCommand) — walks each ID; " +
+                            "(3) '" + detailTaskName + "' (Import Rest 71) under the Iteration — loads one detail per ID. " +
+                            "workflow_open / reload so the left tree shows the empty shell. Do NOT invent API samples yet.",
                         OwnerSkillKey = WorkflowSkillKey,
                         OwnerName = WorkflowConfigConstants.DisplayName,
-                        DoneWhen = "Provider + APIs saved with samples (and required headers).",
-                        Kind = "trunk"
+                        DoneWhen =
+                            "Workflow exists with named placeholder tasks: list Import (71) → Iteration → detail Import (71). Bindings may be empty.",
+                        Kind = "trunk",
+                        TaskKey = "",
+                        TaskName = "",
+                        SubSteps = new List<AgentPlanSubStep>
+                        {
+                            new AgentPlanSubStep
+                            {
+                                Index = 1,
+                                Title = "Create / open Workflow",
+                                Detail = "create_workflow (or open existing) under the chosen Application.",
+                                DoneWhen = "Workflow TransactionId known and editor open."
+                            },
+                            new AgentPlanSubStep
+                            {
+                                Index = 2,
+                                Title = "Add placeholder tasks",
+                                Detail =
+                                    "add_task '" + listTaskName + "' (71), Iteration parent '" + loopTaskName + "', " +
+                                    "child '" + detailTaskName + "' (71). Omit setting ids.",
+                                DoneWhen = "Task tree visible with correct types and names."
+                            }
+                        }
                     },
                     new AgentPlanStep
                     {
                         Index = 1,
-                        Title = "Import the ID / list API into its own tables",
+                        Title = "Fill task: " + listTaskName,
                         Detail =
-                            "Create an Import Setting for the list/all-IDs API, sync uniquely named staging tables " +
-                            "(named from that API — not a shared RootObject table), and test import once.",
+                            "Complete Workflow task '" + listTaskName + "' (" + listTaskKey + "): " +
+                            "register/connect the list/all-IDs API (provider + token if needed), create its Import Setting, " +
+                            "sync uniquely named staging tables, test import once, then bind restApiDbImportSettingId onto this task.",
                         OwnerSkillKey = WorkflowSkillKey,
                         OwnerName = WorkflowConfigConstants.DisplayName,
-                        DoneWhen = "List Import Setting + unique staging tables + successful test import.",
-                        Kind = "trunk"
+                        DoneWhen =
+                            "Task '" + listTaskName + "' bound to list Import Setting; staging tables exist; test import OK.",
+                        Kind = "trunk",
+                        TaskKey = listTaskKey,
+                        TaskName = listTaskName,
+                        SubSteps = new List<AgentPlanSubStep>
+                        {
+                            new AgentPlanSubStep
+                            {
+                                Index = 1,
+                                Title = "API: retrieve all reference IDs",
+                                Detail =
+                                    "Provider + list/all-IDs API (shared header token when required). " +
+                                    "api_cfg_capture_sample — never invent response JSON.",
+                                DoneWhen = "List API saved with sample (and required headers)."
+                            },
+                            new AgentPlanSubStep
+                            {
+                                Index = 2,
+                                Title = "Import Setting + staging tables",
+                                Detail =
+                                    "import_cfg_create_from_api for the list API; uniquely named tables " +
+                                    "(from that API — not a shared RootObject); test import once.",
+                                DoneWhen = "List Import Setting + unique tables + successful test import."
+                            },
+                            new AgentPlanSubStep
+                            {
+                                Index = 3,
+                                Title = "Bind onto Workflow task '" + listTaskName + "'",
+                                Detail =
+                                    "workflow_config_one_task / set_binding: restApiDbImportSettingId on task '" +
+                                    listTaskName + "'. request_workflow_reload.",
+                                DoneWhen = "Left tree shows this task bound to the list Import Setting."
+                            }
+                        }
                     },
                     new AgentPlanStep
                     {
                         Index = 2,
-                        Title = "Prepare the detail API import",
+                        Title = "Configure task: " + loopTaskName,
                         Detail =
-                            "Create an Import Setting for the get-one-by-id API, sync its own uniquely named tables, " +
-                            "and test import with one sample id.",
+                            "Complete Workflow Iteration task '" + loopTaskName + "' (" + loopTaskKey + "): " +
+                            "set batch source to the list staging table / reference-ID column produced by '" +
+                            listTaskName + "'. Prefer Workflow shell Iteration (IsBatchCommand) so each KEY " +
+                            "is passed as RID to the detail child.",
                         OwnerSkillKey = WorkflowSkillKey,
                         OwnerName = WorkflowConfigConstants.DisplayName,
-                        DoneWhen = "Detail Import Setting + unique staging tables + successful sample import.",
-                        Kind = "trunk"
+                        DoneWhen =
+                            "Task '" + loopTaskName + "' Iteration sources the reference-ID column from the list import tables.",
+                        Kind = "trunk",
+                        TaskKey = loopTaskKey,
+                        TaskName = loopTaskName,
+                        SubSteps = new List<AgentPlanSubStep>
+                        {
+                            new AgentPlanSubStep
+                            {
+                                Index = 1,
+                                Title = "Point Iteration at list ID column",
+                                Detail =
+                                    "DataSet/Search (or equivalent) yields reference IDs from '" + listTaskName +
+                                    "' staging tables. IsBatchCommand on this Composition.",
+                                DoneWhen = "Iteration KEY = reference ID column."
+                            }
+                        }
                     },
                     new AgentPlanStep
                     {
                         Index = 3,
-                        Title = "Automate: load all IDs, then loop details",
+                        Title = "Fill task: " + detailTaskName,
                         Detail =
-                            "Build the Workflow: first task loads all IDs; then an Iteration loop walks each ID; " +
-                            "inside the loop, the detail import runs with that ID as the API parameter. " +
-                            "Confirm the application name with the user if unclear.",
+                            "Complete Workflow task '" + detailTaskName + "' (" + detailTaskKey + ") under the Iteration: " +
+                            "register the get-one-by-id API, create its Import Setting + tables, test with one sample id, " +
+                            "bind onto this task, map the API id parameter to Iteration KEY (-1).",
                         OwnerSkillKey = WorkflowSkillKey,
                         OwnerName = WorkflowConfigConstants.DisplayName,
-                        DoneWhen = "Workflow has list import → Iteration on the ID column → detail import mapped to the loop key.",
-                        Kind = "trunk"
+                        DoneWhen =
+                            "Task '" + detailTaskName + "' bound; detail Import Setting ready; API param mapped to loop KEY.",
+                        Kind = "trunk",
+                        TaskKey = detailTaskKey,
+                        TaskName = detailTaskName,
+                        SubSteps = new List<AgentPlanSubStep>
+                        {
+                            new AgentPlanSubStep
+                            {
+                                Index = 1,
+                                Title = "API: retrieve one detail by ID",
+                                Detail =
+                                    "get-one-by-id (or equivalent) API under the same provider when possible. " +
+                                    "api_cfg_capture_sample with one sample id.",
+                                DoneWhen = "Detail API saved with sample."
+                            },
+                            new AgentPlanSubStep
+                            {
+                                Index = 2,
+                                Title = "Import Setting + tables + sample import",
+                                Detail =
+                                    "import_cfg_create_from_api for the detail API; unique table names; " +
+                                    "test import with one sample id.",
+                                DoneWhen = "Detail Import Setting + tables + successful sample import."
+                            },
+                            new AgentPlanSubStep
+                            {
+                                Index = 3,
+                                Title = "Bind onto task '" + detailTaskName + "' + map loop KEY",
+                                Detail =
+                                    "Bind restApiDbImportSettingId on '" + detailTaskName + "'. " +
+                                    "query/path param → field id -1 (Iteration KEY). request_workflow_reload.",
+                                DoneWhen = "Detail task bound and parameterized by the loop KEY."
+                            }
+                        }
                     }
                 }
             };
@@ -354,7 +519,9 @@ namespace App.BL.AIAgent.GenericAgent
                 {
                     Index = 4,
                     Title = "Screens to browse imported data",
-                    Detail = "Optional: hand off App Builder for Transaction / Form / Search on the imported tables.",
+                    Detail =
+                        "Optional: hand off App Builder for Transaction / Form / Search on the imported tables " +
+                        "(after the Workflow task tree above is bound and runnable).",
                     OwnerSkillKey = "app-builder",
                     OwnerName = "App Builder Agent",
                     DoneWhen = "Browse/edit screens ready (or user skipped).",
@@ -365,7 +532,9 @@ namespace App.BL.AIAgent.GenericAgent
             {
                 Index = plan.Steps.Count,
                 Title = "Done",
-                Detail = "List→loop→detail automation is configured; run or schedule as needed.",
+                Detail =
+                    "Workflow task tree is complete: '" + listTaskName + "' → '" + loopTaskName + "' → '" +
+                    detailTaskName + "'. Run or schedule as needed.",
                 OwnerSkillKey = "",
                 OwnerName = "",
                 DoneWhen = "User is satisfied.",
@@ -382,9 +551,9 @@ namespace App.BL.AIAgent.GenericAgent
             {
                 Title = "Live import via Workflow",
                 Summary =
-                    "Import Setting configures mapping + staging tables only. " +
-                    "Live JSON / Excel / API loads run through Workflow Import-type tasks. " +
-                    "This Workflow Agent owns the trunk.",
+                    "Shell-first: create the Workflow + Import-type task tree first (types and names; setting ids may be empty). " +
+                    "Then fill dependent leaves (Import Setting / API Setting / tables), bind them onto tasks, " +
+                    "and only then add Forms / Search. Workflow Agent owns the trunk.",
                 TemplateKey = TemplateWorkflowOwnedLiveImport,
                 CurrentStepIndex = 0,
                 Steps = new List<AgentPlanStep>
@@ -392,34 +561,41 @@ namespace App.BL.AIAgent.GenericAgent
                     new AgentPlanStep
                     {
                         Index = 0,
-                        Title = "Create / open Workflow + Import task",
-                        Detail = "Add an Import-type task (JSON 66 / Excel 76 / API 71) for live loads.",
+                        Title = "Scaffold Workflow shell + task tree",
+                        Detail =
+                            "create_workflow (if needed) then add_task for the full Import/live tree " +
+                            "(Composition + Import-type 66/76/71, and any named sibling tasks). " +
+                            "Omit jsonImportSettingId / restApiDbImportSettingId until leaf specialists return — bind later.",
                         OwnerSkillKey = WorkflowSkillKey,
                         OwnerName = WorkflowConfigConstants.DisplayName,
-                        DoneWhen = "Workflow shell + Import task exist.",
+                        DoneWhen = "Workflow exists with Import-type task(s) named and typed (bindings may still be empty).",
                         Kind = "specialist"
                     },
                     new AgentPlanStep
                     {
                         Index = 1,
-                        Title = "Import Setting (mapping / staging)",
-                        Detail = "Hand off to Import Setting Configurator for sample → mapping → ensure tables; then return here.",
+                        Title = "Fill Import / API Setting (mapping / staging)",
+                        Detail =
+                            "Hand off to Import Setting Configurator for sample → mapping → ensure tables " +
+                            "(or API table setting); then returnToCaller with settingParameterId.",
                         OwnerSkillKey = ImportSkillKey,
                         OwnerName = "Import Setting Configurator Agent",
-                        DoneWhen = "settingParameterId + staging tables ready.",
+                        DoneWhen = "settingParameterId + staging tables (or API setting) ready.",
                         Kind = "specialist"
                     },
                     new AgentPlanStep
                     {
                         Index = 2,
-                        Title = "Bind Import Setting + live FilePath + publish menu",
-                        Detail = "Bind settingParameterId on the Import task; then mandatory FilePath gate: " +
+                        Title = "Bind settings + live FilePath + publish menu",
+                        Detail =
+                            "Bind settingParameterId / restApiDbImportSettingId on the scaffolded Import task(s); " +
+                            "then mandatory FilePath gate for JSON/Excel (66/76): " +
                             "ask_user source type (server folder/file, URL, FTP folder/file, App File MGT folder/file) → " +
                             "pick App File/Folder or type path/URL → workflow_config_one_task filePath; " +
-                            "platform auto-publishes Add To Main Menu under Workflow Automation.",
+                            "API Import (71) skips FilePath. Platform auto-publishes Add To Main Menu under Workflow Automation.",
                         OwnerSkillKey = WorkflowSkillKey,
                         OwnerName = WorkflowConfigConstants.DisplayName,
-                        DoneWhen = "Import task bound + FilePath set; Workflow published under Workflow Automation menu.",
+                        DoneWhen = "Import task(s) bound (+ FilePath for 66/76); Workflow published under Workflow Automation menu.",
                         // Kind=trunk (NOT return): AdvanceAfterBranchReturn must LAND here after Import Setting returns.
                         // Kind=return was auto-skipped and jumped straight to Forms / App Builder.
                         Kind = "trunk"
@@ -431,11 +607,13 @@ namespace App.BL.AIAgent.GenericAgent
                 plan.Steps.Add(new AgentPlanStep
                 {
                     Index = 3,
-                    Title = "Forms to view & manage data",
-                    Detail = "Hand off App Builder for Transaction / Form / Search; return when done.",
+                    Title = "Forms / Search / Transaction leaves",
+                    Detail =
+                        "Hand off App Builder (or Search View) for Transaction / Form / Search on imported tables; return when done. " +
+                        "Do not invent these leaves before the Workflow shell + bind steps.",
                     OwnerSkillKey = "app-builder",
                     OwnerName = "App Builder Agent",
-                    DoneWhen = "Forms ready on imported tables.",
+                    DoneWhen = "Forms / Search ready on imported tables.",
                     Kind = "specialist"
                 });
             }
@@ -443,7 +621,7 @@ namespace App.BL.AIAgent.GenericAgent
             {
                 Index = plan.Steps.Count,
                 Title = "Done",
-                Detail = "Workflow owns live import; optional schedule / more tasks as needed.",
+                Detail = "Workflow owns live import; optional schedule / more tasks / validate as needed.",
                 OwnerSkillKey = "",
                 OwnerName = "",
                 DoneWhen = "User is satisfied.",
@@ -590,9 +768,12 @@ namespace App.BL.AIAgent.GenericAgent
             if (commands == null || commands.Count == 0) return null;
 
             var finishIdx = -1;
-            var automateIdx = -1;
-            var detailIdx = -1;
+            var scaffoldIdx = -1;
             var listIdx = -1;
+            var iterIdx = -1;
+            var detailIdx = -1;
+            // Legacy title matches (older sessions before Workflow-tree-first rename).
+            var automateIdx = -1;
             for (var i = 0; i < plan.Steps.Count; i++)
             {
                 var s = plan.Steps[i];
@@ -601,62 +782,117 @@ namespace App.BL.AIAgent.GenericAgent
                     || ((s.Title ?? "").IndexOf("Done", StringComparison.OrdinalIgnoreCase) >= 0
                         && string.IsNullOrWhiteSpace(s.OwnerSkillKey)))
                     finishIdx = i;
-                var title = (s.Title ?? "") + " " + (s.Detail ?? "");
+                var title = (s.Title ?? "") + " " + (s.Detail ?? "") + " " + (s.TaskKey ?? "") + " " + (s.TaskName ?? "");
+                if (title.IndexOf("Scaffold", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("placeholder", StringComparison.OrdinalIgnoreCase) >= 0)
+                    scaffoldIdx = i;
+                if (title.IndexOf("import_list_ids", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("Import all reference", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("ID / list", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("list API", StringComparison.OrdinalIgnoreCase) >= 0)
+                    listIdx = i;
+                if (title.IndexOf("iterate_each", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("Iterate each", StringComparison.OrdinalIgnoreCase) >= 0
+                    || (title.IndexOf("Iteration", StringComparison.OrdinalIgnoreCase) >= 0
+                        && title.IndexOf("Configure task", StringComparison.OrdinalIgnoreCase) >= 0))
+                    iterIdx = i;
+                if (title.IndexOf("import_one_detail", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("Import detail for one", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("detail API", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("Prepare the detail", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("Fill task: Import detail", StringComparison.OrdinalIgnoreCase) >= 0)
+                    detailIdx = i;
                 if (title.IndexOf("Automate", StringComparison.OrdinalIgnoreCase) >= 0
                     || title.IndexOf("loop details", StringComparison.OrdinalIgnoreCase) >= 0)
                     automateIdx = i;
-                if (title.IndexOf("detail API", StringComparison.OrdinalIgnoreCase) >= 0
-                    || title.IndexOf("Prepare the detail", StringComparison.OrdinalIgnoreCase) >= 0)
-                    detailIdx = i;
-                if (title.IndexOf("ID / list", StringComparison.OrdinalIgnoreCase) >= 0
-                    || title.IndexOf("list API", StringComparison.OrdinalIgnoreCase) >= 0)
-                    listIdx = i;
             }
 
-            var type71 = commands
+            var type71Any = commands
                 .Where(c => c != null
-                            && c.ActionType == WorkflowConfig.WorkflowContractCatalog.RestApiImportActionType
-                            && c.ActionAttribute?.RestApiDbImportSettingId > 0)
+                            && c.ActionType == WorkflowConfig.WorkflowContractCatalog.RestApiImportActionType)
                 .ToList();
-            if (type71.Count == 0) return null;
+            var type71Bound = type71Any
+                .Where(c => c.ActionAttribute?.RestApiDbImportSettingId > 0)
+                .ToList();
 
-            var outsideLoop = type71
+            var outsideLoopBound = type71Bound
                 .Where(c => !WorkflowConfig.WorkflowValidator.IsUnderIterationMainLoop(
                     commands, Convert.ToInt32(c.Id)))
                 .ToList();
-            var insideLoop = type71
+            var insideLoopBound = type71Bound
+                .Where(c => WorkflowConfig.WorkflowValidator.IsUnderIterationMainLoop(
+                    commands, Convert.ToInt32(c.Id)))
+                .ToList();
+            var insideLoopAny = type71Any
                 .Where(c => WorkflowConfig.WorkflowValidator.IsUnderIterationMainLoop(
                     commands, Convert.ToInt32(c.Id)))
                 .ToList();
             var hasIteration = commands.Any(c => c?.ActionAttribute?.IsBatchCommand == true);
-            var detailKeyMapped = insideLoop.Any(WorkflowConfig.WorkflowValidator.UsesIterationKeyParam);
+            var detailKeyMapped = insideLoopBound.Any(WorkflowConfig.WorkflowValidator.UsesIterationKeyParam);
+
+            // Last actionable work step (never treat Done as "work"). Used to prevent
+            // freshly approved plans from leaping to Done just because an older Workflow
+            // tree on the host already looks complete.
+            var lastWorkIdx = -1;
+            if (detailIdx >= 0) lastWorkIdx = detailIdx;
+            else if (automateIdx >= 0) lastWorkIdx = automateIdx;
+            else if (iterIdx >= 0) lastWorkIdx = iterIdx;
+            else if (listIdx >= 0) lastWorkIdx = listIdx;
+            else if (scaffoldIdx >= 0) lastWorkIdx = scaffoldIdx;
+            if (lastWorkIdx < 0)
+                lastWorkIdx = Math.Max(0, plan.Steps.Count - 2);
 
             int target;
-            if (hasIteration && insideLoop.Count > 0 && detailKeyMapped
-                && (outsideLoop.Count > 0 || type71.Count >= 2))
+            var treeLooksComplete = hasIteration && insideLoopBound.Count > 0 && detailKeyMapped
+                                    && (outsideLoopBound.Count > 0 || type71Bound.Count >= 2);
+            if (treeLooksComplete)
             {
-                // List + Iteration + detail KEY map → Done
-                target = finishIdx >= 0 ? finishIdx : plan.Steps.Count;
+                // Only mark Done when Current is already on/after the last work step.
+                // Otherwise land on last work (or +1) so Approve → reconcile cannot no-op the plan.
+                if (plan.CurrentStepIndex >= lastWorkIdx && finishIdx >= 0)
+                    target = finishIdx;
+                else
+                    target = lastWorkIdx;
             }
-            else if (outsideLoop.Count > 0 && insideLoop.Count > 0)
+            else if (outsideLoopBound.Count > 0 && insideLoopBound.Count > 0 && !detailKeyMapped)
             {
-                // Detail Import Setting exists under loop — Automate step is Current (or Done if no automate step)
-                target = automateIdx >= 0 ? automateIdx : (finishIdx >= 0 ? finishIdx : plan.Steps.Count - 1);
+                // Detail setting bound under loop but KEY map still missing → stay on detail fill
+                target = detailIdx >= 0 ? detailIdx : (automateIdx >= 0 ? automateIdx : plan.CurrentStepIndex);
             }
-            else if (outsideLoop.Count > 0)
+            else if (outsideLoopBound.Count > 0 && (hasIteration || insideLoopAny.Count > 0))
             {
-                // List import ready → Prepare detail is Current
-                target = detailIdx >= 0 ? detailIdx : (listIdx >= 0 ? listIdx + 1 : plan.CurrentStepIndex);
+                // List bound + loop shell present → fill detail task (not Done)
+                target = detailIdx >= 0
+                    ? detailIdx
+                    : (automateIdx >= 0 ? automateIdx : lastWorkIdx);
             }
-            else if (insideLoop.Count > 0 && detailKeyMapped)
+            else if (outsideLoopBound.Count > 0)
             {
-                target = automateIdx >= 0 ? automateIdx : (finishIdx >= 0 ? finishIdx : plan.CurrentStepIndex);
+                // List import bound → configure Iteration (or legacy: prepare detail)
+                target = iterIdx >= 0
+                    ? iterIdx
+                    : (detailIdx >= 0 ? detailIdx : (listIdx >= 0 ? listIdx + 1 : plan.CurrentStepIndex));
+            }
+            else if (type71Any.Count > 0)
+            {
+                // Shell scaffolded (even unbound 71s) → fill list task
+                target = listIdx >= 0
+                    ? listIdx
+                    : (scaffoldIdx >= 0 ? scaffoldIdx + 1 : Math.Max(1, plan.CurrentStepIndex));
             }
             else
                 return null;
 
             if (target < 0) return null;
             if (target > plan.Steps.Count) target = plan.Steps.Count;
+
+            // Never skip multiple steps in one reconcile (Approve + existing tree used to jump 0→Done).
+            if (target > plan.CurrentStepIndex + 1)
+                target = plan.CurrentStepIndex + 1;
+            // And never land on Done unless Current already reached last work.
+            if (finishIdx >= 0 && target >= finishIdx && plan.CurrentStepIndex < lastWorkIdx)
+                target = Math.Min(plan.CurrentStepIndex + 1, lastWorkIdx);
+
             if (target <= plan.CurrentStepIndex) return null;
             return target;
         }
@@ -892,11 +1128,31 @@ namespace App.BL.AIAgent.GenericAgent
                 var label = string.IsNullOrWhiteSpace(s.Title) ? ("Step " + (i + 1)) : s.Title.Trim();
                 var owner = string.IsNullOrWhiteSpace(s.OwnerName) ? s.OwnerSkillKey : s.OwnerName;
                 sb.Append("- ").Append(label);
+                if (!string.IsNullOrWhiteSpace(s.WorkflowKey) || !string.IsNullOrWhiteSpace(s.WorkflowName))
+                    sb.Append(" {WF: ")
+                        .Append(string.IsNullOrWhiteSpace(s.WorkflowName) ? s.WorkflowKey.Trim() : s.WorkflowName.Trim())
+                        .Append('}');
+                if (!string.IsNullOrWhiteSpace(s.TaskName))
+                    sb.Append(" (Workflow task: ").Append(s.TaskName.Trim()).Append(")");
+                if (!string.IsNullOrWhiteSpace(s.RepeatFor))
+                    sb.Append(" ×").Append(s.RepeatFor.Trim());
                 if (!string.IsNullOrWhiteSpace(owner))
                     sb.Append(" — ").Append(owner.Trim());
                 if (!string.IsNullOrWhiteSpace(s.Kind))
                     sb.Append(" [").Append(s.Kind.Trim()).Append("]");
                 sb.AppendLine();
+                if (s.SubSteps != null && s.SubSteps.Count > 0 && i == cur)
+                {
+                    foreach (var sub in s.SubSteps)
+                    {
+                        if (sub == null) continue;
+                        var subLabel = string.IsNullOrWhiteSpace(sub.Title)
+                            ? ("Sub-step " + sub.Index)
+                            : sub.Title.Trim();
+                        sb.Append("    · ").Append(i + 1).Append('.').Append(sub.Index)
+                            .Append(" ").Append(subLabel).AppendLine();
+                    }
+                }
             }
             return sb.ToString().TrimEnd();
         }

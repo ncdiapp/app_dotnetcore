@@ -819,8 +819,11 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
         private static string CheckRestApiImportBinding(int? restApiDbImportSettingId, WorkflowChangeOptions options)
         {
+            // Optional at add_task time (shell-first): Workflow can scaffold Import Rest (71) tasks,
+            // then hand off Import/API Setting, then bind restApiDbImportSettingId on return —
+            // same pattern as JSON 66/76 omitting jsonImportSettingId.
             if (!restApiDbImportSettingId.HasValue || restApiDbImportSettingId.Value <= 0)
-                return "restApiDbImportSettingId is required for Import Rest setting (71): create the ApiTableImportSetting with import_cfg_create_from_api first, then pass its SettingParameterId.";
+                return null;
             if (options?.ApiTableImportSettingExists == null)
                 return "the ApiTableImportSetting cannot be verified in this context.";
             if (!options.ApiTableImportSettingExists(restApiDbImportSettingId.Value))

@@ -88,8 +88,10 @@ namespace App.BL.AIAgent.GenericAgent
                 .ToList();
         }
 
-        public static JObject ToProposalPayload(SpecialistHandoffCandidate c)
+        public static JObject ToProposalPayload(SpecialistHandoffCandidate c, string callerSkillKey = null)
         {
+            var stayAsCancel = SpecialistHandoffPlugin.IsRequiredSpecialistHandoff(
+                callerSkillKey, c?.SkillKey);
             return new JObject
             {
                 ["targetSkillKey"] = c.SkillKey,
@@ -99,7 +101,8 @@ namespace App.BL.AIAgent.GenericAgent
                 ["score"] = c.Score,
                 ["lexicalScore"] = c.LexicalScore,
                 ["phraseScore"] = c.PhraseScore,
-                ["modelScore"] = c.ModelScore
+                ["modelScore"] = c.ModelScore,
+                ["stayAsCancel"] = stayAsCancel
             };
         }
 
