@@ -464,6 +464,29 @@ namespace App.BL.AIAgent.GenericAgent
             var next = ResolveNextAction(advanced);
             if (next.Kind == NextActionKind.Finish || next.Kind == NextActionKind.NoPlan)
             {
+                object mainMenu = null;
+                var finishNote = next.Kind == NextActionKind.Finish
+                    ? "Remaining agent plan is Done — summarize and finish unless the user asks for more."
+                    : AgentPlanBL.FormatPlanDrivenNextHint(advanced);
+                // Safety net: when plan hits Done and Import tasks are fully bound, Add To Main Menu
+                // (same as editor) under Workflow Automation — covers list→loop finish paths that
+                // previously skipped publish when reconcile returned non-null.
+                if (next.Kind == NextActionKind.Finish
+                    && workflowTransactionId > 0
+                    && Plugins.WorkflowConfigPlanPlugin.IsWorkflowImportFullyBound(workflowTransactionId))
+                {
+                    try
+                    {
+                        mainMenu = await Plugins.WorkflowConfigPlanPlugin
+                            .TryPublishMainMenuAsync(context, workflowTransactionId)
+                            .ConfigureAwait(false);
+                        var menuNote = Plugins.WorkflowConfigPlanPlugin.FormatPublishedMenuNote(mainMenu);
+                        if (!string.IsNullOrWhiteSpace(menuNote))
+                            finishNote = menuNote + finishNote;
+                    }
+                    catch { /* non-blocking */ }
+                }
+
                 return new JObject
                 {
                     ["agentPlanAdvanced"] = true,
@@ -471,9 +494,8 @@ namespace App.BL.AIAgent.GenericAgent
                     ["specialistHandoffProposed"] = false,
                     ["nextAction"] = next.Kind.ToString(),
                     ["currentStepIndex"] = advanced?.CurrentStepIndex,
-                    ["note"] = next.Kind == NextActionKind.Finish
-                        ? "Remaining agent plan is Done — summarize and finish unless the user asks for more."
-                        : AgentPlanBL.FormatPlanDrivenNextHint(advanced)
+                    ["mainMenu"] = mainMenu == null ? null : JToken.FromObject(mainMenu),
+                    ["note"] = finishNote
                 };
             }
 

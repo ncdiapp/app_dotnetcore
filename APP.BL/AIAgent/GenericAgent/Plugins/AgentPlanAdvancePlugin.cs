@@ -120,6 +120,25 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var curAfter = AgentPlanBL.GetCurrentStep(advanced);
                 var note = BuildPostAdvanceNote(next, curAfter, before);
 
+                object mainMenu = null;
+                if (next.Kind == AgentPlanRuntimeBL.NextActionKind.Finish)
+                {
+                    try
+                    {
+                        int tid = 0;
+                        WorkflowConfigPlugin.TryResolveWorkflow(context, null, out tid, out _, out _);
+                        if (tid > 0 && WorkflowConfigPlanPlugin.IsWorkflowImportFullyBound(tid))
+                        {
+                            mainMenu = await WorkflowConfigPlanPlugin.TryPublishMainMenuAsync(context, tid)
+                                .ConfigureAwait(false);
+                            var menuNote = WorkflowConfigPlanPlugin.FormatPublishedMenuNote(mainMenu);
+                            if (!string.IsNullOrWhiteSpace(menuNote))
+                                note = menuNote + note;
+                        }
+                    }
+                    catch { /* non-blocking */ }
+                }
+
                 return Ok(new JObject
                 {
                     ["advanced"] = true,
@@ -133,6 +152,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     ["nextAction"] = next.Kind.ToString(),
                     ["agentPlanFinished"] = next.Kind == AgentPlanRuntimeBL.NextActionKind.Finish,
                     ["specialistHandoffProposed"] = false,
+                    ["mainMenu"] = mainMenu == null ? null : JToken.FromObject(mainMenu),
                     ["reason"] = why,
                     ["note"] = note
                 });

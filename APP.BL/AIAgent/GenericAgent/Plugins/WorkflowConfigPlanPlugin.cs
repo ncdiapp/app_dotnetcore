@@ -485,49 +485,37 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     // Values already saved — still sync Steps (list→loop→detail) or live-import bind advance.
                     var listLoopNoChange = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, tid)
                         .ConfigureAwait(false);
+                    object publishedMenuNoChange = null;
+                    if (IsWorkflowImportFullyBound(tid))
+                    {
+                        // Always publish when fully bound — including list→loop (previously skipped when reconcile ≠ null).
+                        publishedMenuNoChange = await TryPublishMainMenuAsync(context, tid).ConfigureAwait(false);
+                    }
+
                     if (listLoopNoChange != null)
                     {
                         await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
                         var finishedNoChange = listLoopNoChange.Value<bool?>("agentPlanFinished") == true;
+                        var menuNote0 = FormatPublishedMenuNote(publishedMenuNoChange);
                         return ApiIntegrationConfigBL.Ok(new
                         {
                             configured = false,
                             message = "The command already has these values; nothing to change.",
                             warnings,
+                            mainMenu = publishedMenuNoChange,
                             listLoopContinue = listLoopNoChange,
                             NextStep = finishedNoChange
                                 ? ("List→loop→detail is complete. Steps Current is Done. "
+                                   + menuNote0
                                    + "REQUIRED: briefly summarize and finish — do NOT stay on Automate.")
-                                : AgentPlanRuntimeBL.FormatNextAfterContinue(listLoopNoChange)
+                                : (menuNote0 + AgentPlanRuntimeBL.FormatNextAfterContinue(listLoopNoChange))
                         });
                     }
 
-                    if (IsWorkflowImportFullyBound(tid))
+                    if (publishedMenuNoChange != null || IsWorkflowImportFullyBound(tid))
                     {
-                        object publishedMenuNoChange = null;
-                        var freshDtoNoChange = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
-                        var pubOkNoChange = PublishWorkflowToMainMenuCore(
-                            tid, freshDtoNoChange?.SaasApplicationId, out var pubErrNoChange, freshDtoNoChange?.TransactionName);
-                        var pubNameNoChange = string.IsNullOrWhiteSpace(freshDtoNoChange?.TransactionName)
-                            ? ("Workflow " + tid)
-                            : freshDtoNoChange.TransactionName.Trim();
-                        publishedMenuNoChange = new
-                        {
-                            attempted = true,
-                            published = pubOkNoChange,
-                            addedToMainMenu = pubOkNoChange,
-                            action = "add_to_main_menu",
-                            parentMenu = "Workflow Automation",
-                            error = pubOkNoChange ? null : pubErrNoChange,
-                            menuPath = pubOkNoChange ? ("Workflow Automation / " + pubNameNoChange) : null,
-                            summary = pubOkNoChange
-                                ? ("Added Workflow '" + pubNameNoChange
-                                   + "' to Workflow Automation menu (Add To Main Menu). "
-                                   + "✗ Do NOT describe this as Created Search View for imported tables.")
-                                : null
-                        };
-                        if (pubOkNoChange)
-                            await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
+                        if (publishedMenuNoChange == null)
+                            publishedMenuNoChange = await TryPublishMainMenuAsync(context, tid).ConfigureAwait(false);
 
                         var trunkContinueNoChange = await AgentPlanRuntimeBL.AdvanceAfterImportBoundAsync(context, tid).ConfigureAwait(false);
                         await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
@@ -642,39 +630,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
 
                 // After Import bind + FilePath are ready: same as editor Add To Main Menu (Workflow Automation submenu).
+                // Publish whenever fully bound — including list→loop (do NOT skip when reconcile advances Current).
                 object publishedMenu = null;
                 object trunkContinue = null;
-                // Prefer list→loop→detail reconcile FIRST — Rest API "fully bound" must not skip it
-                // (AdvanceAfterImportBound previously left Steps stuck on Automate with no Done summary).
                 object listLoopContinue = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, tid)
                     .ConfigureAwait(false);
 
+                if (IsWorkflowImportFullyBound(tid))
+                    publishedMenu = await TryPublishMainMenuAsync(context, tid).ConfigureAwait(false);
+
                 if (listLoopContinue == null && IsWorkflowImportFullyBound(tid))
                 {
-                    var freshDto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(tid, null);
-                    var pubOk = PublishWorkflowToMainMenuCore(
-                        tid, freshDto?.SaasApplicationId, out var pubErr, freshDto?.TransactionName);
-                    var pubName = string.IsNullOrWhiteSpace(freshDto?.TransactionName)
-                        ? ("Workflow " + tid)
-                        : freshDto.TransactionName.Trim();
-                    publishedMenu = new
-                    {
-                        attempted = true,
-                        published = pubOk,
-                        addedToMainMenu = pubOk,
-                        action = "add_to_main_menu",
-                        parentMenu = "Workflow Automation",
-                        error = pubOk ? null : pubErr,
-                        menuPath = pubOk ? ("Workflow Automation / " + pubName) : null,
-                        summary = pubOk
-                            ? ("Added Workflow '" + pubName
-                               + "' to Workflow Automation menu (Add To Main Menu). "
-                               + "✗ Do NOT describe this as Created Search View for imported tables.")
-                            : null
-                    };
-                    if (pubOk)
-                        await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
-
                     // Live-import trunk (non list-loop): advance past Bind + FilePath.
                     trunkContinue = await AgentPlanRuntimeBL.AdvanceAfterImportBoundAsync(context, tid).ConfigureAwait(false);
                     await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
@@ -685,11 +651,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 {
                     await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
                     var finished = (listLoopContinue as JObject)?.Value<bool?>("agentPlanFinished") == true;
+                    var menuNote = FormatPublishedMenuNote(publishedMenu);
                     next = finished
                         ? ("List→loop→detail is complete. Steps Current is Done. "
+                           + menuNote
                            + "REQUIRED: briefly summarize what was built (list import → Iteration → detail KEY map) "
                            + "and that the user can run/schedule the Workflow. Do NOT stay on Automate.")
                         : ("Editor reload requested. Tell the user what changed. "
+                           + menuNote
                            + AgentPlanRuntimeBL.FormatNextAfterContinue(listLoopContinue as JObject));
                 }
                 else if (autoBindImportSetting || trunkContinue != null)
@@ -804,7 +773,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         /// <summary>True when every Import-type task on the Workflow has setting id + real FilePath (API: setting only).</summary>
-        static bool IsWorkflowImportFullyBound(int workflowTransactionId)
+        internal static bool IsWorkflowImportFullyBound(int workflowTransactionId)
         {
             if (workflowTransactionId <= 0) return false;
             try
@@ -849,6 +818,76 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             {
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Same as editor Add To Main Menu under Workflow Automation. Returns payload for tool NextStep / mainMenu.
+        /// Idempotent. Null when Workflow is not ready (caller should gate with <see cref="IsWorkflowImportFullyBound"/>).
+        /// </summary>
+        internal static async Task<object> TryPublishMainMenuAsync(AgentToolContext context, int workflowTransactionId)
+        {
+            if (workflowTransactionId <= 0) return null;
+            try
+            {
+                var freshDto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(workflowTransactionId, null);
+                var pubOk = PublishWorkflowToMainMenuCore(
+                    workflowTransactionId,
+                    freshDto?.SaasApplicationId,
+                    out var pubErr,
+                    freshDto?.TransactionName);
+                var pubName = string.IsNullOrWhiteSpace(freshDto?.TransactionName)
+                    ? ("Workflow " + workflowTransactionId)
+                    : freshDto.TransactionName.Trim();
+                var payload = new
+                {
+                    attempted = true,
+                    published = pubOk,
+                    addedToMainMenu = pubOk,
+                    action = "add_to_main_menu",
+                    parentMenu = "Workflow Automation",
+                    error = pubOk ? null : pubErr,
+                    menuPath = pubOk ? ("Workflow Automation / " + pubName) : null,
+                    summary = pubOk
+                        ? ("Added Workflow '" + pubName
+                           + "' to Workflow Automation menu (Add To Main Menu). "
+                           + "✗ Do NOT describe this as Created Search View for imported tables.")
+                        : null
+                };
+                if (pubOk)
+                    await TryRequestSidebarMenuReloadAsync(context).ConfigureAwait(false);
+                return payload;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        internal static string FormatPublishedMenuNote(object publishedMenu)
+        {
+            if (publishedMenu == null) return "";
+            try
+            {
+                var jo = publishedMenu as JObject ?? JObject.FromObject(publishedMenu);
+                if (jo.Value<bool?>("published") == true || jo.Value<bool?>("addedToMainMenu") == true)
+                {
+                    var path = (jo.Value<string>("menuPath") ?? "Workflow Automation").Trim();
+                    return "Platform Added Workflow to Main Menu (path: " + path + "). "
+                           + "✗ FORBIDDEN: say Created Search View for imported tables. ";
+                }
+                var err = (jo.Value<string>("error") ?? "").Trim();
+                if (!string.IsNullOrWhiteSpace(err))
+                    return "Add To Main Menu was attempted but failed (" + TruncForMenu(err, 160)
+                           + "). Call workflow_publish_to_main_menu. ";
+            }
+            catch { /* ignore */ }
+            return "";
+        }
+
+        static string TruncForMenu(string s, int max)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length <= max) return s ?? "";
+            return s.Substring(0, max) + "…";
         }
 
         /// <summary>
