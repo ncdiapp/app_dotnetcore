@@ -4692,7 +4692,14 @@ namespace App.BL
             actionDto.ActionAttribute.Arguments = AppProjectWorkFlowDataFormSynchBL.ReplaceSQlParamterWithActualValue(dictOneRowFiedIdValue, actionDto.ActionAttribute.Arguments, null, transactionExDto);
 
 
-            if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.CallAiAgent)
+            if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.PromptAiLlm)
+            {
+                foreach (var fieldValue in AppTransactionFormulaBL.MergeSiblingUnitValueToRootUnit(aInputFormData, transactionExDto))
+                    dictOneRowFiedIdValue[fieldValue.Key] = fieldValue.Value;
+                ExecuteCommand_PromptAiLlm(actionDto, aInputFormData, transactionExDto, toReturn,
+                    dictOneRowFiedIdValue, rootCommandDto?.BatchNumber);
+            }
+            else if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.CallAiAgent)
             {
                 ExecuteCommand_CallAiAgent(actionDto, aInputFormData, transactionExDto, toReturn,
                     dictOneRowFiedIdValue, rootCommandDto?.BatchNumber);
@@ -4916,6 +4923,47 @@ namespace App.BL
             }
         }
 
+        private static void ExecuteCommand_PromptAiLlm(AppProjectWorkFlowActionExDto action,
+            AppMasterDetailDto form, AppTransactionExDto transaction,
+            OperationCallResult<TransactionCommandActionResultDto> result,
+            Dictionary<int, object> fields, string batchNumber)
+        {
+            try
+            {
+                var settings = action.ActionAttribute?.LlmPrompt;
+                var error = settings == null ? "Prompt AI LLM settings are required." : settings.Validate();
+                if (error != null) throw new InvalidOperationException(error);
+                if (!transaction.DictAllTransactionField.TryGetValue(settings.ResultFieldId.Value, out var field))
+                    throw new InvalidOperationException("LLM result field does not belong to this transaction.");
+                App.BL.AIAgent.GenericAgent.PromptLlmExecutionBL.ValidateResultField(field);
+                Dictionary<string, object> outputValues = null;
+                if (field.TransactionUnitId.ToString() == form.RootUnitId?.ToString()) outputValues = form.DictOneToOneFields;
+                else if (form.DictSiblingOneToOneFields != null)
+                    form.DictSiblingOneToOneFields.TryGetValue(field.TransactionUnitId.ToString(), out outputValues);
+                if (outputValues == null) throw new InvalidOperationException("LLM result must map to a current Level-1 field.");
+                var identity = (AppClientIdentity)ServerContext.Instance.CurrnetClientIdentity;
+                var provider = App.BL.GenericAgent.AIConfigSettingBL.GetProvider(identity);
+                var model = App.BL.GenericAgent.AIConfigSettingBL.GetModel(identity);
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var response = App.BL.AIAgent.GenericAgent.PromptLlmExecutionBL.ExecuteAsync(settings, identity,
+                    fields, form.BatchCommandIterationRecordKey, form.TransactionId, form.RootPrimaryKeyValue,
+                    batchNumber).GetAwaiter().GetResult();
+                // Validate before mutating; a failed/cancelled request leaves the old field untouched.
+                App.BL.AIAgent.GenericAgent.PromptLlmExecutionBL.ValidateResultField(field, response);
+                outputValues[field.DataBaseFieldName] = response;
+                form.DictRootAndSiblingFieldValue = AppTransactionFormulaBL.MergeSiblingUnitValueToRootUnit(form, transaction);
+                result.Object.ActionResultScalarValue = response;
+                result.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "PromptAiLlm_Result",
+                    ValidationItemType.Message,
+                    $"Prompt AI LLM: {provider} / {model}, {watch.ElapsedMilliseconds} ms\n{response}"));
+            }
+            catch (Exception ex)
+            {
+                result.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "PromptAiLlm_Error",
+                    ValidationItemType.Error, ex.Message));
+            }
+        }
+
         private static void ExecuteCommand_CallAiAgent(AppProjectWorkFlowActionExDto action,
             AppMasterDetailDto form, AppTransactionExDto transaction,
             OperationCallResult<TransactionCommandActionResultDto> result,
@@ -4965,7 +5013,12 @@ namespace App.BL
             toReturn.Object.ActionTypeId = actionDto.ActionType;
             toReturn.Object.FormData = aInputFormData;
 
-            if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.CallAiAgent)
+            if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.PromptAiLlm)
+            {
+                ExecuteCommand_PromptAiLlm(actionDto, aInputFormData, transactionExDto, toReturn,
+                    AppTransactionFormulaBL.MergeSiblingUnitValueToRootUnit(aInputFormData, transactionExDto), null);
+            }
+            else if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.CallAiAgent)
             {
                 ExecuteCommand_CallAiAgent(actionDto, aInputFormData, transactionExDto, toReturn,
                     AppTransactionFormulaBL.MergeSiblingUnitValueToRootUnit(aInputFormData, transactionExDto), null);

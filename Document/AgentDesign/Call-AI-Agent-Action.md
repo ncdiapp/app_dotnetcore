@@ -1,8 +1,12 @@
-# Call AI Agent command
+# Call Local AI Agent command
 
 ActionType **87**, `EmAppTransactionCommandType.CallAiAgent`, is available in Workflow,
 Master–Detail and List Edit command editors. Settings live in existing
 `ActionAttribute.AiAgent` JSON; managed agent definitions are not changed by a run.
+
+The editor offers it under **AI**, after **Prompt AI LLM (88)**. The latter sends a
+single tool-free prompt to the tenant LLM and assigns the raw reply to a text field;
+see [Prompt AI LLM](Prompt-AI-LLM-Action.md).
 
 ## Configuration
 

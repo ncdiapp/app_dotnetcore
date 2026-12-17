@@ -25,7 +25,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         static readonly HashSet<int> AllowedCommandActionTypes = new HashSet<int>
         {
             38, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 53, 54, 57, 59,
-            60, 61, 62, 63, 66, 67, 68, 71, 72, 73, 74, 76, 77, 81, 82, 87, 200, 205
+            60, 61, 62, 63, 66, 67, 68, 71, 72, 73, 74, 76, 77, 81, 82, 87, 88, 200, 205
         };
 
         public static string GetCommands(int transactionId)
@@ -2113,11 +2113,21 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             if (restImportId.HasValue)
                 attr.RestApiDbImportSettingId = restImportId.Value > 0 ? restImportId : null;
 
+            var llmOptions = jo["llmPrompt"] ?? jo["LlmPrompt"];
+            if (llmOptions != null)
+            {
+                if (cmd.ActionType != WorkflowContractCatalog.PromptAiLlmActionType)
+                    return "llmPrompt options require Prompt AI LLM (88).";
+                var llmSetting = llmOptions.ToObject<CommandLlmPromptSettingDto>();
+                var llmError = llmSetting == null ? "llmPrompt settings are required." : llmSetting.Validate();
+                if (llmError != null) return llmError;
+                attr.LlmPrompt = llmSetting;
+            }
             var agentOptions = jo["aiAgent"] ?? jo["AiAgent"];
             if (agentOptions != null)
             {
                 if (cmd.ActionType != WorkflowContractCatalog.CallAiAgentActionType)
-                    return "aiAgent options require Call AI Agent (87).";
+                    return "aiAgent options require Call Local AI Agent (87).";
                 var agentSetting = agentOptions.ToObject<CommandAgentSettingDto>();
                 var agentError = agentSetting == null ? "aiAgent settings are required." : agentSetting.Validate();
                 if (agentError != null) return agentError;

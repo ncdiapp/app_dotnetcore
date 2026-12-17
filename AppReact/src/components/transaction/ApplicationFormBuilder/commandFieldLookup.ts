@@ -54,6 +54,9 @@ export function buildCommandFieldLookups(
       FormulaDisplayName: buildFormulaDisplayName(field, aUnit, { isChildGrid }),
       MessageTemplateDisplay: `[TF_${field.Id}_${dbField}]`,
       ControlType: field.ControlType,
+      DataType: field.DataType,
+      IsPrimaryKey: field.IsPrimaryKey,
+      IsLinkToParentPrimaryKey: field.IsLinkToParentPrimaryKey,
       EntityId: field.EntityId ?? null,
       UnitId: aUnit.Id,
     };

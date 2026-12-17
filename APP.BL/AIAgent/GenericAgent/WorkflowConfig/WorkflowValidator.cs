@@ -400,8 +400,12 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
             switch (at)
             {
+                case WorkflowContractCatalog.PromptAiLlmActionType:
+                    var llmError = attr?.LlmPrompt == null ? "Prompt AI LLM settings are required." : attr.LlmPrompt.Validate();
+                    if (llmError != null) issues.Add(Issue("error", "AI_LLM_CONFIG", llmError, owner, id, null));
+                    break;
                 case WorkflowContractCatalog.CallAiAgentActionType:
-                    var agentError = attr?.AiAgent?.Validate() ?? (attr?.AiAgent == null ? "Call AI Agent settings are required." : null);
+                    var agentError = attr?.AiAgent?.Validate() ?? (attr?.AiAgent == null ? "Call Local AI Agent settings are required." : null);
                     if (agentError != null) issues.Add(Issue("error", "AI_AGENT_CONFIG", agentError, owner, id, null));
                     break;
                 case WorkflowContractCatalog.ExecuteSqlActionType:

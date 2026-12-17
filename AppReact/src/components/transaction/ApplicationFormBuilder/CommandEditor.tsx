@@ -1,4 +1,5 @@
 import { CallAiAgentSection } from './CommandEditorPart/CallAiAgentSection';
+import { PromptAiLlmSection } from './CommandEditorPart/PromptAiLlmSection';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTheme } from '../../../redux/hooks/useTheme';
 import { useErrorMessage } from '../../../redux/hooks/useErrorMessage';
@@ -261,8 +262,14 @@ export function CommandEditor(props: {
               />
             </CollapsibleSection>
 
+            {Number(currentEditAction.ActionType) === 88 ? (
+              <CollapsibleSection sectionId="promptAiLlm" title="Prompt AI LLM" collapsed={!!collapsedBySectionId['promptAiLlm']} onToggle={toggleSection}>
+                <PromptAiLlmSection action={currentEditAction} fields={rootLevelTransFieldLookUpList} onMarkChange={onMarkChange} />
+              </CollapsibleSection>
+            ) : null}
+
             {Number(currentEditAction.ActionType) === 87 ? (
-              <CollapsibleSection sectionId="callAiAgent" title="Call AI Agent" collapsed={!!collapsedBySectionId['callAiAgent']} onToggle={toggleSection}>
+              <CollapsibleSection sectionId="callAiAgent" title="Call Local AI Agent" collapsed={!!collapsedBySectionId['callAiAgent']} onToggle={toggleSection}>
                 <CallAiAgentSection action={currentEditAction} fields={rootLevelTransFieldLookUpList} onMarkChange={onMarkChange} />
               </CollapsibleSection>
             ) : null}

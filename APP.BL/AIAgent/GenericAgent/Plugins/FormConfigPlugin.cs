@@ -466,6 +466,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "actionType MUST be EmAppTransactionCommandType (NOT Link Target 1=Edit/2=Create). " +
             "Common: 50=Refresh, 49=Save, 42=Execute SQL, 43=Data Transfer, 59=Call API, " +
             "200=Composition, 54=Close Window, 60/61/62=Send Message, 57=Command Formula, 205=Validate Required. " +
+            "88=Prompt AI LLM: optionsJson.llmPrompt:{promptTemplate,resultFieldId,timeoutSeconds}; one tool-free tenant LLM request, raw reply to a text field, Save persists. 87=Call Local AI Agent: optionsJson.aiAgent. " +
             "For actionType 43 (Execute Data Transfer): optionsJson.dataTransferSettingId = setting id from " +
             "upsert_data_transfer / get_data_transfers (UI Data Transfer Setting column — NOT ParamId1). " +
             "Optional isNeedToOpenNewForm:true (UI Need To Open Form). " +

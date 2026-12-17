@@ -13,7 +13,8 @@ export const ANGULAR_MASTER_DETAIL_COMMAND_ACTION_TYPE_LIST: TransactionCommandA
   { Id: 38, Display: 'External Method MasterDetail' },
   { Id: 40, Display: 'Call Plugin Web Api' },
   { Id: 42, Display: 'Execute SQL Statement' },
-  { Id: 87, Display: 'Call AI Agent' },
+  { Id: 88, Display: 'Prompt AI LLM' },
+  { Id: 87, Display: 'Call Local AI Agent' },
   { Id: 43, Display: 'Execute Data Transfer' },
   { Id: 205, Display: 'Validate Required Fields' },
   { Id: 44, Display: 'Exec DataModel All Formula' },
@@ -50,7 +51,8 @@ export const ANGULAR_MASTER_DETAIL_COMMAND_ACTION_TYPE_LIST: TransactionCommandA
 
 /** transactionCommandActionEditorCtrl.js — `listEditCommandActionTypeList` (List Edit transactions, EmTransactionOrganizedType.List) */
 export const ANGULAR_LIST_EDIT_COMMAND_ACTION_TYPE_LIST: TransactionCommandActionTypeOption[] = [
-  { Id: 87, Display: 'Call AI Agent' },
+  { Id: 88, Display: 'Prompt AI LLM' },
+  { Id: 87, Display: 'Call Local AI Agent' },
   { Id: 43, Display: 'Execute Data Transfer' },
   { Id: 49, Display: 'Save' },
   { Id: 50, Display: 'Refresh' },
@@ -59,7 +61,8 @@ export const ANGULAR_LIST_EDIT_COMMAND_ACTION_TYPE_LIST: TransactionCommandActio
 
 /** workflowAutomationEditorCtrl.js — `masterDetailCommandActionTypeList` (workflow automation editor) */
 export const ANGULAR_WORKFLOW_AUTOMATION_COMMAND_ACTION_TYPE_LIST: TransactionCommandActionTypeOption[] = [
-  { Id: 87, Display: 'Call AI Agent' },
+  { Id: 88, Display: 'Prompt AI LLM' },
+  { Id: 87, Display: 'Call Local AI Agent' },
   { Id: 42, Display: 'Execute SQL Statement' },
   { Id: 49, Display: 'Save' },
   { Id: 50, Display: 'Refresh' },
@@ -141,7 +144,8 @@ export const ANGULAR_WORKFLOW_EMBEDDED_COMMAND_ACTION_TYPE_LIST: TransactionComm
   { Id: 38, Display: 'External Method MasterDetail' },
   { Id: 40, Display: 'Call Plugin Web Api' },
   { Id: 42, Display: 'Execute SQL Statement' },
-  { Id: 87, Display: 'Call AI Agent' },
+  { Id: 88, Display: 'Prompt AI LLM' },
+  { Id: 87, Display: 'Call Local AI Agent' },
   { Id: 43, Display: 'Execute Data Transfer' },
   { Id: 205, Display: 'Validate Required Fields' },
   { Id: 44, Display: 'Exec DataModel All Formula' },

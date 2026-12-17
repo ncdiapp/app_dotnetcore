@@ -16,6 +16,7 @@ export const COMMAND_ACTION_TYPE_PICKER_EXCLUDED_IDS = new Set<number>([
   51, // UI: Open Form Creation Window
   55, // UI: Open Form Edit Window
   70, // Create User
+  87, // Temporarily hide Call Local AI Agent; remove this line to restore.
 ]);
 
 export type CommandTypeTaxonomyContext = 'masterDetail' | 'listEdit' | 'workflowEmbedded';
@@ -66,7 +67,7 @@ function leaf(actionTypeId: number): CommandTypeLeaf {
 
 /**
  * Full Master–Detail taxonomy (before context / exclusion filters).
- * L1 order: Composition → Form & Data → Messaging → API → Import & File → UI.
+ * L1 order: Composition → Form & Data → Messaging → API → Import & File → UI → AI.
  * Form & Data / Import & File are flat L1→leaf (former L2 groups removed or promoted).
  */
 export const COMMAND_TYPE_TAXONOMY_ROOT: CommandTypeCategory[] = [
@@ -105,7 +106,7 @@ export const COMMAND_TYPE_TAXONOMY_ROOT: CommandTypeCategory[] = [
     id: 'apiIntegration',
     /** Call API / Plugin / External Method / External Exe */
     label: 'API, Plugin & External Process',
-    children: [leaf(87), leaf(59), leaf(40), leaf(38), leaf(68)],
+    children: [leaf(59), leaf(40), leaf(38), leaf(68)],
   },
   {
     kind: 'category',
@@ -130,9 +131,15 @@ export const COMMAND_TYPE_TAXONOMY_ROOT: CommandTypeCategory[] = [
     // Save As is a UI dialog/window action (Angular Display still "UI: Save As")
     children: [leaf(54), leaf(53), leaf(48), leaf(74), leaf(47)],
   },
+  {
+    kind: 'category',
+    id: 'ai',
+    label: 'AI',
+    children: [leaf(88), leaf(87)],
+  },
 ];
 
-const LIST_EDIT_ALLOWED = new Set<number>([43, 49, 50, 87, 200]);
+const LIST_EDIT_ALLOWED = new Set<number>([43, 49, 50, 87, 88, 200]);
 
 /** UI:* types excluded from workflow embedded editor (Angular parity + no Create User). */
 const WORKFLOW_EMBEDDED_UI_TYPE_IDS = new Set<number>([47, 48, 51, 53, 54, 55, 74]);

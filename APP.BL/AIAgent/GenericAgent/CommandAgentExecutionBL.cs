@@ -17,10 +17,10 @@ namespace App.BL.AIAgent.GenericAgent
             IDictionary<int, object> fields, string loopKey, int transactionId, int commandId, object recordId,
             string batchNumber, CancellationToken cancellation = default)
         {
-            var error = setting?.Validate() ?? (setting == null ? "Call AI Agent settings are required." : null);
+            var error = setting?.Validate() ?? (setting == null ? "Call Local AI Agent settings are required." : null);
             if (error != null) throw new InvalidOperationException(error);
             if (BackgroundAgentExecution.Current != null)
-                throw new InvalidOperationException("A background agent cannot recursively execute another Call AI Agent command. Use handoff instead.");
+                throw new InvalidOperationException("A background agent cannot recursively execute another Call Local AI Agent command. Use handoff instead.");
             var prompt = BackgroundAgentExecution.ExpandPrompt(setting.PromptTemplate, loopKey, fields,
                 setting.InputFieldMappings, transactionId, recordId);
             var expanded = JsonConvert.DeserializeObject<CommandAgentSettingDto>(JsonConvert.SerializeObject(setting));
