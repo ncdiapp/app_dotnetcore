@@ -184,6 +184,10 @@ IF COL_LENGTH('dbo.AppGenericAgentSession', 'TrustJson') IS NULL
                 nameof(EnsureAppBuilderEditorSession));
         }
 
+        internal static bool EnsureBackgroundCommandSession(string key, string skillKey, int userId, int dataSourceId)
+            => !string.IsNullOrWhiteSpace(key) && key.StartsWith("command-agent:", StringComparison.Ordinal)
+                && EnsureHostedSkillSession(key, userId, dataSourceId, skillKey, nameof(EnsureBackgroundCommandSession));
+
         static bool EnsureHostedSkillSession(
             string sessionKey, int userId, int dataSourceId, string skillKey, string logName)
         {

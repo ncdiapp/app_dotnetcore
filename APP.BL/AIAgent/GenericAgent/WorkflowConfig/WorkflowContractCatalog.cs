@@ -8,7 +8,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
     /// <summary>
     /// Versioned, code-derived contract for the Workflow Automation module as seen by the App Workflow Agent.
     /// Source of truth cross-checked against:
-    ///   - AppReact transactionCommandTypeTaxonomy.ts (workflowEmbedded picker: 27 types)
+    ///   - AppReact transactionCommandTypeTaxonomy.ts (workflowEmbedded picker: 28 types)
     ///   - EmAppTransactionCommandType (server enum)
     ///   - AppActionAttributeDto / ChildTransactionCommandDto
     ///   - AppTransactionCommandBL (execution paths)
@@ -20,8 +20,9 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public const int SchemaVersion = 1;
 
         /// <summary>Bump when the catalog changes so the Agent / UI / tests see a new revision.</summary>
-        public const string ContractRevision = "wf-contract-7";
+        public const string ContractRevision = "wf-contract-8";
 
+        public const int CallAiAgentActionType = 87;
         public const int CompositionActionType = 200;
         public const int ExecuteSqlActionType = 42;
         public const int ExecuteDataTransferActionType = 43;
@@ -46,7 +47,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         private static OperationTypeInfo T(int id, string name, string cat, string note, params string[] fields)
             => new OperationTypeInfo { ActionType = id, Name = name, Category = cat, Note = note, ConfigFields = fields };
 
-        /// <summary>The 27 types offered by the workflowEmbedded editor (audit 2026-11-30).</summary>
+        /// <summary>The 28 types offered by the workflowEmbedded editor (audit 2026-11-30).</summary>
         public static readonly IReadOnlyList<OperationTypeInfo> WorkflowEmbeddedTypes = new List<OperationTypeInfo>
         {
             T(200, "Composition", "composition",
@@ -80,6 +81,11 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 "ActionAttribute.NotificationDestinationPartnerIdTransactionFiledId"),
             T(63, "Send SMS (phone field)", "messaging", "SMS to the phone number in a transaction field.",
                 "ActionAttribute.SmsMessageToPhoneNumberFiledId"),
+            T(87, "Call AI Agent", "api",
+                "Runs a selected entry agent server-side; prompt tokens [LOOPKEY], {{Loop.Key}}, {{Field.ID}}, [TF_ID_Name], {{Input.Name}} are expanded from current values. " +
+                "ActionAttribute.AiAgent: entryAgentSkillKey, promptTemplate, decisionInstructions, timeoutSeconds, maxSteps, maxHandoffDepth, inputFieldMappings (name?field id), resultFieldId. " +
+                "Handoffs and questions are resolved automatically for this invocation; final status/result JSON is returned. Save result fields explicitly. add_task accepts aiAgent with these settings.",
+                "ActionAttribute.AiAgent"),
             T(59, "Call API Operation", "api",
                 "One Workflow task: calls a Provider API Operation and maps request/response through the Data Transfer setting bound on this command (DataTransferSettingId). " +
                 "Creating/editing that setting (upsert_data_transfer) is configuring THIS Call API task, not a separate Workflow step and not Type 43. " +
@@ -434,7 +440,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             "Import Rest (71) = LIVE ApiTableImportSetting. Bind RestApiDbImportSettingId; map query/path to field id or -1 (Iteration KEY). List-then-loop-detail: GetAll+GetOne ⇒ Type71 list → Iteration KEY → Type71 detail {\"param\":-1}. FORBIDDEN: lone GetDetail, Iteration off, param Not mapped, abandoning list Import after sync error.",
             "API paths: A=Call API 59 on Form; B=ApiTableImport+71; C=JSON 66/76. Read importPaths; ask_user when ambiguous. List+detail also needs ask_user ONE PATH B BUILD PLAN (Path A/B alone is not enough).",
             "NEVER FinalResponse 'please confirm below' without ask_user in the SAME turn. After Path A/B: list+detail/parameterized Path B → ONE PATH B BUILD PLAN once then tools; else call next tools. Pause only via ask_user(single_choice).",
-            "Path A design (agent should build this shape): Workflow Iteration Composition (IsBatchCommand + DataSet/Search KEY) → attach_external ONE peer Composition (Call API 59 + Save 49 as its children). Set BatchLoopKeyMapToTransFieldId once on the peer Composition. Leaf-only attach_external can run but is a weaker design — prefer the Composition wrapper when creating. Never leave a named Iteration Loop unchecked/without KEY source.",
+            "Path A: Workflow Iteration Composition (IsBatchCommand + DataSet/Search KEY) → attach_external peer Composition containing Call API 59 + Save 49. Set BatchLoopKeyMapToTransFieldId on that peer. Prefer the Composition wrapper to leaf-only attachment. Iteration requires an enabled KEY source.",
             "Iteration config convenience: workflow_config_one_task optionsJson.iteration={enabled:true, sourceType:'dataset', dataSetId, keyFieldName} (or search/childUnit). Peer KEY: batchLoopKeyMapToFieldId on the attach_external peer commandId. Prefer these over raw IsBatchCommand / BatchCommand* actionAttribute fields.",
             "Reusing an existing Iteration task is incomplete while its DataSet is an empty stub (no Data Source/SQL). workflow_validate reports BATCH_DATASET_UNUSABLE; workflow_get_one_task_config returns iterationWarnings. Fix with upsert_dataset + get_dataset_columns, then rebind iteration — do not claim done after attach_task alone.",
             "Path A peer Form must be the business destination (e.g. Material Product via propose_schema FULL response / create_hierarchy_from_tables / existing business TX). " +
@@ -445,11 +451,11 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             "Edges with empty CommandDisplay are skipped by the executor.",
             "A Command defined in the workflow but not referenced by any reachable Composition never runs (orphan); do not describe it as a child of the root.",
             "Configuration writes are ONLY workflow_plan_configuration then workflow_apply_configuration_plan. The plan is immutable and bound to planRef, planHash, the user and the Workflow revision; the platform asks the user once at apply time. Never pass or claim a confirmed flag, and never say a change was made before workflow_apply_configuration_plan returned applied=true.",
-            "A plan can create tasks of types 200, 42, 49, 50, 205, 44, 45, 43, 59, 71, 66 and 76. Composition (200) and Execute SQL (42) get SQL from the plan; 43/59 need an EXISTING dataTransferSettingId. Shell-first: 71 may omit restApiDbImportSettingId at add_task (bind later after ApiTableImportSetting exists); 66/76 may omit jsonImportSettingId at add_task (bind later after Import Setting creates from a real sample) and optional filePath. Prefer create_workflow + full task tree (types/names) first, then fill dependent settings in later plan steps. Other defaults are finished with workflow_config_one_task. Parameters: add_param / set_param / remove_param as before. workflow_save_as copies a saved Workflow. create_workflow as first plan op creates a new Workflow under one confirmation.",
+            "A plan can create types 200,42,49,50,205,44,45,43,59,71,66,76,87. Type87 requires aiAgent settings (entryAgentSkillKey,promptTemplate). Composition (200) and Execute SQL (42) get SQL from the plan; 43/59 need an EXISTING dataTransferSettingId. Shell-first: 71 may omit restApiDbImportSettingId at add_task (bind later after ApiTableImportSetting exists); 66/76 may omit jsonImportSettingId at add_task (bind later after Import Setting creates from a real sample) and optional filePath. Prefer create_workflow + full task tree (types/names) first, then fill dependent settings in later plan steps. Other defaults are finished with workflow_config_one_task. Parameters: add_param / set_param / remove_param as before. workflow_save_as copies a saved Workflow. create_workflow as first plan op creates a new Workflow under one confirmation.",
             "attach_external {transaction, task} runs a command of ANOTHER Transaction (the command must exist there); it runs in a new-record context with an empty record key. detach_external only removes the edge. reorder is not supported on a parent that has external edges.",
             "remove_task permanently deletes the command. Plans refuse it while another Workflow runs the command through an external Transaction edge (workflow_get_where_used_by_other_workflows shows them) or when that check cannot run; Scheduler tasks and menus are not checked. Prefer detach unless the user asked to delete.",
             "Iteration dual path: (1) PREFERRED shell — IsBatchCommand on Workflow Composition; DataSet/Search yields KEYs; each tick keeps Workflow form context and passes KEY as TransactionRId to External children (BatchCommandIterationRecordKey). Style/Product commands must NOT query the whole KEY list. (2) LEGACY peer-DM — IsBatchCommand on Style/Product Composition still reloads that DM by KEY then runs internal children (unchanged).",
-            "Do not tell users that Iteration must live on the peer DM. Prefer Workflow shell Iteration + attach_external peer commands. Peer-DM Iteration remains valid for older configs.",
+            "Prefer Workflow shell Iteration + attach_external peer commands. Peer-DM Iteration remains valid.",
             "Run state, retries, durable queues and triggers beyond Windows Scheduler Create Task do not exist yet; do not promise them."
         };
 

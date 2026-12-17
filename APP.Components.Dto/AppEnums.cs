@@ -203,6 +203,8 @@ namespace APP.Components.Dto
         ConvertFromXmlToJson = 81,
         ConvertBackFromJsonToXml = 82,
 
+        CallAiAgent = 87,
+
         //CreateWindowsSchedulerTask = 91,
 
         StartProject = 101,

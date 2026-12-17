@@ -37,7 +37,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "To CREATE a new Workflow make the FIRST operation create_workflow {name,applicationId?} and omit workflowTransactionId: the new Workflow gets the " +
             "default parameters and a root Composition, and the following operations (add_task with parent omitted = root, ...) configure it in the same plan. " +
             "Tasks are referenced by command id or by the key of an earlier add_task. Operations: " +
-            "create_workflow {name,applicationId?} (first op only) | attach_external {transaction,task,parent?,position?,skip?,continueOnError?,predictValue?} (run a command of ANOTHER Transaction; task = its command id) | detach_external {transaction,task,parent?} | add_task {key,name,actionType(200|42|49|50|205|44|45|43|59|71|66|76),parent?,position?,sql?(42),dataTransferSettingId?(required for 43/59),restApiDbImportSettingId? (optional for 71 — scaffold first, bind after API/Import Setting return),jsonImportSettingId?/filePath? (optional for 66/76 — scaffold first, bind after Import Setting return),queryParamMappingsJson?/pathParamMappingsJson? (71; {\"referenceid\":-1}=Iteration KEY),skip?,continueOnError?,predictValue?,description?} | " +
+            "create_workflow {name,applicationId?} (first op only) | attach_external {transaction,task,parent?,position?,skip?,continueOnError?,predictValue?} (run a command of ANOTHER Transaction; task = its command id) | detach_external {transaction,task,parent?} | add_task {key,name,actionType(200|42|49|50|205|44|45|43|59|71|66|76|87),aiAgent?(87: entryAgentSkillKey,promptTemplate,decisionInstructions,timeoutSeconds,maxSteps,maxHandoffDepth,inputFieldMappings,resultFieldId),parent?,position?,sql?(42),dataTransferSettingId?(required for 43/59),restApiDbImportSettingId? (optional for 71 — scaffold first, bind after API/Import Setting return),jsonImportSettingId?/filePath? (optional for 66/76 — scaffold first, bind after Import Setting return),queryParamMappingsJson?/pathParamMappingsJson? (71; {\"referenceid\":-1}=Iteration KEY),skip?,continueOnError?,predictValue?,description?} | " +
             "attach_task {task,parent?,position?,skip?,continueOnError?,predictValue?} (re-attach an existing/orphan command) | " +
             "detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | " +
             "set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name} | " +
@@ -2021,6 +2021,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
             };
             if (nt.ActionType == WorkflowContractCatalog.ExecuteSqlActionType) cmd.NotificationMessage = nt.Sql ?? "";
+            if (nt.ActionType == WorkflowContractCatalog.CallAiAgentActionType)
+            {
+                cmd.ActionAttribute ??= new AppActionAttributeDto();
+                cmd.ActionAttribute.AiAgent = nt.AiAgent;
+            }
             if (nt.DataTransferSettingId.HasValue) cmd.DataTransferSettingId = nt.DataTransferSettingId;
             if (nt.ActionType == WorkflowContractCatalog.RestApiImportActionType && nt.RestApiDbImportSettingId.HasValue)
             {

@@ -400,6 +400,10 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
             switch (at)
             {
+                case WorkflowContractCatalog.CallAiAgentActionType:
+                    var agentError = attr?.AiAgent?.Validate() ?? (attr?.AiAgent == null ? "Call AI Agent settings are required." : null);
+                    if (agentError != null) issues.Add(Issue("error", "AI_AGENT_CONFIG", agentError, owner, id, null));
+                    break;
                 case WorkflowContractCatalog.ExecuteSqlActionType:
                     var sql = c.NotificationMessage;
                     var legacySql = attr?.SqlStatement;

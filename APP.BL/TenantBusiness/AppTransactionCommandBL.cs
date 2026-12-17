@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
@@ -4692,7 +4692,12 @@ namespace App.BL
             actionDto.ActionAttribute.Arguments = AppProjectWorkFlowDataFormSynchBL.ReplaceSQlParamterWithActualValue(dictOneRowFiedIdValue, actionDto.ActionAttribute.Arguments, null, transactionExDto);
 
 
-            if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.ExecuteSQLStatement)
+            if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.CallAiAgent)
+            {
+                ExecuteCommand_CallAiAgent(actionDto, aInputFormData, transactionExDto, toReturn,
+                    dictOneRowFiedIdValue, rootCommandDto?.BatchNumber);
+            }
+            else if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.ExecuteSQLStatement)
             {
                 DataModelDateTimeConverterBL.ConvertMasterDetailFromClientToUtc(toReturn.Object.FormData);
                 Dictionary<int, object> fromDBFiledValue = ExcusteSqlStatmentActionWithRootValue(dictOneRowFiedIdValue, actionDto, toReturn, transactionExDto);
@@ -4911,6 +4916,48 @@ namespace App.BL
             }
         }
 
+        private static void ExecuteCommand_CallAiAgent(AppProjectWorkFlowActionExDto action,
+            AppMasterDetailDto form, AppTransactionExDto transaction,
+            OperationCallResult<TransactionCommandActionResultDto> result,
+            Dictionary<int, object> fields, string batchNumber)
+        {
+            try
+            {
+                var settings = action.ActionAttribute?.AiAgent;
+                AppTransactionFieldExDto outputField = null;
+                Dictionary<string, object> outputValues = null;
+                if (settings?.ResultFieldId is int resultFieldId)
+                {
+                    if (!transaction.DictAllTransactionField.TryGetValue(resultFieldId, out outputField))
+                        throw new InvalidOperationException("Agent result field does not belong to this transaction.");
+                    var unitId = outputField.TransactionUnitId;
+                    if (unitId.ToString() == form.RootUnitId?.ToString()) outputValues = form.DictOneToOneFields;
+                    else if (form.DictSiblingOneToOneFields != null)
+                        form.DictSiblingOneToOneFields.TryGetValue(unitId.ToString(), out outputValues);
+                    if (outputValues == null) throw new InvalidOperationException("Agent result must map to a Level-1 field.");
+                }
+                var identity = (AppClientIdentity)ServerContext.Instance.CurrnetClientIdentity;
+                var output = App.BL.AIAgent.GenericAgent.CommandAgentExecutionBL.ExecuteAsync(settings, identity,
+                    fields, form.BatchCommandIterationRecordKey, form.TransactionId,
+                    Convert.ToInt32(action.Id), form.RootPrimaryKeyValue, batchNumber).GetAwaiter().GetResult();
+                var json = output.ToString(Newtonsoft.Json.Formatting.None);
+                result.Object.ActionResultScalarValue = json;
+                if (outputField != null)
+                {
+                    AppMasterDetailFormDataLoadBL.AssignOneFormFieldValueByType(outputValues, outputField, json);
+                    form.DictRootAndSiblingFieldValue = AppTransactionFormulaBL.MergeSiblingUnitValueToRootUnit(form, transaction);
+                }
+                result.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "CallAiAgent_Result",
+                    output.Value<string>("status") == "Succeeded" ? ValidationItemType.Message : ValidationItemType.Error,
+                    "Agent run " + output.Value<string>("agentRunId") + ": " + output.Value<string>("summary")));
+            }
+            catch (Exception ex)
+            {
+                result.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "CallAiAgent_Error",
+                    ValidationItemType.Error, ex.Message));
+            }
+        }
+
         private static void ExecuteSingleCommandByActionType_ListEditTransaction(AppProjectWorkFlowActionExDto actionDto, AppMasterDetailDto aInputFormData, AppTransactionExDto transactionExDto, OperationCallResult<TransactionCommandActionResultDto> toReturn)
         {
             toReturn.Object = new TransactionCommandActionResultDto();
@@ -4918,7 +4965,12 @@ namespace App.BL
             toReturn.Object.ActionTypeId = actionDto.ActionType;
             toReturn.Object.FormData = aInputFormData;
 
-            if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.ExecuteSQLStatement)
+            if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.CallAiAgent)
+            {
+                ExecuteCommand_CallAiAgent(actionDto, aInputFormData, transactionExDto, toReturn,
+                    AppTransactionFormulaBL.MergeSiblingUnitValueToRootUnit(aInputFormData, transactionExDto), null);
+            }
+            else if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.ExecuteSQLStatement)
             {
 
             }

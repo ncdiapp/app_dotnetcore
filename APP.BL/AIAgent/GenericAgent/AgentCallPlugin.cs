@@ -45,6 +45,9 @@ namespace App.BL.AIAgent.GenericAgent
                 }
             }
 
+            if (BackgroundAgentExecution.Current != null)
+                return await BackgroundAgentExecution.Current.RunAsync(targetSkillKey, message).ConfigureAwait(false);
+
             // Prefer AgentToolContext fields (includes DataSourceId). Falling back to
             // ServerContext alone is unsafe: older OverrideThreadIdentity omitted DataSourceId,
             // which made child GetFixture resolve register id 0 → ORMEntityOutOfSyncException.

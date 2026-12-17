@@ -284,10 +284,10 @@ public class WorkflowValidatorTests
 public class WorkflowContractCatalogTests
 {
     [Fact]
-    public void Workflow_embedded_catalog_has_the_27_audited_types_without_duplicates()
+    public void Workflow_embedded_catalog_has_the_28_audited_types_without_duplicates()
     {
         var ids = WorkflowContractCatalog.WorkflowEmbeddedTypes.Select(t => t.ActionType).ToList();
-        Assert.Equal(27, ids.Count);
+        Assert.Equal(28, ids.Count);
         Assert.Equal(ids.Count, ids.Distinct().Count());
     }
 
@@ -379,12 +379,12 @@ public class WorkflowContractCatalogTests
     }
 
     [Fact]
-    public void Traps_mention_orphans_and_overview_lists_all_27_types()
+    public void Traps_mention_orphans_and_overview_lists_all_28_types()
     {
         var traps = WorkflowContractCatalog.BuildContract("traps")["knownContractTraps"]!.ToString();
         Assert.Contains("orphan", traps);
         Assert.Contains("Iteration", traps);
-        Assert.Equal(27, ((Newtonsoft.Json.Linq.JArray)WorkflowContractCatalog.BuildContract()["supportedActionTypes"]!).Count);
+        Assert.Equal(28, ((Newtonsoft.Json.Linq.JArray)WorkflowContractCatalog.BuildContract()["supportedActionTypes"]!).Count);
     }
 
     [Fact]
@@ -422,7 +422,7 @@ public class WorkflowContractCatalogTests
         Assert.DoesNotContain("runs on saved sample JSON, not live data", traps);
         Assert.Contains("LIVE ApiTableImportSetting", traps);
         Assert.Contains("List-then-loop-detail", traps);
-        Assert.Equal("wf-contract-7", (string)paths["contractRevision"]!);
+        Assert.Equal("wf-contract-8", (string)paths["contractRevision"]!);
     }
 }
 

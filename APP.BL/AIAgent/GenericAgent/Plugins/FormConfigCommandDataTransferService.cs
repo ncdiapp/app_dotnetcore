@@ -25,7 +25,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         static readonly HashSet<int> AllowedCommandActionTypes = new HashSet<int>
         {
             38, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 53, 54, 57, 59,
-            60, 61, 62, 63, 66, 67, 68, 71, 72, 73, 74, 76, 77, 81, 82, 200, 205
+            60, 61, 62, 63, 66, 67, 68, 71, 72, 73, 74, 76, 77, 81, 82, 87, 200, 205
         };
 
         public static string GetCommands(int transactionId)
@@ -2065,7 +2065,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         /// <returns>Error message, or null on success.</returns>
-        static string ApplyCommandOptions(
+        internal static string ApplyCommandOptions(
             AppProjectWorkFlowActionExDto cmd,
             JObject jo,
             IList<AppProjectWorkFlowActionExDto> allCommands = null)
@@ -2112,6 +2112,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 "apiTableImportSettingId", "ApiTableImportSettingId");
             if (restImportId.HasValue)
                 attr.RestApiDbImportSettingId = restImportId.Value > 0 ? restImportId : null;
+
+            var agentOptions = jo["aiAgent"] ?? jo["AiAgent"];
+            if (agentOptions != null)
+            {
+                if (cmd.ActionType != WorkflowContractCatalog.CallAiAgentActionType)
+                    return "aiAgent options require Call AI Agent (87).";
+                var agentSetting = agentOptions.ToObject<CommandAgentSettingDto>();
+                var agentError = agentSetting == null ? "aiAgent settings are required." : agentSetting.Validate();
+                if (agentError != null) return agentError;
+                cmd.ActionAttribute.AiAgent = agentSetting;
+            }
 
             // Import JSON / Excel (66/67/76/77): setting id + live FilePath (disk/url/ftp/appfile: / appfilefolder:).
             var jsonImportId = FirstNullableInt(jo, "jsonImportSettingId", "JsonImportSettingId");

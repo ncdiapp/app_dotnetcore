@@ -39,6 +39,9 @@ namespace App.BL.AIAgent.GenericAgent
             bool returnToCaller = false,
             AgentToolContext context = null)
         {
+            if (BackgroundAgentExecution.Current != null)
+                return await BackgroundAgentExecution.Current.HandoffAsync(targetSkillKey,
+                    seedGoal ?? reason, returnToCaller).ConfigureAwait(false);
             targetSkillKey = (targetSkillKey ?? "").Trim();
             reason = (reason ?? "").Trim();
             seedGoal = (seedGoal ?? "").Trim();

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
@@ -43,6 +43,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         [JsonProperty("param", NullValueHandling = NullValueHandling.Ignore)] public string Param { get; set; }
         /// <summary>add_param / set_param: the parameter's default value ("" clears it).</summary>
         [JsonProperty("defaultValue", NullValueHandling = NullValueHandling.Ignore)] public string DefaultValue { get; set; }
+        /// <summary>add_task type 87: invocation-local entry agent, prompt and execution settings.</summary>
+        [JsonProperty("aiAgent", NullValueHandling = NullValueHandling.Ignore)] public CommandAgentSettingDto AiAgent { get; set; }
         /// <summary>add_task (types 43 / 59) and set_binding: the Data Transfer setting the command executes.</summary>
         [JsonProperty("dataTransferSettingId", NullValueHandling = NullValueHandling.Ignore)] public int? DataTransferSettingId { get; set; }
         /// <summary>add_task type 71: ApiTableImportSetting SettingParameterId (RestApiDbImportSettingId).</summary>
@@ -125,6 +127,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             public string Name { get; set; }
             public int ActionType { get; set; }
             public string Description { get; set; }
+            public CommandAgentSettingDto AiAgent { get; set; }
             public string Sql { get; set; }
             public int? DataTransferSettingId { get; set; }
             public int? RestApiDbImportSettingId { get; set; }
@@ -151,7 +154,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         /// <summary>Operation types a plan can currently create (config fully expressible by the ops).</summary>
         public static readonly int[] CreatableActionTypes =
         {
-            WorkflowContractCatalog.CompositionActionType, WorkflowContractCatalog.ExecuteSqlActionType,
+            WorkflowContractCatalog.CompositionActionType, WorkflowContractCatalog.ExecuteSqlActionType, WorkflowContractCatalog.CallAiAgentActionType,
             // no configuration of their own (they act on the Workflow's own data / model settings)
             49, 50, 205, 44, 45,
             // need a Data Transfer setting (dataTransferSettingId)
@@ -351,6 +354,11 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (op.ActionType.Value != WorkflowContractCatalog.ExecuteSqlActionType && op.Sql != null)
                 return "sql is only valid for Execute SQL (42).";
             if (op.Sql != null && op.Sql.Length > MaxSqlChars) return $"sql is longer than {MaxSqlChars} characters.";
+            if (op.ActionType == WorkflowContractCatalog.CallAiAgentActionType)
+            {
+                var agentError = op.AiAgent?.Validate() ?? (op.AiAgent == null ? "aiAgent settings are required for Call AI Agent." : null);
+                if (agentError != null) return agentError;
+            }
             var isBinding = BindingActionTypes.Contains(op.ActionType.Value);
             var isRestImport = op.ActionType.Value == WorkflowContractCatalog.RestApiImportActionType;
             var isJsonImport = op.ActionType.Value == WorkflowContractCatalog.JsonImportActionType
@@ -425,6 +433,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (op.ActionType == WorkflowContractCatalog.ExecuteSqlActionType) cmd.NotificationMessage = op.Sql ?? "";
             if (isBinding) cmd.DataTransferSettingId = op.DataTransferSettingId;
             cmd.ActionAttribute ??= new AppActionAttributeDto();
+            if (op.ActionType == WorkflowContractCatalog.CallAiAgentActionType)
+                cmd.ActionAttribute.AiAgent = JsonConvert.DeserializeObject<CommandAgentSettingDto>(JsonConvert.SerializeObject(op.AiAgent));
             if (isRestImport)
             {
                 cmd.ActionAttribute.RestApiDbImportSettingId = op.RestApiDbImportSettingId;
@@ -444,6 +454,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             res.NewTasks.Add(new WorkflowChangeResult.NewTask
             {
                 Key = op.Key, TempId = cid, Name = cmd.Name, ActionType = op.ActionType.Value, Description = op.Description, Sql = op.Sql,
+                AiAgent = cmd.ActionAttribute.AiAgent,
                 DataTransferSettingId = isBinding ? op.DataTransferSettingId : null,
                 RestApiDbImportSettingId = isRestImport ? op.RestApiDbImportSettingId : null,
                 QueryParamMappingsJson = isRestImport ? op.QueryParamMappingsJson : null,

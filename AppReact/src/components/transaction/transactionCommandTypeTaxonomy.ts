@@ -105,7 +105,7 @@ export const COMMAND_TYPE_TAXONOMY_ROOT: CommandTypeCategory[] = [
     id: 'apiIntegration',
     /** Call API / Plugin / External Method / External Exe */
     label: 'API, Plugin & External Process',
-    children: [leaf(59), leaf(40), leaf(38), leaf(68)],
+    children: [leaf(87), leaf(59), leaf(40), leaf(38), leaf(68)],
   },
   {
     kind: 'category',
@@ -132,7 +132,7 @@ export const COMMAND_TYPE_TAXONOMY_ROOT: CommandTypeCategory[] = [
   },
 ];
 
-const LIST_EDIT_ALLOWED = new Set<number>([43, 49, 50, 200]);
+const LIST_EDIT_ALLOWED = new Set<number>([43, 49, 50, 87, 200]);
 
 /** UI:* types excluded from workflow embedded editor (Angular parity + no Create User). */
 const WORKFLOW_EMBEDDED_UI_TYPE_IDS = new Set<number>([47, 48, 51, 53, 54, 55, 74]);

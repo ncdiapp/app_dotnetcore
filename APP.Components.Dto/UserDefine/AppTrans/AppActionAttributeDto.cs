@@ -12,6 +12,7 @@ namespace APP.Components.EntityDto
 {
     public partial class AppActionAttributeDto
     {
+        public CommandAgentSettingDto AiAgent { get; set; }
         //public List<int> ChildActionIdList { get; set; }
 
         public List<ChildTransactionCommandDto> ChildActionList { get; set; }

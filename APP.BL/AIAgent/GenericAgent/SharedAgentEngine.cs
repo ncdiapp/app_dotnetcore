@@ -458,7 +458,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                     CompanyId        = companyId,
                     DataSourceId     = dsId,
                     LoginUserType    = identity.HasValue ? identity.Value.CurrentLoginUserType : 0,
-                    IsDeterministic  = string.Equals(skillSet.ExecutionMode, "Deterministic", StringComparison.OrdinalIgnoreCase),
+                    IsDeterministic  = BackgroundAgentExecution.Current == null && string.Equals(skillSet.ExecutionMode, "Deterministic", StringComparison.OrdinalIgnoreCase),
                     WorkflowId       = string.IsNullOrEmpty(workflowId) ? Guid.NewGuid().ToString("N") : workflowId,
                     ChatSessionKey   = resolvedChatKey,
                     // Capture before tools run on Task.Run (HttpContext cleared). Prefer HostContext.serverRoot.
@@ -506,7 +506,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                 var kernel = KernelFactory.Build(identity);
                 kernel.FunctionInvocationFilters.Add(new AgentStepFilter(callbacks, enableThinkMode));
                 kernel.AutoFunctionInvocationFilters.Add(
-                    new GenericAgentPruneFilter(skillSet.MaxIterations, skillSet.MaxHistoryTokens, resolvedChatKey));
+                    new GenericAgentPruneFilter(BackgroundAgentExecution.Current?.Setting.MaxSteps ?? skillSet.MaxIterations, skillSet.MaxHistoryTokens, resolvedChatKey));
                 if (!string.IsNullOrWhiteSpace(resolvedChatKey) && !hasFormHost)
                 {
                     try
@@ -524,429 +524,433 @@ A render button click arrives as a user message. If the user picked a row or a f
                     }
                 }
 
-                var schedulerRequest = AgentPlanBL.LooksLikeSchedulerRequest(userMessage);
-                var workflowOwnedLive = !schedulerRequest
-                    && AgentPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory);
-                var needsWorkflowConstructionPlan = !schedulerRequest
-                    && AgentPlanPlannerBL.LooksNeedsWorkflowConstructionPlan(userMessage, chatHistory);
-                var isWorkflowSkill = string.Equals(
-                    skillKey, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase);
-                var isImportSkill = string.Equals(
-                    skillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase);
+                var isWorkflowSkill = string.Equals(skillKey, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase);
+                // Chat-plan recovery and UI handoff cards do not drive a background command.
+                if (BackgroundAgentExecution.Current == null)
+                {
+                    var schedulerRequest = AgentPlanBL.LooksLikeSchedulerRequest(userMessage);
+                    var workflowOwnedLive = !schedulerRequest
+                        && AgentPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory);
+                    var needsWorkflowConstructionPlan = !schedulerRequest
+                        && AgentPlanPlannerBL.LooksNeedsWorkflowConstructionPlan(userMessage, chatHistory);
+                    var isImportSkill = string.Equals(
+                        skillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase);
 
-                // Always for Import Setting Agent: schema from user file only — never invent sampleJson.
-                if (isImportSkill)
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportSampleMustComeFromFileHardRule;
+                    // Always for Import Setting Agent: schema from user file only — never invent sampleJson.
+                    if (isImportSkill)
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportSampleMustComeFromFileHardRule;
 
-                // CREATE branch: block leftover Import Setting tools even if the model still calls them.
-                if (isImportSkill
-                    && ImportCreateBranchGateBL.IsImportCreateMode(new AgentToolContext
+                    // CREATE branch: block leftover Import Setting tools even if the model still calls them.
+                    if (isImportSkill
+                        && ImportCreateBranchGateBL.IsImportCreateMode(new AgentToolContext
+                        {
+                            ChatSessionKey = resolvedChatKey,
+                            SkillKey = skillKey,
+                            UserId = userId,
+                            DataSourceId = dsId
+                        }))
                     {
-                        ChatSessionKey = resolvedChatKey,
-                        SkillKey = skillKey,
-                        UserId = userId,
-                        DataSourceId = dsId
-                    }))
-                {
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportCreatePhaseOnlyHardRule;
-                    kernel.AutoFunctionInvocationFilters.Add(
-                        new ImportCreatePhaseToolGateFilter(resolvedChatKey, skillKey, userId, dsId));
-                }
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportCreatePhaseOnlyHardRule;
+                        kernel.AutoFunctionInvocationFilters.Add(
+                            new ImportCreatePhaseToolGateFilter(resolvedChatKey, skillKey, userId, dsId));
+                    }
 
-                // Schedule create/change must bypass live-import Steps gate (history often still looks like import).
-                if (isWorkflowSkill && schedulerRequest)
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowSchedulerRequestHardRule;
+                    // Schedule create/change must bypass live-import Steps gate (history often still looks like import).
+                    if (isWorkflowSkill && schedulerRequest)
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowSchedulerRequestHardRule;
 
-                if (isUniversal)
-                {
-                    var skillPrompt = await BuildUniversalSkillPromptAsync(
-                        dsId, userMessage, chatHistory, kernel, callbacks, ct).ConfigureAwait(false);
-                    if (!string.IsNullOrWhiteSpace(skillPrompt))
-                        systemPrompt = (systemPrompt ?? "") + "\n\n" + skillPrompt;
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + UniversalHandoffPreferHardRule;
-                    var stayHere = await OfferSpecialistHandoffAsync(
-                        dsId, userMessage, chatHistory, kernel, callbacks, ct,
-                        resolvedChatKey, userId).ConfigureAwait(false);
-                    if (!stayHere)
+                    if (isUniversal)
                     {
-                        runSw.Stop();
-                        AgentLoopLog.Write("RUN_DONE", "ms=" + runSw.ElapsedMilliseconds + " reason=handoff-skip");
-                        await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
-                        return;
-                    }
-                }
-                else if (isWorkflowSkill && schedulerRequest)
-                {
-                    // Already injected WorkflowSchedulerRequestHardRule — skip import trunk / return branches.
-                }
-                else if (isWorkflowSkill && LooksLikeNonImportSpecialistBranchReturn(userMessage, chatHistory))
-                {
-                    // Forms/App Builder (or other Specialist) returned — force-advance if pointer lagged,
-                    // then platform-drive next action (Hand off / Finish / ContinueInPlace).
-                    var returnedSkill = InferReturnedSpecialistSkillKey(
-                        LatestReturnedFromStamp(userMessage, chatHistory));
-                    try
-                    {
-                        var detail = AppGenericAgentSessionBL.LoadBySessionKey(
-                            resolvedChatKey, skillKey, userId, dsId);
-                        var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
-                        if (!string.IsNullOrWhiteSpace(returnedSkill)
-                            && !AgentPlanBL.SpecialistBranchAlreadyCompleted(plan, returnedSkill))
-                        {
-                            plan = AgentPlanRuntimeBL.AdvanceAfterBranchReturn(plan, returnedSkill);
-                            await AgentPlanRuntimeBL.EmitAndPersistAsync(
-                                context,
-                                skillKey,
-                                plan,
-                                "Agent plan advanced after return from " + returnedSkill + ".")
-                                .ConfigureAwait(false);
-                        }
-
-                        var forced = await AgentPlanRuntimeBL.TryForceContinueAfterReturnAsync(
-                                context, 0, returnedSkill)
-                            .ConfigureAwait(false);
-                        if (forced != null && forced.Value<bool?>("specialistHandoffProposed") == true)
-                        {
-                            runSw.Stop();
-                            AgentLoopLog.Write("RUN_DONE",
-                                "ms=" + runSw.ElapsedMilliseconds
-                                + " reason=specialist-return-force-handoff");
-                            await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
-                            return;
-                        }
-                        var specialistSaysDone = forced != null
-                            && (forced.Value<bool?>("agentPlanFinished") == true
-                                || string.Equals(forced.Value<string>("nextAction"), "Finish",
-                                    StringComparison.OrdinalIgnoreCase)
-                                || AgentPlanBL.IsPlanCompleteOrFinish(plan));
-                        var trunkBindStillNeeded = false;
-                        if (specialistSaysDone)
-                        {
-                            try
-                            {
-                                trunkBindStillNeeded =
-                                    AgentPlanRuntimeBL.WorkflowImportBindStillNeeded(0, context);
-                            }
-                            catch { /* non-blocking */ }
-                        }
-                        if (specialistSaysDone && !trunkBindStillNeeded)
-                        {
-                            var doneMsg =
-                                "Specialist branch returned and the remaining agent plan is Done. "
-                                + "Workflow trunk is complete unless you ask for more "
-                                + "(schedule, extra tasks, etc.).";
-                            await Safe(callbacks?.OnToken, doneMsg).ConfigureAwait(false);
-                            runSw.Stop();
-                            AgentLoopLog.Write("RUN_DONE",
-                                "ms=" + runSw.ElapsedMilliseconds + " reason=specialist-return-plan-done");
-                            await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
-                            return;
-                        }
-                        if (forced != null || trunkBindStillNeeded)
-                        {
-                            systemPrompt = (systemPrompt ?? "") + "\n\n"
-                                + "## Platform continue after Return (must act this turn)\n"
-                                + (trunkBindStillNeeded
-                                    ? "Plan pointer may say Done, but list→loop→detail / Import bind is still incomplete "
-                                      + "(Iteration Main Loop, detail Import Setting, or KEY map). "
-                                      + "Do NOT summarize Done. Configure loop + detail THIS TURN "
-                                      + "(or Hand off Import Setting for the unbound detail task).\n"
-                                    : "")
-                                + (forced != null
-                                    ? AgentPlanRuntimeBL.FormatNextAfterContinue(forced)
-                                    : "Continue remaining Workflow trunk work NOW.")
-                                + "\n✗ FORBIDDEN: FinalResponse-only / idle end. Call tools or propose Hand off NOW.";
-                        }
-                    }
-                    catch (Exception swallowed)
-                    {
-                        SwallowLog.Write(swallowed, "specialist-return plan-done short-circuit must not fail the run");
-                    }
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterSpecialistBranchReturnHardRule;
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + PlatformContinueMustActHardRule;
-                }
-                else if (isWorkflowSkill && LooksLikeImportSettingBranchReturn(userMessage, chatHistory))
-                {
-                    // Import Setting returned → usually ContinueInPlace (Bind + FilePath). Still force
-                    // Hand off / Finish when the plan pointer already moved past Bind.
-                    try
-                    {
-                        var forcedImport = await AgentPlanRuntimeBL.TryForceContinueAfterReturnAsync(
-                                context, 0, AgentPlanBL.ImportSkillKey)
-                            .ConfigureAwait(false);
-                        if (forcedImport != null
-                            && forcedImport.Value<bool?>("specialistHandoffProposed") == true)
-                        {
-                            runSw.Stop();
-                            AgentLoopLog.Write("RUN_DONE",
-                                "ms=" + runSw.ElapsedMilliseconds
-                                + " reason=import-return-force-handoff");
-                            await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
-                            return;
-                        }
-                        var importPlanSaysDone = forcedImport != null
-                            && (forcedImport.Value<bool?>("agentPlanFinished") == true
-                                || string.Equals(forcedImport.Value<string>("nextAction"), "Finish",
-                                    StringComparison.OrdinalIgnoreCase));
-                        // Plan pointer often jumps to Done too early (LLM plan missing Bind, or
-                        // list→loop shell). If Import tasks still need bind/FilePath, keep going.
-                        var importBindStillNeeded = false;
-                        if (importPlanSaysDone)
-                        {
-                            try
-                            {
-                                importBindStillNeeded =
-                                    AgentPlanRuntimeBL.WorkflowImportBindStillNeeded(0, context);
-                            }
-                            catch { /* non-blocking */ }
-                        }
-                        if (importPlanSaysDone && !importBindStillNeeded)
-                        {
-                            var doneMsg =
-                                "Import Setting returned and the remaining agent plan is Done. "
-                                + "Tell me if you want schedule, validation, or more tasks.";
-                            await Safe(callbacks?.OnToken, doneMsg).ConfigureAwait(false);
-                            runSw.Stop();
-                            AgentLoopLog.Write("RUN_DONE",
-                                "ms=" + runSw.ElapsedMilliseconds + " reason=import-return-plan-done");
-                            await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
-                            return;
-                        }
-                        var needsIteration = false;
-                        try
-                        {
-                            needsIteration =
-                                AgentPlanRuntimeBL.WorkflowNeedsIterationBeforeDetailImport(0, context);
-                        }
-                        catch { /* non-blocking */ }
-
-                        if (forcedImport != null || importBindStillNeeded || needsIteration)
-                        {
-                            systemPrompt = (systemPrompt ?? "") + "\n\n"
-                                + "## Platform continue after Import Return (must act this turn)\n"
-                                + (importBindStillNeeded
-                                    ? "Import Setting returned but Workflow Import tasks still need "
-                                      + "bind (restApiDbImportSettingId / jsonImportSettingId / "
-                                      + "excelImportSettingId) and/or FilePath for 66/76 only. "
-                                      + "Do NOT summarize Done. Call request_workflow_reload + bind/"
-                                      + "FilePath (66/76) THIS TURN, then continue list→loop→detail.\n"
-                                    : "")
-                                + (needsIteration
-                                    ? "List Import is bound but Loop still has IsBatchCommand OFF. "
-                                      + "REQUIRED THIS TURN: configure Iteration Main Loop "
-                                      + "(IsBatchCommand + Iteration DataSet/KEY from list staging). "
-                                      + "✗ FORBIDDEN: FilePath gate for API (71). ✗ FORBIDDEN: Hand off "
-                                      + "detail Import Setting before Iteration is ON.\n"
-                                    : "")
-                                + (forcedImport != null
-                                    ? AgentPlanRuntimeBL.FormatNextAfterContinue(forcedImport)
-                                    : "Continue Workflow trunk Current step NOW.");
-                        }
-                    }
-                    catch (Exception swallowed)
-                    {
-                        SwallowLog.Write(swallowed, "import-return force-continue must not fail the run");
-                    }
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowOwnedLiveImportHardRule;
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterImportSettingReturnHardRule;
-                    // Steps already approved earlier — refuse a second plan ask_user and keep building.
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + AgentPlanAlreadyApprovedHardRule;
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + PlatformContinueMustActHardRule;
-                }
-                else if (isWorkflowSkill && LooksLikePlatformContinueResume(userMessage, chatHistory))
-                {
-                    // Explicit Resume / [platform_continue] after a stalled Return.
-                    try
-                    {
-                        var forcedResume = await AgentPlanRuntimeBL.TryForceContinueAfterReturnAsync(
-                                context, 0, null)
-                            .ConfigureAwait(false);
-                        if (forcedResume != null
-                            && forcedResume.Value<bool?>("specialistHandoffProposed") == true)
-                        {
-                            runSw.Stop();
-                            AgentLoopLog.Write("RUN_DONE",
-                                "ms=" + runSw.ElapsedMilliseconds
-                                + " reason=platform-continue-force-handoff");
-                            await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
-                            return;
-                        }
-                        if (forcedResume != null
-                            && (forcedResume.Value<bool?>("agentPlanFinished") == true
-                                || string.Equals(forcedResume.Value<string>("nextAction"), "Finish",
-                                    StringComparison.OrdinalIgnoreCase)))
-                        {
-                            var doneMsg =
-                                "Remaining agent plan is Done. Tell me if you want schedule, validation, or more tasks.";
-                            await Safe(callbacks?.OnToken, doneMsg).ConfigureAwait(false);
-                            runSw.Stop();
-                            AgentLoopLog.Write("RUN_DONE",
-                                "ms=" + runSw.ElapsedMilliseconds + " reason=platform-continue-plan-done");
-                            await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
-                            return;
-                        }
-                        if (forcedResume != null)
-                        {
-                            systemPrompt = (systemPrompt ?? "") + "\n\n"
-                                + "## Platform Resume trunk (must act this turn)\n"
-                                + AgentPlanRuntimeBL.FormatNextAfterContinue(forcedResume);
-                        }
-                    }
-                    catch (Exception swallowed)
-                    {
-                        SwallowLog.Write(swallowed, "platform-continue resume must not fail the run");
-                    }
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + PlatformContinueMustActHardRule;
-                    // If history still looks like Import return, keep bind/FilePath rules.
-                    if (LooksLikeImportSettingBranchReturn(userMessage, chatHistory)
-                        || RecentPlainForReturn(chatHistory, 4).IndexOf(
-                            "import setting", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterImportSettingReturnHardRule;
-                        systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
-                    }
-                    else
-                    {
-                        systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterSpecialistBranchReturnHardRule;
-                    }
-                }
-                else if (isWorkflowSkill && LooksLikeStuckAfterImportBoundBeforeForms(userMessage, chatHistory))
-                {
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + StuckAfterImportBoundContinueTrunkHardRule;
-                }
-                else if (isWorkflowSkill && (workflowOwnedLive || needsWorkflowConstructionPlan))
-                {
-                    if (workflowOwnedLive)
-                    {
-                        systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowOwnedLiveImportHardRule;
-                        systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
-                    }
-                    var trunkApproved = await OfferWorkflowOwnedAgentPlanAsync(
-                        userMessage, chatHistory, callbacks, resolvedChatKey, userId, dsId, kernel, ct)
-                        .ConfigureAwait(false);
-                    if (!trunkApproved)
-                    {
-                        // Plan Steps shown (or user chose Stay/Revise) — do NOT start tools until Approve.
-                        var waitMsg =
-                            "Waiting for you to approve the plan before we start. "
-                            + "Click Approve on the Steps card, or tell me what to revise.";
-                        runSw.Stop();
-                        AgentLoopLog.Write("RUN_DONE",
-                            "ms=" + runSw.ElapsedMilliseconds + " reason=agent-plan-awaiting-approve");
-                        await Safe(callbacks?.OnDone, waitMsg).ConfigureAwait(false);
-                        return;
-                    }
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + AgentPlanAlreadyApprovedHardRule;
-                }
-                else if (isWorkflowSkill)
-                {
-                    // Any Workflow session that may touch Import JSON/Excel file tasks.
-                    systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
-                }
-
-                // List→loop→detail: Workflow tree may already be complete while Steps stuck on Automate.
-                // Always reconcile for Workflow skill (not only when the latest user text still looks "live").
-                // Skip early "plan Done" exit when the user explicitly asked to schedule this turn.
-                if (isWorkflowSkill && !schedulerRequest)
-                {
-                    try
-                    {
-                        var reconciled = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, 0)
-                            .ConfigureAwait(false);
-                        if (reconciled != null
-                            && (reconciled.Value<bool?>("agentPlanFinished") == true
-                                || string.Equals(reconciled.Value<string>("nextAction"), "Finish",
-                                    StringComparison.OrdinalIgnoreCase)))
-                        {
-                            // Only short-circuit when the plan pointer was already on/near Done
-                            // before this turn. A fresh Approve must not exit as Done because an
-                            // older host Workflow tree already looks complete.
-                            var planNow = AgentPlanBL.TryFindLatest(
-                                AppGenericAgentSessionBL.LoadBySessionKey(
-                                    resolvedChatKey, skillKey, userId, dsId)?.Messages);
-                            var cur = planNow != null ? Math.Max(0, planNow.CurrentStepIndex) : 0;
-                            var stepCount = planNow?.Steps?.Count ?? 0;
-                            var onOrPastLastWork = stepCount > 0 && cur >= Math.Max(0, stepCount - 2);
-                            if (onOrPastLastWork)
-                            {
-                                var doneMsg =
-                                    "List→loop→detail is already configured on the Workflow. "
-                                    + "Agent plan Steps are Done — you can run or schedule this Workflow. "
-                                    + "Tell me if you want anything else (screens, schedule, validation).";
-                                await Safe(callbacks?.OnToken, doneMsg).ConfigureAwait(false);
-                                runSw.Stop();
-                                AgentLoopLog.Write("RUN_DONE",
-                                    "ms=" + runSw.ElapsedMilliseconds + " reason=list-loop-plan-reconciled-done");
-                                await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
-                                return;
-                            }
-                            AgentLoopLog.Write("PLAN",
-                                "skip early Done exit after reconcile (currentStepIndex=" + cur
-                                + " steps=" + stepCount + ") — continue Current work");
-                        }
-                        if (reconciled != null
-                            && reconciled.Value<bool?>("agentPlanAdvanced") == true)
-                        {
-                            systemPrompt = (systemPrompt ?? "") + "\n\n"
-                                + "Agent plan Steps were advanced to match the Workflow tree. "
-                                + AgentPlanRuntimeBL.FormatNextAfterContinue(reconciled)
-                                + "\nContinue the Current step with tools — do not skip to Done.";
-                        }
-                    }
-                    catch (Exception swallowed)
-                    {
-                        SwallowLog.Write(swallowed, "list-loop plan reconcile must not fail the run");
-                    }
-                }
-
-                // Plan Current already on Forms/App Builder (or another Specialist) but Hand-off card missing:
-                // platform re-proposes and STOPs — do not leave the LLM to invent Done while Current stays on Forms.
-                if (isWorkflowSkill
-                    && !LooksLikeAppBuilderBranchReturn(userMessage, chatHistory)
-                    && !LooksLikeNonImportSpecialistBranchReturn(userMessage, chatHistory))
-                {
-                    try
-                    {
-                        var recovered = await AgentPlanRuntimeBL.TryRecoverOutgoingSpecialistHandoffAsync(context)
-                            .ConfigureAwait(false);
-                        if (recovered)
-                        {
-                            runSw.Stop();
-                            AgentLoopLog.Write("RUN_DONE",
-                                "ms=" + runSw.ElapsedMilliseconds + " reason=plan-specialist-handoff-recover");
-                            await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
-                            return;
-                        }
-                    }
-                    catch (Exception swallowed)
-                    {
-                        SwallowLog.Write(swallowed, "plan specialist handoff recover must not fail the run");
-                    }
-                }
-
-                if (workflowOwnedLive && !isWorkflowSkill)
-                {
-                    // Workflow already handed Import/App Builder this branch — do leaf work; do not bounce back.
-                    if (AgentPlanBL.IsLiveImportSpecialistBranch(skillKey, userMessage, chatHistory))
-                    {
-                        systemPrompt = (systemPrompt ?? "") + "\n\n" + LiveImportBranchLeafHardRule;
-                    }
-                    else
-                    {
-                        // Cold start on a non-Workflow specialist with live-import intent → Workflow owns trunk.
-                        systemPrompt = (systemPrompt ?? "") + "\n\n" + RedirectLiveImportToWorkflowHardRule;
-                        var stayHere = await OfferForcedWorkflowTrunkHandoffAsync(
-                            userMessage, chatHistory, callbacks, resolvedChatKey, userId, dsId, ct)
-                            .ConfigureAwait(false);
+                        var skillPrompt = await BuildUniversalSkillPromptAsync(
+                            dsId, userMessage, chatHistory, kernel, callbacks, ct).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(skillPrompt))
+                            systemPrompt = (systemPrompt ?? "") + "\n\n" + skillPrompt;
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + UniversalHandoffPreferHardRule;
+                        var stayHere = await OfferSpecialistHandoffAsync(
+                            dsId, userMessage, chatHistory, kernel, callbacks, ct,
+                            resolvedChatKey, userId).ConfigureAwait(false);
                         if (!stayHere)
                         {
                             runSw.Stop();
-                            AgentLoopLog.Write("RUN_DONE", "ms=" + runSw.ElapsedMilliseconds + " reason=workflow-trunk-handoff");
+                            AgentLoopLog.Write("RUN_DONE", "ms=" + runSw.ElapsedMilliseconds + " reason=handoff-skip");
                             await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
                             return;
                         }
                     }
+                    else if (isWorkflowSkill && schedulerRequest)
+                    {
+                        // Already injected WorkflowSchedulerRequestHardRule — skip import trunk / return branches.
+                    }
+                    else if (isWorkflowSkill && LooksLikeNonImportSpecialistBranchReturn(userMessage, chatHistory))
+                    {
+                        // Forms/App Builder (or other Specialist) returned — force-advance if pointer lagged,
+                        // then platform-drive next action (Hand off / Finish / ContinueInPlace).
+                        var returnedSkill = InferReturnedSpecialistSkillKey(
+                            LatestReturnedFromStamp(userMessage, chatHistory));
+                        try
+                        {
+                            var detail = AppGenericAgentSessionBL.LoadBySessionKey(
+                                resolvedChatKey, skillKey, userId, dsId);
+                            var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
+                            if (!string.IsNullOrWhiteSpace(returnedSkill)
+                                && !AgentPlanBL.SpecialistBranchAlreadyCompleted(plan, returnedSkill))
+                            {
+                                plan = AgentPlanRuntimeBL.AdvanceAfterBranchReturn(plan, returnedSkill);
+                                await AgentPlanRuntimeBL.EmitAndPersistAsync(
+                                    context,
+                                    skillKey,
+                                    plan,
+                                    "Agent plan advanced after return from " + returnedSkill + ".")
+                                    .ConfigureAwait(false);
+                            }
+
+                            var forced = await AgentPlanRuntimeBL.TryForceContinueAfterReturnAsync(
+                                    context, 0, returnedSkill)
+                                .ConfigureAwait(false);
+                            if (forced != null && forced.Value<bool?>("specialistHandoffProposed") == true)
+                            {
+                                runSw.Stop();
+                                AgentLoopLog.Write("RUN_DONE",
+                                    "ms=" + runSw.ElapsedMilliseconds
+                                    + " reason=specialist-return-force-handoff");
+                                await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
+                                return;
+                            }
+                            var specialistSaysDone = forced != null
+                                && (forced.Value<bool?>("agentPlanFinished") == true
+                                    || string.Equals(forced.Value<string>("nextAction"), "Finish",
+                                        StringComparison.OrdinalIgnoreCase)
+                                    || AgentPlanBL.IsPlanCompleteOrFinish(plan));
+                            var trunkBindStillNeeded = false;
+                            if (specialistSaysDone)
+                            {
+                                try
+                                {
+                                    trunkBindStillNeeded =
+                                        AgentPlanRuntimeBL.WorkflowImportBindStillNeeded(0, context);
+                                }
+                                catch { /* non-blocking */ }
+                            }
+                            if (specialistSaysDone && !trunkBindStillNeeded)
+                            {
+                                var doneMsg =
+                                    "Specialist branch returned and the remaining agent plan is Done. "
+                                    + "Workflow trunk is complete unless you ask for more "
+                                    + "(schedule, extra tasks, etc.).";
+                                await Safe(callbacks?.OnToken, doneMsg).ConfigureAwait(false);
+                                runSw.Stop();
+                                AgentLoopLog.Write("RUN_DONE",
+                                    "ms=" + runSw.ElapsedMilliseconds + " reason=specialist-return-plan-done");
+                                await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
+                                return;
+                            }
+                            if (forced != null || trunkBindStillNeeded)
+                            {
+                                systemPrompt = (systemPrompt ?? "") + "\n\n"
+                                    + "## Platform continue after Return (must act this turn)\n"
+                                    + (trunkBindStillNeeded
+                                        ? "Plan pointer may say Done, but list→loop→detail / Import bind is still incomplete "
+                                          + "(Iteration Main Loop, detail Import Setting, or KEY map). "
+                                          + "Do NOT summarize Done. Configure loop + detail THIS TURN "
+                                          + "(or Hand off Import Setting for the unbound detail task).\n"
+                                        : "")
+                                    + (forced != null
+                                        ? AgentPlanRuntimeBL.FormatNextAfterContinue(forced)
+                                        : "Continue remaining Workflow trunk work NOW.")
+                                    + "\n✗ FORBIDDEN: FinalResponse-only / idle end. Call tools or propose Hand off NOW.";
+                            }
+                        }
+                        catch (Exception swallowed)
+                        {
+                            SwallowLog.Write(swallowed, "specialist-return plan-done short-circuit must not fail the run");
+                        }
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterSpecialistBranchReturnHardRule;
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + PlatformContinueMustActHardRule;
+                    }
+                    else if (isWorkflowSkill && LooksLikeImportSettingBranchReturn(userMessage, chatHistory))
+                    {
+                        // Import Setting returned → usually ContinueInPlace (Bind + FilePath). Still force
+                        // Hand off / Finish when the plan pointer already moved past Bind.
+                        try
+                        {
+                            var forcedImport = await AgentPlanRuntimeBL.TryForceContinueAfterReturnAsync(
+                                    context, 0, AgentPlanBL.ImportSkillKey)
+                                .ConfigureAwait(false);
+                            if (forcedImport != null
+                                && forcedImport.Value<bool?>("specialistHandoffProposed") == true)
+                            {
+                                runSw.Stop();
+                                AgentLoopLog.Write("RUN_DONE",
+                                    "ms=" + runSw.ElapsedMilliseconds
+                                    + " reason=import-return-force-handoff");
+                                await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
+                                return;
+                            }
+                            var importPlanSaysDone = forcedImport != null
+                                && (forcedImport.Value<bool?>("agentPlanFinished") == true
+                                    || string.Equals(forcedImport.Value<string>("nextAction"), "Finish",
+                                        StringComparison.OrdinalIgnoreCase));
+                            // Plan pointer often jumps to Done too early (LLM plan missing Bind, or
+                            // list→loop shell). If Import tasks still need bind/FilePath, keep going.
+                            var importBindStillNeeded = false;
+                            if (importPlanSaysDone)
+                            {
+                                try
+                                {
+                                    importBindStillNeeded =
+                                        AgentPlanRuntimeBL.WorkflowImportBindStillNeeded(0, context);
+                                }
+                                catch { /* non-blocking */ }
+                            }
+                            if (importPlanSaysDone && !importBindStillNeeded)
+                            {
+                                var doneMsg =
+                                    "Import Setting returned and the remaining agent plan is Done. "
+                                    + "Tell me if you want schedule, validation, or more tasks.";
+                                await Safe(callbacks?.OnToken, doneMsg).ConfigureAwait(false);
+                                runSw.Stop();
+                                AgentLoopLog.Write("RUN_DONE",
+                                    "ms=" + runSw.ElapsedMilliseconds + " reason=import-return-plan-done");
+                                await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
+                                return;
+                            }
+                            var needsIteration = false;
+                            try
+                            {
+                                needsIteration =
+                                    AgentPlanRuntimeBL.WorkflowNeedsIterationBeforeDetailImport(0, context);
+                            }
+                            catch { /* non-blocking */ }
+
+                            if (forcedImport != null || importBindStillNeeded || needsIteration)
+                            {
+                                systemPrompt = (systemPrompt ?? "") + "\n\n"
+                                    + "## Platform continue after Import Return (must act this turn)\n"
+                                    + (importBindStillNeeded
+                                        ? "Import Setting returned but Workflow Import tasks still need "
+                                          + "bind (restApiDbImportSettingId / jsonImportSettingId / "
+                                          + "excelImportSettingId) and/or FilePath for 66/76 only. "
+                                          + "Do NOT summarize Done. Call request_workflow_reload + bind/"
+                                          + "FilePath (66/76) THIS TURN, then continue list→loop→detail.\n"
+                                        : "")
+                                    + (needsIteration
+                                        ? "List Import is bound but Loop still has IsBatchCommand OFF. "
+                                          + "REQUIRED THIS TURN: configure Iteration Main Loop "
+                                          + "(IsBatchCommand + Iteration DataSet/KEY from list staging). "
+                                          + "✗ FORBIDDEN: FilePath gate for API (71). ✗ FORBIDDEN: Hand off "
+                                          + "detail Import Setting before Iteration is ON.\n"
+                                        : "")
+                                    + (forcedImport != null
+                                        ? AgentPlanRuntimeBL.FormatNextAfterContinue(forcedImport)
+                                        : "Continue Workflow trunk Current step NOW.");
+                            }
+                        }
+                        catch (Exception swallowed)
+                        {
+                            SwallowLog.Write(swallowed, "import-return force-continue must not fail the run");
+                        }
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowOwnedLiveImportHardRule;
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterImportSettingReturnHardRule;
+                        // Steps already approved earlier — refuse a second plan ask_user and keep building.
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + AgentPlanAlreadyApprovedHardRule;
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + PlatformContinueMustActHardRule;
+                    }
+                    else if (isWorkflowSkill && LooksLikePlatformContinueResume(userMessage, chatHistory))
+                    {
+                        // Explicit Resume / [platform_continue] after a stalled Return.
+                        try
+                        {
+                            var forcedResume = await AgentPlanRuntimeBL.TryForceContinueAfterReturnAsync(
+                                    context, 0, null)
+                                .ConfigureAwait(false);
+                            if (forcedResume != null
+                                && forcedResume.Value<bool?>("specialistHandoffProposed") == true)
+                            {
+                                runSw.Stop();
+                                AgentLoopLog.Write("RUN_DONE",
+                                    "ms=" + runSw.ElapsedMilliseconds
+                                    + " reason=platform-continue-force-handoff");
+                                await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
+                                return;
+                            }
+                            if (forcedResume != null
+                                && (forcedResume.Value<bool?>("agentPlanFinished") == true
+                                    || string.Equals(forcedResume.Value<string>("nextAction"), "Finish",
+                                        StringComparison.OrdinalIgnoreCase)))
+                            {
+                                var doneMsg =
+                                    "Remaining agent plan is Done. Tell me if you want schedule, validation, or more tasks.";
+                                await Safe(callbacks?.OnToken, doneMsg).ConfigureAwait(false);
+                                runSw.Stop();
+                                AgentLoopLog.Write("RUN_DONE",
+                                    "ms=" + runSw.ElapsedMilliseconds + " reason=platform-continue-plan-done");
+                                await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
+                                return;
+                            }
+                            if (forcedResume != null)
+                            {
+                                systemPrompt = (systemPrompt ?? "") + "\n\n"
+                                    + "## Platform Resume trunk (must act this turn)\n"
+                                    + AgentPlanRuntimeBL.FormatNextAfterContinue(forcedResume);
+                            }
+                        }
+                        catch (Exception swallowed)
+                        {
+                            SwallowLog.Write(swallowed, "platform-continue resume must not fail the run");
+                        }
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + PlatformContinueMustActHardRule;
+                        // If history still looks like Import return, keep bind/FilePath rules.
+                        if (LooksLikeImportSettingBranchReturn(userMessage, chatHistory)
+                            || RecentPlainForReturn(chatHistory, 4).IndexOf(
+                                "import setting", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterImportSettingReturnHardRule;
+                            systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
+                        }
+                        else
+                        {
+                            systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterSpecialistBranchReturnHardRule;
+                        }
+                    }
+                    else if (isWorkflowSkill && LooksLikeStuckAfterImportBoundBeforeForms(userMessage, chatHistory))
+                    {
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + StuckAfterImportBoundContinueTrunkHardRule;
+                    }
+                    else if (isWorkflowSkill && (workflowOwnedLive || needsWorkflowConstructionPlan))
+                    {
+                        if (workflowOwnedLive)
+                        {
+                            systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowOwnedLiveImportHardRule;
+                            systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
+                        }
+                        var trunkApproved = await OfferWorkflowOwnedAgentPlanAsync(
+                            userMessage, chatHistory, callbacks, resolvedChatKey, userId, dsId, kernel, ct)
+                            .ConfigureAwait(false);
+                        if (!trunkApproved)
+                        {
+                            // Plan Steps shown (or user chose Stay/Revise) — do NOT start tools until Approve.
+                            var waitMsg =
+                                "Waiting for you to approve the plan before we start. "
+                                + "Click Approve on the Steps card, or tell me what to revise.";
+                            runSw.Stop();
+                            AgentLoopLog.Write("RUN_DONE",
+                                "ms=" + runSw.ElapsedMilliseconds + " reason=agent-plan-awaiting-approve");
+                            await Safe(callbacks?.OnDone, waitMsg).ConfigureAwait(false);
+                            return;
+                        }
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + AgentPlanAlreadyApprovedHardRule;
+                    }
+                    else if (isWorkflowSkill)
+                    {
+                        // Any Workflow session that may touch Import JSON/Excel file tasks.
+                        systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
+                    }
+
+                    // List→loop→detail: Workflow tree may already be complete while Steps stuck on Automate.
+                    // Always reconcile for Workflow skill (not only when the latest user text still looks "live").
+                    // Skip early "plan Done" exit when the user explicitly asked to schedule this turn.
+                    if (isWorkflowSkill && !schedulerRequest)
+                    {
+                        try
+                        {
+                            var reconciled = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, 0)
+                                .ConfigureAwait(false);
+                            if (reconciled != null
+                                && (reconciled.Value<bool?>("agentPlanFinished") == true
+                                    || string.Equals(reconciled.Value<string>("nextAction"), "Finish",
+                                        StringComparison.OrdinalIgnoreCase)))
+                            {
+                                // Only short-circuit when the plan pointer was already on/near Done
+                                // before this turn. A fresh Approve must not exit as Done because an
+                                // older host Workflow tree already looks complete.
+                                var planNow = AgentPlanBL.TryFindLatest(
+                                    AppGenericAgentSessionBL.LoadBySessionKey(
+                                        resolvedChatKey, skillKey, userId, dsId)?.Messages);
+                                var cur = planNow != null ? Math.Max(0, planNow.CurrentStepIndex) : 0;
+                                var stepCount = planNow?.Steps?.Count ?? 0;
+                                var onOrPastLastWork = stepCount > 0 && cur >= Math.Max(0, stepCount - 2);
+                                if (onOrPastLastWork)
+                                {
+                                    var doneMsg =
+                                        "List→loop→detail is already configured on the Workflow. "
+                                        + "Agent plan Steps are Done — you can run or schedule this Workflow. "
+                                        + "Tell me if you want anything else (screens, schedule, validation).";
+                                    await Safe(callbacks?.OnToken, doneMsg).ConfigureAwait(false);
+                                    runSw.Stop();
+                                    AgentLoopLog.Write("RUN_DONE",
+                                        "ms=" + runSw.ElapsedMilliseconds + " reason=list-loop-plan-reconciled-done");
+                                    await Safe(callbacks?.OnDone, doneMsg).ConfigureAwait(false);
+                                    return;
+                                }
+                                AgentLoopLog.Write("PLAN",
+                                    "skip early Done exit after reconcile (currentStepIndex=" + cur
+                                    + " steps=" + stepCount + ") — continue Current work");
+                            }
+                            if (reconciled != null
+                                && reconciled.Value<bool?>("agentPlanAdvanced") == true)
+                            {
+                                systemPrompt = (systemPrompt ?? "") + "\n\n"
+                                    + "Agent plan Steps were advanced to match the Workflow tree. "
+                                    + AgentPlanRuntimeBL.FormatNextAfterContinue(reconciled)
+                                    + "\nContinue the Current step with tools — do not skip to Done.";
+                            }
+                        }
+                        catch (Exception swallowed)
+                        {
+                            SwallowLog.Write(swallowed, "list-loop plan reconcile must not fail the run");
+                        }
+                    }
+
+                    // Plan Current already on Forms/App Builder (or another Specialist) but Hand-off card missing:
+                    // platform re-proposes and STOPs — do not leave the LLM to invent Done while Current stays on Forms.
+                    if (isWorkflowSkill
+                        && !LooksLikeAppBuilderBranchReturn(userMessage, chatHistory)
+                        && !LooksLikeNonImportSpecialistBranchReturn(userMessage, chatHistory))
+                    {
+                        try
+                        {
+                            var recovered = await AgentPlanRuntimeBL.TryRecoverOutgoingSpecialistHandoffAsync(context)
+                                .ConfigureAwait(false);
+                            if (recovered)
+                            {
+                                runSw.Stop();
+                                AgentLoopLog.Write("RUN_DONE",
+                                    "ms=" + runSw.ElapsedMilliseconds + " reason=plan-specialist-handoff-recover");
+                                await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
+                                return;
+                            }
+                        }
+                        catch (Exception swallowed)
+                        {
+                            SwallowLog.Write(swallowed, "plan specialist handoff recover must not fail the run");
+                        }
+                    }
+
+                    if (workflowOwnedLive && !isWorkflowSkill)
+                    {
+                        // Workflow already handed Import/App Builder this branch — do leaf work; do not bounce back.
+                        if (AgentPlanBL.IsLiveImportSpecialistBranch(skillKey, userMessage, chatHistory))
+                        {
+                            systemPrompt = (systemPrompt ?? "") + "\n\n" + LiveImportBranchLeafHardRule;
+                        }
+                        else
+                        {
+                            // Cold start on a non-Workflow specialist with live-import intent → Workflow owns trunk.
+                            systemPrompt = (systemPrompt ?? "") + "\n\n" + RedirectLiveImportToWorkflowHardRule;
+                            var stayHere = await OfferForcedWorkflowTrunkHandoffAsync(
+                                userMessage, chatHistory, callbacks, resolvedChatKey, userId, dsId, ct)
+                                .ConfigureAwait(false);
+                            if (!stayHere)
+                            {
+                                runSw.Stop();
+                                AgentLoopLog.Write("RUN_DONE", "ms=" + runSw.ElapsedMilliseconds + " reason=workflow-trunk-handoff");
+                                await Safe(callbacks?.OnDone, "").ConfigureAwait(false);
+                                return;
+                            }
+                        }
+                    }
+
                 }
 
                 // Wrap AppAgentToolRegister rows as KernelFunctions (agent-owned + subscribed library tools).
@@ -996,7 +1000,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                     .ToList();
                 // Approve + Scaffold Current: only shell tools — blocks api_cfg_upsert Reuse/Create ask
                 // and exploring old Workflow 2246 before create_workflow.
-                var scaffoldPhase = isWorkflowSkill
+                var scaffoldPhase = BackgroundAgentExecution.Current == null && isWorkflowSkill
                     && AgentPlanBL.SessionCurrentIsScaffold(
                         resolvedChatKey, skillKey, userId, dsId);
                 if (scaffoldPhase)
@@ -1008,7 +1012,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                     kernel.AutoFunctionInvocationFilters.Add(
                         new ScaffoldPhaseToolGateFilter(resolvedChatKey, skillKey, userId, dsId));
                 }
-                else if (isWorkflowSkill
+                else if (BackgroundAgentExecution.Current == null && isWorkflowSkill
                          && AgentPlanBL.SessionHasApprovedWorkflowAgentPlan(
                              resolvedChatKey, skillKey, userId, dsId)
                          && !AgentPlanBL.SessionCurrentIsScaffold(
@@ -1034,6 +1038,18 @@ A render button click arrives as a user message. If the user picked a row or a f
                     && !KernelHasFunction(kernel, "ask_user"))
                 {
                     kernel.Plugins.AddFromFunctions("hitl", new[] { CreateAskUserKernelFunction(context) });
+                }
+
+                if (BackgroundAgentExecution.Current != null)
+                {
+                    if (!KernelHasFunction(kernel, "propose_specialist_handoff"))
+                        kernel.Plugins.AddFromFunctions("background_handoff", new[] {
+                            KernelFunctionFactory.CreateFromMethod(
+                                async (string targetSkillKey, string reason, string seedGoal = null, bool returnToCaller = false) =>
+                                    await BackgroundAgentExecution.Current.HandoffAsync(targetSkillKey,
+                                        seedGoal ?? reason, returnToCaller).ConfigureAwait(false),
+                                "propose_specialist_handoff", "Execute another registered specialist in the background and return its result; returnToCaller completes this branch.")
+                        });
                 }
 
                 // Connect MCP servers (agent-owned + subscribed library MCP servers)
@@ -1107,6 +1123,9 @@ A render button click arrives as a user message. If the user picked a row or a f
                     var execSettings = new PromptExecutionSettings();
                     if (hasTools) execSettings.FunctionChoiceBehavior = FunctionChoiceBehavior.Auto();
 
+                    if (BackgroundAgentExecution.Current != null)
+                        systemPrompt += "\n\n" + BackgroundAgentExecution.SystemInstructions
+                            + "\nDecision instructions:\n" + BackgroundAgentExecution.Current.Setting.DecisionInstructions;
                     var agent = new ChatCompletionAgent
                     {
                         Kernel       = kernel,
@@ -1185,7 +1204,9 @@ A render button click arrives as a user message. If the user picked a row or a f
             {
                 runSw.Stop();
                 AgentLoopLog.Write("RUN_STOP", "ms=" + runSw.ElapsedMilliseconds);
-                await Safe(callbacks?.OnDone, "Stopped by user.").ConfigureAwait(false);
+                if (BackgroundAgentExecution.Current != null)
+                    await Safe(callbacks?.OnError, ct.IsCancellationRequested ? "Agent cancelled or timed out." : "Agent execution limit reached.").ConfigureAwait(false);
+                else await Safe(callbacks?.OnDone, "Stopped by user.").ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -1195,7 +1216,9 @@ A render button click arrives as a user message. If the user picked a row or a f
                 {
                     runSw.Stop();
                     AgentLoopLog.Write("RUN_STOP", "ms=" + runSw.ElapsedMilliseconds);
-                    await Safe(callbacks?.OnDone, "Stopped by user.").ConfigureAwait(false);
+                    if (BackgroundAgentExecution.Current != null)
+                        await Safe(callbacks?.OnError, ct.IsCancellationRequested ? "Agent cancelled or timed out." : "Agent execution limit reached.").ConfigureAwait(false);
+                    else await Safe(callbacks?.OnDone, "Stopped by user.").ConfigureAwait(false);
                     return;
                 }
                 log.Error(ex, $"SharedAgentEngine [{skillKey}]");
@@ -2979,6 +3002,7 @@ Scaffold is done. Available tools depend on agent-plan Current:
 
             public async Task OnAutoFunctionInvocationAsync(AutoFunctionInvocationContext ctx, Func<AutoFunctionInvocationContext, Task> next)
             {
+                BackgroundAgentExecution.Current?.Step("tool_step", new { tool = ctx.Function?.Name });
                 // RequestSequenceIndex is 0-based; cap at _maxIterations rounds
                 if (ctx.RequestSequenceIndex >= _maxIterations)
                     throw new OperationCanceledException($"Agent stopped: reached {_maxIterations} tool-call iterations.");
@@ -2993,7 +3017,7 @@ Scaffold is done. Available tools depend on agent-plan Current:
 
                 // Hand-off / Return card (or bind that already proposed one): stop the loop —
                 // otherwise the LLM may keep "Reasoning…" forever after the card is on screen.
-                if (AgentHitlBridge.ConsumeEndTurn(_chatSessionKey) || LooksLikeStopAfterTool(toolName, ctx.Result))
+                if (BackgroundAgentExecution.Current == null && (AgentHitlBridge.ConsumeEndTurn(_chatSessionKey) || LooksLikeStopAfterTool(toolName, ctx.Result)))
                 {
                     ctx.Terminate = true;
                     AgentLoopLog.Write("LLM_OUT", "terminate=true after=" + toolName);
