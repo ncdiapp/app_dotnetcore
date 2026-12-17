@@ -291,6 +291,9 @@ Runtime (`Helper.CallAPIAsync`) uses **BaseUrl** as `HttpClient.BaseAddress` and
            "method": "Get",
            "queryParams": { "q": "{{QueryParams.q}}", "days": "3", "key": "{{Env.ApiKey}}" }
          }
+         // Path example: "apiUrl":"http://host/api/Entity/{{PathParams.entityid}}",
+         //               "pathParams":{"entityid":"4"}
+         // WRONG in URL: {{entityid}} or {entityid} — runtime only replaces {{PathParams.*}}
        }
        → preview shows apiUrl + param keys → ask_user → confirmed=true
 4. request_api_mgmt_reload  (when hosted in dock)

@@ -498,6 +498,10 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             cfg.Headers ??= new Dictionary<string, string>();
             // Do not write CurrentUserSessionId:null — CallAPI env Replace NRE when provider has DictEnvironmentVariable.
             // UI may add the key on save; omit here so Agent-created ops stay safe for Send Request.
+            StripNullHeaderValues(cfg.Headers);
+
+            // Agents often write {id} or {{id}}; runtime only replaces {{PathParams.id}} (see Helper.CallAPIAsync).
+            cfg.Url = NormalizePathParamPlaceholdersInUrl(cfg.Url, cfg.PathParams);
 
             // Normalize {{VarName}} -> {{Env.VarName}} when VarName exists in provider DictEnvironmentVariable.
             var envKeys = provider?.OtherSettingsDto?.DictEnvironmentVariable?.Keys;
@@ -550,7 +554,8 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                 || !joined.Trim().StartsWith("http", StringComparison.OrdinalIgnoreCase))
             {
                 return "3rd-party API needs an absolute http(s) URL. Set apiConfig.apiUrl (full URL) or apiConfig.baseUrl + apiConfig.url. "
-                    + "Example: {\"apiUrl\":\"https://api.weatherapi.com/v1/forecast.json\",\"method\":\"Get\",\"queryParams\":{\"q\":\"{{QueryParams.q}}\",\"key\":\"{{Env.ApiKey}}\"}}";
+                    + "Example (query): {\"apiUrl\":\"https://api.weatherapi.com/v1/forecast.json\",\"method\":\"Get\",\"queryParams\":{\"q\":\"{{QueryParams.q}}\",\"key\":\"{{Env.ApiKey}}\"}}. "
+                    + "Example (path): {\"apiUrl\":\"http://host/api/Entity/{{PathParams.entityid}}\",\"method\":\"Get\",\"pathParams\":{\"entityid\":\"4\"}} — never {{entityid}} alone.";
             }
 
             if (string.IsNullOrWhiteSpace(target.HttpMethd))
@@ -911,6 +916,45 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             return Enum.TryParse(raw.Trim(), true, out EnumHttpMethod parsed)
                 ? parsed.ToString()
                 : raw.Trim();
+        }
+
+        private static void StripNullHeaderValues(Dictionary<string, string> headers)
+        {
+            if (headers == null || headers.Count == 0) return;
+            foreach (var key in headers.Where(kv => kv.Value == null).Select(kv => kv.Key).ToList())
+                headers.Remove(key);
+        }
+
+        /// <summary>
+        /// Runtime replaces only <c>{{PathParams.key}}</c> in the URL (Helper.CallAPIAsync).
+        /// Rewrite agent/UI mistakes <c>{key}</c> / <c>{{key}}</c> when PathParams contains that key.
+        /// </summary>
+        internal static string NormalizePathParamPlaceholdersInUrl(string url, Dictionary<string, string> pathParams)
+        {
+            if (string.IsNullOrEmpty(url) || pathParams == null || pathParams.Count == 0)
+                return url;
+
+            var result = url;
+            foreach (var key in pathParams.Keys)
+            {
+                if (string.IsNullOrWhiteSpace(key)) continue;
+                var canonical = "{{PathParams." + key + "}}";
+                if (result.IndexOf(canonical, StringComparison.Ordinal) >= 0)
+                    continue;
+
+                var doubleBrace = "{{" + key + "}}";
+                if (result.IndexOf(doubleBrace, StringComparison.Ordinal) >= 0)
+                {
+                    result = result.Replace(doubleBrace, canonical);
+                    continue;
+                }
+
+                var singleBrace = "{" + key + "}";
+                if (result.IndexOf(singleBrace, StringComparison.Ordinal) >= 0)
+                    result = result.Replace(singleBrace, canonical);
+            }
+
+            return result;
         }
 
         private static void NormalizeEnvPlaceholders(Dictionary<string, string> dict, ICollection<string> envKeys)

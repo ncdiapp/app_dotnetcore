@@ -104,6 +104,21 @@ function isBlankTargetFieldFlag(value: any): boolean {
   return value === true || value === 1 || value === '1' || value === 'true';
 }
 
+/**
+ * Schema root AbsolutePath is "" (InitApiNodeAbolutePath). Persist/runtime use "$" (JSONPath root)
+ * so object/array → text-field maps can be saved and applied.
+ */
+export function resolveResponseJsonPath(absolutePath: string | null | undefined): string {
+  const path = String(absolutePath ?? '').trim();
+  return path || '$';
+}
+
+function responseJsonPathsMatch(storedPath: string, nodeAbsolutePath: string): boolean {
+  const a = resolveResponseJsonPath(storedPath);
+  const b = resolveResponseJsonPath(nodeAbsolutePath);
+  return a === b;
+}
+
 function findMappingByJsonPath(mappingData: any[], jsonPropertyPathName: string, isResponseMapping: boolean) {
   const wantResponse = !!isResponseMapping;
   const path = String(jsonPropertyPathName || '');
@@ -111,7 +126,9 @@ function findMappingByJsonPath(mappingData: any[], jsonPropertyPathName: string,
     mappingData.find((x) => {
       const rowPath = String(x?.JsonPropertyPathName ?? x?.jsonPropertyPathName ?? '');
       const rowIsResponse = isBlankTargetFieldFlag(x?.IsBlankTargetField ?? x?.isBlankTargetField);
-      return rowPath === path && rowIsResponse === wantResponse;
+      if (rowIsResponse !== wantResponse) return false;
+      if (wantResponse) return responseJsonPathsMatch(rowPath, path);
+      return rowPath === path;
     }) ?? null
   );
 }
@@ -122,10 +139,19 @@ function processTreeNodeMappings(
   isResponseMapping: boolean,
   hasSrcApiInputParams: boolean,
 ) {
+  // After Publish: allow Object/Array nodes (whole JSON string → text field).
+  // Before Publish: leaf properties only (payloadRowEditable parity).
   if ((!nodeDto.IsArray && !nodeDto.IsObject) || isResponseMapping) {
-    if (nodeDto.AbsolutePath) {
+    const pathKey = isResponseMapping
+      ? resolveResponseJsonPath(nodeDto.AbsolutePath)
+      : String(nodeDto.AbsolutePath || '');
+    if (pathKey) {
       nodeDto.TargetFiledId = null;
-      const existing = findMappingByJsonPath(mappingData, nodeDto.AbsolutePath, isResponseMapping);
+      const existing = findMappingByJsonPath(
+        mappingData,
+        isResponseMapping ? nodeDto.AbsolutePath : pathKey,
+        isResponseMapping,
+      );
       if (existing) {
         if (isResponseMapping) {
           nodeDto.TargetFiledId = existing.TargetFiledId || null;
@@ -199,18 +225,24 @@ function prepareSaveProcessOneNode(
   isResponseMapping: boolean,
 ) {
   if ((!nodeDto.IsArray && !nodeDto.IsObject) || isResponseMapping) {
-    if (nodeDto.AbsolutePath) {
+    const jsonPath = isResponseMapping
+      ? resolveResponseJsonPath(nodeDto.AbsolutePath)
+      : String(nodeDto.AbsolutePath || '');
+    // Response root AbsolutePath is "" — still save as "$" when TargetFiledId is set.
+    if (jsonPath) {
       if (
         (nodeDto.SourceFiledId || nodeDto.TargetFiledId || nodeDto.mapToInputParam) &&
         !(isResponseMapping && nodeDto.SourceFiledId && !nodeDto.TargetFiledId)
       ) {
+        // Name is only for mapToInputParam (rebuilds RootPrimaryKeyValue). Never invent a
+        // display name here — a Name + "$"/object path would shove the whole JSON into TransactionRId.
         settingData.AppTransactionSaveAsMappingList.push({
           MappingUnitId: null,
           SourceFiledId: nodeDto.SourceFiledId || null,
           TargetFiledId: nodeDto.TargetFiledId || null,
           IsBlankTargetField: isResponseMapping || false,
           TransactionId: srcTransactionId,
-          JsonPropertyPathName: nodeDto.AbsolutePath,
+          JsonPropertyPathName: jsonPath,
           Name: nodeDto.mapToInputParam || '',
         });
       }

@@ -84,7 +84,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 "ActionAttribute.SmsMessageToPhoneNumberFiledId"),
             T(88, "Prompt AI LLM", "ai",
                 "One tool-free request using tenant Provider/Model. ActionAttribute.LlmPrompt: promptTemplate, resultFieldId (required text field), timeoutSeconds (default 120), skills:[{dataSourceId,skillId,name?}] (optional ordered skill references). " +
-                "Expands current field/LoopKey tokens once. {{Skill.DataSourceId.SkillId}} inserts skill name, description and content from Skill Management as text; Workflow captures all referenced skills before iteration and logs hashes; inserted text is not re-expanded. Assigns complete raw reply without JSON parsing; Save persists it. Errors/timeouts/empty reply preserve the field. add_task accepts llmPrompt.",
+                "Expands current field/LoopKey tokens once. {{Skill.DataSourceId.SkillId}} inserts skill name, description and content from Skill Management as text; Workflow captures all referenced skills before iteration and logs hashes; inserted text is not re-expanded. Assigns complete raw reply without JSON parsing; Save persists it. Errors/timeouts/empty reply preserve the field. add_task accepts llmPrompt. " +
+                "Common pipeline with Call API (59) + Execute SQL (42): Call API dumps response JSON text to field A → Prompt AI LLM promptTemplate references [TF_{A}_…] (and {{Skill.x.y}}) with resultFieldId=B → Execute SQL NotificationMessage=[GlobalTF_{B}_…]. Wire B explicitly; never leave Execute SQL on an empty Description.",
                 "ActionAttribute.LlmPrompt"),
             T(87, "Call Local AI Agent", "ai",
                 "Runs a selected entry agent server-side; prompt tokens [LOOPKEY], {{Loop.Key}}, {{Field.ID}}, [TF_ID_Name], {{Input.Name}} are expanded from current values. " +
@@ -450,7 +451,10 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             "Reusing an existing Iteration task is incomplete while its DataSet is an empty stub (no Data Source/SQL). workflow_validate reports BATCH_DATASET_UNUSABLE; workflow_get_one_task_config returns iterationWarnings. Fix with upsert_dataset + get_dataset_columns, then rebind iteration — do not claim done after attach_task alone.",
             "Path A peer Form must be the business destination (e.g. Material Product via propose_schema FULL response / create_hierarchy_from_tables / existing business TX). " +
             "FORBIDDEN: EntityInfo_* List/Edit from create_transaction_from_table + create_list_edit_form — attach_external, upsert_data_transfer, and Call API/Composition commands on those scaffolds hard-fail (PEER_DM_ENTITYINFO_STUB). Browse/nav only.",
-            "Call API Data Transfer (type 4): query/path request rows need Name='Query Parameter - {name}' (runtime prefix) + sourceFieldId; After Publish must cover ALL non-PK Level-1 Form fields. upsert_data_transfer hard-fails CALL_API_RESPONSE_MAPPING_INCOMPLETE on partial maps.",
+            "Call API Data Transfer (type 4): request rows need Name='Path Parameter - {name}' or 'Query Parameter - {name}' + sourceFieldId. " +
+            "After Publish dump-JSON: jsonPropertyPathName='$' (whole body) or an object/array AbsolutePath → ONE text/memo targetFieldId, Name empty, autoCompleteResponseMappings=false. " +
+            "Field-by-field After Publish still expects Level-1 coverage (autoComplete TabFieldValues.* / CALL_API_RESPONSE_MAPPING_INCOMPLETE). " +
+            "Pipeline Call API→Prompt AI LLM(88)→Execute SQL(42): API JSON field → LLM result field → Execute SQL [GlobalTF_{resultFieldId}_…]; do not point Execute SQL at Description unless that is the LLM result field.",
             "New Workflow/Form commands default both logging flags: IsLogCommandStartEnd=true and IsLogErrorDetails=true.",
             "Composition order is ChildActionList.Sort, not ActionFlowOrder.",
             "Edges with empty CommandDisplay are skipped by the executor.",

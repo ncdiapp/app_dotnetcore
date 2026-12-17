@@ -277,7 +277,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("api_cfg_upsert_api",
             "Create or update one API operation. dtoJson: actionCode, description|actionDescription (UI Description column), httpMethod (Get|Post|Put|Delete), providerId, " +
-            "apiConfig{apiUrl|baseUrl+url, method, headers:{\"Key\":\"Val\"}, queryParams:{\"k\":\"v\"}, pathParams:{\"k\":\"v\"}} (use {{Env.VarName}} for provider env vars), jsonSampleData. " +
+            "apiConfig{apiUrl|baseUrl+url, method, headers:{\"Key\":\"Val\"}, queryParams:{\"k\":\"v\"}, pathParams:{\"k\":\"v\"}}, jsonSampleData. " +
+            "URL placeholders (REQUIRED exact prefixes — same as UI Insert Path Parameter / Insert Environment Variable): " +
+            "{{PathParams.key}} for path params, {{QueryParams.key}} for query values embedded in the URL, {{Env.VarName}} for provider env vars. " +
+            "WRONG: {{entityid}} or {entityid}. RIGHT when pathParams has entityid: .../Entity/{{PathParams.entityid}}. " +
+            "Also list each path key under apiConfig.pathParams (default sample value OK). " +
             "3rd-party HTTP REQUIRES providerId (>1) AND absolute apiUrl (or baseUrl+url) AND httpMethod — " +
             "empty shells are rejected. Prefer typed create_* for Data Model/Search/SP/Excel. " +
             "On CREATE: if an API with the same URL or ActionCode already exists, PLATFORM asks Reuse vs Create new (do not invent duplicates). " +

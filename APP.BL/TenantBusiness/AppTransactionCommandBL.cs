@@ -3635,18 +3635,62 @@ namespace App.BL
             return "Command Error: " + (string.IsNullOrWhiteSpace(msg) ? "Unexpected error." : msg);
         }
 
+        /// <summary>
+        /// When NotificationMessage is only [GlobalTF_n_Field] / [TF_n_Field], replacement yields a single
+        /// @Parameter with the SQL batch as its value. Unwrap so ExecSQlCommand runs the batch as CommandText.
+        /// </summary>
+        private static void UnwrapWholeSqlFieldParameter(ref string sqlStateMent, List<DbParameter> sqlParamterList)
+        {
+            if (sqlParamterList == null || sqlParamterList.Count != 1 || string.IsNullOrWhiteSpace(sqlStateMent))
+                return;
+
+            var only = sqlParamterList[0];
+            if (only == null || string.IsNullOrWhiteSpace(only.ParameterName))
+                return;
+
+            var trimmed = sqlStateMent.Trim();
+            if (!trimmed.Equals(only.ParameterName, StringComparison.OrdinalIgnoreCase)
+                && !trimmed.Equals(only.ParameterName.TrimStart('@'), StringComparison.OrdinalIgnoreCase))
+                return;
+
+            if (only.Value == null || only.Value == DBNull.Value)
+            {
+                sqlStateMent = string.Empty;
+                sqlParamterList.Clear();
+                return;
+            }
+
+            sqlStateMent = ControlTypeValueConverter.ConvertValueToStringWithDefaultEmptyString(only.Value);
+            // LLM results often keep ```sql fences; strip so the batch is valid T-SQL.
+            sqlStateMent = App.BL.AIAgent.GenericAgent.PromptLlmExecutionBL.StripMarkdownCodeFence(sqlStateMent);
+            sqlParamterList.Clear();
+        }
+
         private static string SanitizeServerPathsInUserMessage(string message)
         {
             if (string.IsNullOrEmpty(message)) return message;
             var raw = message;
+
+            // ExecSQlCommand returns exception.ToString() (stack dump). Prefer the first-line message so
+            // SQL errors are not rewritten as a misleading import-file message just because the stack
+            // contains "at App.BL.".
+            if (raw.IndexOf("\n   at ", StringComparison.Ordinal) >= 0
+                || raw.IndexOf("\r\n   at ", StringComparison.Ordinal) >= 0)
+            {
+                var firstLine = raw.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None)[0].Trim();
+                var colon = firstLine.IndexOf(": ", StringComparison.Ordinal);
+                if (colon > 0 && firstLine.IndexOf("Exception", StringComparison.OrdinalIgnoreCase) >= 0)
+                    firstLine = firstLine.Substring(colon + 2).Trim();
+                raw = firstLine;
+            }
+
             if (raw.IndexOf("FileRepository", StringComparison.OrdinalIgnoreCase) >= 0
                 || raw.IndexOf(@"\Image\original\", StringComparison.OrdinalIgnoreCase) >= 0
                 || raw.IndexOf("/Image/original/", StringComparison.OrdinalIgnoreCase) >= 0
                 || raw.IndexOf("System.IO.IOException", StringComparison.OrdinalIgnoreCase) >= 0
-                || raw.IndexOf("at App.BL.", StringComparison.OrdinalIgnoreCase) >= 0
                 || raw.IndexOf("at System.IO.", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                // Stack traces / server paths must never reach Messages popup or Command Log.
+                // Real file/IO failures: keep a safe user message (no server paths).
                 return "Cannot read the import file. Check App File Management or the FilePath setting.";
             }
             // Strip any remaining absolute Windows paths.
@@ -5144,6 +5188,11 @@ namespace App.BL
 
                 string sqlStateMent = AppProjectWorkFlowDataFormSynchBL.ReplaceSQlParamterWithActualValue(
                     allFreshRootValue, action.NotificationMessage, sqlParamterList, transactionExDto);
+
+                // NotificationMessage = [GlobalTF_n_...] alone becomes "@ParameterG1" with the SQL as the
+                // parameter value. Executing that binds the batch as an identifier ("not a valid identifier").
+                // When the whole command is one field token, inline the SQL text instead.
+                UnwrapWholeSqlFieldParameter(ref sqlStateMent, sqlParamterList);
 
                 if (string.IsNullOrWhiteSpace(sqlStateMent))
                 {

@@ -601,8 +601,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 // Call API After Publish often exceeds LLM tool-arg size (~100+ fields). When mappingsJson
                 // is provided for type 4, auto-fill missing Level-1 non-PK targets (TabFieldValues.{dbName})
-                // unless the caller opts out. Request-param gaps still hard-fail.
-                var autoComplete = autoCompleteResponseMappings != false;
+                // unless the caller opts out OR dump-JSON ('$' / object→text) is already present.
+                var autoComplete = autoCompleteResponseMappings != false
+                    && !HasDumpJsonResponseMapping(dto);
                 int autoCompleted = 0;
                 if (autoComplete
                     && mappingsJson != null
@@ -631,9 +632,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         " Fix Before Publish: name MUST be 'Query Parameter - {param}' (or Path Parameter - …) AND sourceFieldId = Form field (e.g. ProductReferenceId).");
                 }
                 // After auto-complete, remaining gaps are unusual (e.g. empty dbName) — still refuse.
+                // Skip when dump-JSON pattern: '$' or object/array AbsolutePath → one text field (autoComplete=false).
                 if (callApiCoverage != null
                     && mappingsJson != null
-                    && callApiCoverage.UnmappedRootFieldCount > 0)
+                    && callApiCoverage.UnmappedRootFieldCount > 0
+                    && !HasDumpJsonResponseMapping(dto))
                 {
                     return Fail(
                         "CALL_API_RESPONSE_MAPPING_INCOMPLETE: " + callApiCoverage.UnmappedRootFieldCount +
@@ -649,7 +652,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                                 }
                                 catch { return "?"; }
                             })) +
-                        "). Pass request rows + any special json paths; rely on autoCompleteResponseMappings for the rest.");
+                        "). Pass request rows + any special json paths; rely on autoCompleteResponseMappings for the rest. " +
+                        "Or dump whole/node JSON: jsonPropertyPathName='$' (or object path) + one text targetFieldId + autoCompleteResponseMappings=false.");
                 }
 
                 // Type 3 is valid for Execute Data Transfer (43). Call API (59) requires type 4 — soft warnings were ignored.
@@ -887,7 +891,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     sourceFieldId = "Source transaction field id (DDL Id). Required for most FromDataModel* rows.",
                     targetFieldId = "Destination transaction field id (DM↔DM / API response→field). MUST belong to destinationTransactionId — never invent or copy sourceFieldId.",
                     name = "API input param: MUST be 'Query Parameter - {param}' or 'Path Parameter - {param}' (UI Before Publish). Bare 'referenceid' looks unmapped.",
-                    jsonPropertyPathName = "Absolute JSON path for API payload/response leaf (e.g. TabFieldValues.Color).",
+                    jsonPropertyPathName = "API JSON path. Leaf e.g. EntityCode; OR '$' for whole response object/array as JSON text; OR object/array AbsolutePath (e.g. Relations) for that node as JSON text.",
                     isBlankTargetField = "true = API response mapping (IsBlankTargetField); false = request/payload/DM mapping.",
                     mappingUnitId = "Optional unit id when mapping is unit-scoped.",
                     delete = "Ignored under full-replace (omit row instead)."
@@ -897,9 +901,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     FromDataModelToDataModel = "Rows: sourceFieldId (from TX) + targetFieldId (destination TX). transferTypeId=2, destinationTransactionId required. Load destinationFields from get_data_transfer_detail / upsert preview before mapping.",
                     FromDataModelToMessageTemplate = "Rows: sourceFieldId + name (template token). transferTypeId=1. internalCode may identify template.",
                     FromApiToDataModel = "Rows: jsonPropertyPathName (API) + targetFieldId (DM). transferTypeId=3. internalCode = API operation id. destinationTransactionId = target DM. NOT for Call API Operation (59) UI — that editor stays empty for type 3.",
-                    FromDataModelToApi = "REQUIRED for Call API Operation (59). Rows: (1) name='Query Parameter - {param}' + sourceFieldId (Before); (2) jsonPropertyPathName + sourceFieldId for request payload (Before); (3) isResponseMapping=true + jsonPropertyPathName + targetFieldId for ALL Form fields that exist in the sample (After Publish — do not stop halfway). transferTypeId=4."
+                    FromDataModelToApi = "REQUIRED for Call API Operation (59). Rows: (1) name='Path Parameter - {param}' or 'Query Parameter - {param}' + sourceFieldId (Before); " +
+                        "(2) optional payload leaves Before; (3) After Publish either dump-JSON: isResponseMapping=true + jsonPropertyPathName='$' (or object path) + targetFieldId=ONE text/memo field + name empty + autoCompleteResponseMappings=false, " +
+                        "OR field-by-field: isResponseMapping=true + leaf paths for Level-1 fields (autoComplete may fill TabFieldValues.*). transferTypeId=4."
                 },
-                callApiNote = "Call API task mapping UI (Before/After Publish) only initializes for transferTypeId=4. Type 3 Api→DM looks empty there even if mappings exist in the database.",
+                callApiNote = "Call API task mapping UI (Before/After Publish) only initializes for transferTypeId=4. Type 3 Api→DM looks empty there even if mappings exist in the database. " +
+                    "Dump whole/node JSON to text is supported at runtime; never set Name on those response rows.",
                 targetApiInputParameters = dto?.TargetApiInputParameterList,
                 hasPayloadStructure = dto?.TargetApiPayloadDataStructure != null,
                 hasResponseStructure = dto?.TargetApiResponseDataStructure != null
@@ -1069,6 +1076,27 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             }
 
             return fixedCount;
+        }
+
+        /// <summary>
+        /// True when After Publish maps the whole response ("$") or a non-leaf-looking path onto a form field
+        /// as JSON text — field-by-field Level-1 coverage is not required.
+        /// </summary>
+        internal static bool HasDumpJsonResponseMapping(AppTransactionDataTransferSettingExDto dto)
+        {
+            if (dto?.AppTransactionSaveAsMappingList == null) return false;
+            foreach (var m in dto.AppTransactionSaveAsMappingList)
+            {
+                if (m == null || m.IsBlankTargetField != true || !m.TargetFiledId.HasValue || m.TargetFiledId.Value <= 0)
+                    continue;
+                var path = (m.JsonPropertyPathName ?? "").Trim();
+                if (string.IsNullOrEmpty(path) || path == "$")
+                    return true;
+                // Object/array AbsolutePath is usually a single segment without TabFieldValues. leaf convention.
+                if (path.IndexOf('.') < 0 && !path.StartsWith("TabFieldValues", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>

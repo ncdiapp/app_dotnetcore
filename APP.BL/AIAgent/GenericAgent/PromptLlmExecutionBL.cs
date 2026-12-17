@@ -140,6 +140,8 @@ namespace App.BL.AIAgent.GenericAgent
                 var result = await complete(prompt, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
                 timeout.Token.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(result)) throw new InvalidOperationException("LLM returned no response text.");
+                // Models often wrap SQL/code in ```sql ... ```; Execute SQL needs bare text.
+                result = StripMarkdownCodeFence(result);
                 log.Info("Prompt AI LLM succeeded run={0} ms={1} result={2}", runId, watch.ElapsedMilliseconds, result);
                 return result;
             }
@@ -169,6 +171,21 @@ namespace App.BL.AIAgent.GenericAgent
                 throw new InvalidOperationException("LLM result field must have a text data type.");
             if (response != null && field.MaxCharLegnth > 0 && response.Length > field.MaxCharLegnth)
                 throw new InvalidOperationException("LLM response exceeds the result field length; original value was preserved.");
+        }
+
+        /// <summary>Remove a leading/trailing markdown fence (```sql … ```) so Execute SQL can run the body.</summary>
+        public static string StripMarkdownCodeFence(string text)
+        {
+            text = (text ?? "").Trim();
+            if (!text.StartsWith("```", StringComparison.Ordinal))
+                return text;
+
+            var start = text.IndexOf('\n');
+            var end = text.LastIndexOf("```", StringComparison.Ordinal);
+            if (start < 0 || end <= start)
+                return text;
+
+            return text.Substring(start + 1, end - start - 1).Trim();
         }
     }
 }

@@ -5,6 +5,8 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace APP.Components.Dto
 {
@@ -812,6 +814,18 @@ namespace APP.Components.Dto
         {
             if (sourceValue == null)
                 return string.Empty;
+
+            // Call API / JSON mapping: object or array node → store as JSON text on a string/text field.
+            if (sourceValue is JToken token)
+            {
+                if (token.Type == JTokenType.Null || token.Type == JTokenType.Undefined)
+                    return string.Empty;
+                if (token.Type == JTokenType.Object || token.Type == JTokenType.Array)
+                    return token.ToString(Formatting.None);
+                return token.Type == JTokenType.String
+                    ? token.Value<string>() ?? string.Empty
+                    : token.ToString();
+            }
 
             return sourceValue.ToString();
         }

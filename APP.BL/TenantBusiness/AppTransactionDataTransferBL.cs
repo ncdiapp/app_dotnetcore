@@ -588,6 +588,21 @@ namespace App.BL
         }
 
 
+        /// <summary>
+        /// "$" or blank = whole response JSON object/array (map onto a text field as JSON string).
+        /// Other paths use SelectToken (e.g. "Relations", "EntityCode").
+        /// </summary>
+        internal static JToken ResolveApiResponseJsonToken(JObject jObj, string jsonPath)
+        {
+            if (jObj == null)
+                return null;
+
+            if (string.IsNullOrWhiteSpace(jsonPath) || jsonPath.Trim() == "$")
+                return jObj;
+
+            return jObj.SelectToken(jsonPath);
+        }
+
         // API Response Data Transfer
         internal static void ProcessApiResponseDataTransfer_DataTransferFromMasterDetail(int dataTransferSettingId, string jsonData, AppMasterDetailDto tgtFormData)
         {
@@ -608,8 +623,14 @@ namespace App.BL
 
 
 
+                    // Name+path rebuilds RootPrimaryKeyValue (short TransactionRId). Exclude:
+                    // - rows that map onto a form field (TargetFiledId) — those are value assignments
+                    // - whole-document paths ("$" / blank) — object/array JSON must not become the RID
                     Dictionary<string, string> dictMappingPkNameAndJsonPath = dataTransferDto.ApiResponseMappingList
-                        .Where(o => !string.IsNullOrWhiteSpace(o.Name) && !string.IsNullOrWhiteSpace(o.JsonPropertyPathName))
+                        .Where(o => !string.IsNullOrWhiteSpace(o.Name)
+                            && !string.IsNullOrWhiteSpace(o.JsonPropertyPathName)
+                            && !o.TargetFiledId.HasValue
+                            && o.JsonPropertyPathName.Trim() != "$")
                         .ToDictionary(o => o.Name, o => o.JsonPropertyPathName);
 
                     if (dictMappingPkNameAndJsonPath.Count > 0)
@@ -621,19 +642,25 @@ namespace App.BL
                         foreach (string inputParamName in dictMappingPkNameAndJsonPath.Keys)
                         {
                             string jsonPath = dictMappingPkNameAndJsonPath[inputParamName];
-                            string paramValue = ControlTypeValueConverter.ConvertValueToStringWithDefaultEmptyString(jObj.SelectToken(jsonPath));
+                            var token = ResolveApiResponseJsonToken(jObj, jsonPath);
+                            // Skip object/array tokens — RID columns are short (e.g. nvarchar(4000)).
+                            if (token != null && (token.Type == JTokenType.Object || token.Type == JTokenType.Array))
+                                continue;
+                            string paramValue = ControlTypeValueConverter.ConvertValueToStringWithDefaultEmptyString(token);
                             rootKeyPart.Add(inputParamName + AppMasterDetailApiFormDataLoadBL.ApiRootKeyAndValueSplit + paramValue);
                         }
 
-                        tgtFormData.RootPrimaryKeyValue = AppMasterDetailApiFormDataLoadBL.ApiRootKeyPrefix + string.Join(AppMasterDetailApiFormDataLoadBL.ApiRootKeySplit, rootKeyPart);
+                        if (rootKeyPart.Count > 0)
+                            tgtFormData.RootPrimaryKeyValue = AppMasterDetailApiFormDataLoadBL.ApiRootKeyPrefix + string.Join(AppMasterDetailApiFormDataLoadBL.ApiRootKeySplit, rootKeyPart);
 
 
                     }
 
 
 
+                    // JsonPropertyPathName "$" (or "") = whole response object/array as JSON text on a string field.
                     Dictionary<int, string> dictAssignToFieldIdAndJsonPath = dataTransferDto.ApiResponseMappingList
-                        .Where(o => o.TargetFiledId.HasValue && !string.IsNullOrWhiteSpace(o.JsonPropertyPathName) && !(o.SourceFiledId.HasValue && o.SourceFiledId.Value == 1))
+                        .Where(o => o.TargetFiledId.HasValue && o.JsonPropertyPathName != null && !(o.SourceFiledId.HasValue && o.SourceFiledId.Value == 1))
                         .ToDictionary(o => o.TargetFiledId.Value, o => o.JsonPropertyPathName);
 
                     Dictionary<int, string> dictArrayLogicKeyFieldIdAndJsonPath = dataTransferDto.ApiResponseMappingList
@@ -648,7 +675,7 @@ namespace App.BL
                             if (dictAssignToFieldIdAndJsonPath.ContainsKey((int)targetFieldExDto.Id))
                             {
                                 string jsonPath = dictAssignToFieldIdAndJsonPath[(int)targetFieldExDto.Id];
-                                var value = jObj.SelectToken(jsonPath);
+                                var value = ResolveApiResponseJsonToken(jObj, jsonPath);
                                 AppMasterDetailFormDataLoadBL.AssignOneFormFieldValueByType(tgtFormData.DictOneToOneFields, targetFieldExDto, value);
                             }
                         }
@@ -663,7 +690,7 @@ namespace App.BL
                                 if (dictAssignToFieldIdAndJsonPath.ContainsKey((int)targetFieldExDto.Id))
                                 {
                                     string jsonPath = dictAssignToFieldIdAndJsonPath[(int)targetFieldExDto.Id];
-                                    var value = jObj.SelectToken(jsonPath);
+                                    var value = ResolveApiResponseJsonToken(jObj, jsonPath);
                                     AppMasterDetailFormDataLoadBL.AssignOneFormFieldValueByType(tgtFormData.DictSiblingOneToOneFields[tgtSibUnitid], targetFieldExDto, value);
                                 }
                             }

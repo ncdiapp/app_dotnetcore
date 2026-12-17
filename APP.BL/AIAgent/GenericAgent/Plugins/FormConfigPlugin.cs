@@ -558,9 +558,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "Create/update Internal Data Transfer. Types: 1=ToMessageTemplate, 2=DataModel→DataModel (default create), " +
             "3=Api→DataModel, 4=DataModel→Api. Type 2/3 require destinationTransactionId. " +
             "mappingsJson FULL REPLACE: [{sourceFieldId,targetFieldId,…}]; [] clears; omit=unchanged. " +
-            "Type 4 Call API: pass request rows (name='Query Parameter - {param}' + sourceFieldId) plus any special response paths; " +
-            "autoCompleteResponseMappings defaults TRUE and fills remaining Level-1 non-PK After Publish maps as TabFieldValues.{dbName} " +
-            "(avoids huge mappingsJson / CALL_API_RESPONSE_MAPPING_INCOMPLETE loops). Set autoCompleteResponseMappings=false to opt out. " +
+            "Type 4 Call API: request rows need name='Path Parameter - {param}' or 'Query Parameter - {param}' + sourceFieldId. " +
+            "Dump whole response (or an object/array node) as JSON text onto ONE Memo/Text field: " +
+            "isBlankTargetField/isResponseMapping=true, jsonPropertyPathName='$' (root) or the node AbsolutePath (e.g. Relations), " +
+            "targetFieldId=that text field, leave name EMPTY (a Name on '$' would corrupt RootPrimaryKey/TransactionRId). " +
+            "For that dump-JSON pattern set autoCompleteResponseMappings=false — do NOT fill TabFieldValues.* on every Level-1 field. " +
+            "Field-by-field After Publish still uses leaf paths + autoCompleteResponseMappings default TRUE. " +
             "targetFieldId MUST be a field on the Call API form TX. Never invent ids. " +
             "Pass bindToCommandId to set Operation→Data Transfer Setting. Preview→ask_user→confirmed=true→request_form_reload.")]
         public string UpsertDataTransfer(
