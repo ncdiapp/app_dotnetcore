@@ -20,7 +20,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public const int SchemaVersion = 1;
 
         /// <summary>Bump when the catalog changes so the Agent / UI / tests see a new revision.</summary>
-        public const string ContractRevision = "wf-contract-9";
+        public const string ContractRevision = "wf-contract-11";
 
         public const int CallAiAgentActionType = 87;
         public const int PromptAiLlmActionType = 88;
@@ -83,8 +83,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             T(63, "Send SMS (phone field)", "messaging", "SMS to the phone number in a transaction field.",
                 "ActionAttribute.SmsMessageToPhoneNumberFiledId"),
             T(88, "Prompt AI LLM", "ai",
-                "One tool-free request using tenant Provider/Model. ActionAttribute.LlmPrompt: promptTemplate, resultFieldId (required text field), timeoutSeconds (default 120). " +
-                "Expands current field/LoopKey tokens once. Assigns complete raw reply without JSON parsing; Save persists it. Errors/timeouts/empty reply preserve the field. add_task accepts llmPrompt.",
+                "One tool-free request using tenant Provider/Model. ActionAttribute.LlmPrompt: promptTemplate, resultFieldId (required text field), timeoutSeconds (default 120), skills:[{dataSourceId,skillId,name?}] (optional ordered skill references). " +
+                "Expands current field/LoopKey tokens once. {{Skill.DataSourceId.SkillId}} inserts skill name, description and content from Skill Management as text; Workflow captures all referenced skills before iteration and logs hashes; inserted text is not re-expanded. Assigns complete raw reply without JSON parsing; Save persists it. Errors/timeouts/empty reply preserve the field. add_task accepts llmPrompt.",
                 "ActionAttribute.LlmPrompt"),
             T(87, "Call Local AI Agent", "ai",
                 "Runs a selected entry agent server-side; prompt tokens [LOOPKEY], {{Loop.Key}}, {{Field.ID}}, [TF_ID_Name], {{Input.Name}} are expanded from current values. " +

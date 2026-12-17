@@ -183,6 +183,14 @@ namespace App.BL
 
 
 
+                            using var skillScope = App.BL.AIAgent.GenericAgent.PromptLlmExecutionBL.BeginWorkflowRun(
+                                new[] { new AppProjectWorkFlowActionDto { ActionType = rootCommandDto.ActionType,
+                                    ActionAttribute = rootCommandDto.ActionAttribute, WorkflowChildTreeNodes = rootCommandDto.WorkflowCommandNodeTree } },
+                                audit: skill => InsertOneAppLogTrackToDb("AI Skill Snapshot", Convert.ToInt32(rootCommandDto.Id),
+                                    aformData.TransactionId, transactionRId, ValidationItemType.Message.ToString(), DateTime.UtcNow,
+                                    $"Skill {skill.DataSourceId}/{skill.SkillId}: {skill.Name}; updated={skill.UpdatedDate:O}; SHA256={skill.ContentHash}",
+                                    rootCommandDto.BatchNumber, rootCommandDto.TreeNodeLogicId));
+
                             aOperationCallResult = ExecuteCompositionCommand(rootCommandDto, aformData, null, null, rootCommandDto);
 
                             RebuildToSimpleValidationResultBySetting(aformData, aOperationCallResult.ValidationResult, rootCommandDto, transactionExDto, transactionRId);

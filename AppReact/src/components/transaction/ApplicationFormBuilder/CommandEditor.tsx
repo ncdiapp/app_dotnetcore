@@ -264,7 +264,7 @@ export function CommandEditor(props: {
 
             {Number(currentEditAction.ActionType) === 88 ? (
               <CollapsibleSection sectionId="promptAiLlm" title="Prompt AI LLM" collapsed={!!collapsedBySectionId['promptAiLlm']} onToggle={toggleSection}>
-                <PromptAiLlmSection action={currentEditAction} fields={rootLevelTransFieldLookUpList} onMarkChange={onMarkChange} />
+                <PromptAiLlmSection action={currentEditAction} fields={rootLevelTransFieldLookUpList} transactionId={Number(hierarchy?.Id ?? currentEditAction.CommandTransactionId ?? 0)} onMarkChange={onMarkChange} />
               </CollapsibleSection>
             ) : null}
 

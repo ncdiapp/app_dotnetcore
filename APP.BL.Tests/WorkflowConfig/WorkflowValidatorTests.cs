@@ -422,7 +422,7 @@ public class WorkflowContractCatalogTests
         Assert.DoesNotContain("runs on saved sample JSON, not live data", traps);
         Assert.Contains("LIVE ApiTableImportSetting", traps);
         Assert.Contains("List-then-loop-detail", traps);
-        Assert.Equal("wf-contract-9", (string)paths["contractRevision"]!);
+        Assert.Equal("wf-contract-11", (string)paths["contractRevision"]!);
     }
 }
 

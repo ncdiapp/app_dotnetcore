@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using App.BL.GenericAgent;
+using App.BL.AppMgr.AiSkill;
 using APP.Components.Dto;
 using APP.Components.EntityDto;
 
@@ -11,6 +13,84 @@ namespace App.BL.AIAgent.GenericAgent
 {
     public static class PromptLlmExecutionBL
     {
+        private static readonly AsyncLocal<PromptLlmSkillSnapshot> CurrentSkills = new();
+
+        private sealed class SkillScope : IDisposable
+        {
+            private readonly PromptLlmSkillSnapshot previous;
+            public SkillScope(PromptLlmSkillSnapshot previous) { this.previous = previous; }
+            public void Dispose() { CurrentSkills.Value = previous; }
+        }
+
+        internal static Func<int, int, AppAISkillDto> CreateSkillLoader()
+        {
+            HashSet<int> accessibleSources = null;
+            return (sourceId, skillId) =>
+            {
+                accessibleSources ??= AppDataSourceRegisterBL.GetTenantAccessibleDataSourceIds();
+                if (!accessibleSources.Contains(sourceId))
+                    throw new InvalidOperationException("Skill data source is unavailable to the current tenant: " + sourceId);
+                return AppAISkillBL.GetSkillById(sourceId, skillId);
+            };
+        }
+
+        internal static IDisposable BeginWorkflowRun(IEnumerable<AppProjectWorkFlowActionDto> commands,
+            Func<int, int, AppAISkillDto> loadSkill = null, Action<PromptLlmCapturedSkill> audit = null)
+        {
+            var snapshot = new PromptLlmSkillSnapshot(loadSkill ?? CreateSkillLoader(), audit ?? LogCapturedSkill);
+            void Capture(IEnumerable<AppProjectWorkFlowActionDto> nodes)
+            {
+                foreach (var node in nodes ?? Enumerable.Empty<AppProjectWorkFlowActionDto>())
+                {
+                    if (node.ActionType == (int)EmAppTransactionCommandType.PromptAiLlm)
+                    {
+                        var cfg = node.ActionAttribute?.LlmPrompt;
+                        var error = cfg == null ? "Prompt AI LLM settings are required." : cfg.Validate();
+                        if (error != null) throw new InvalidOperationException(error);
+                        foreach (var reference in PromptLlmSkillSnapshot.References(cfg)) snapshot.Resolve(reference);
+                    }
+                    var children = node.WorkflowChildTreeNodes?.AsEnumerable();
+                    var edges = node.ActionAttribute?.ChildActionList;
+                    if (edges?.Count > 0 && children != null)
+                        children = children.Where(child => child.Id != null && edges.Any(edge => edge.CommandId == Convert.ToInt32(child.Id) && !edge.IsSkip));
+                    Capture(children);
+                }
+            }
+            Capture(commands);
+            snapshot.Seal();
+            var previous = CurrentSkills.Value;
+            CurrentSkills.Value = snapshot;
+            return new SkillScope(previous);
+        }
+
+        private static void LogCapturedSkill(PromptLlmCapturedSkill skill)
+            => NLog.LogManager.GetCurrentClassLogger().Info("LLM skill snapshot source={0} skill={1} name={2} updated={3} sha256={4}",
+                skill.DataSourceId, skill.SkillId, skill.Name, skill.UpdatedDate, skill.ContentHash);
+
+        public static PromptLlmPromptResolution Preview(CommandLlmPromptPreviewRequestDto request)
+        {
+            if (request == null) throw new InvalidOperationException("Preview settings are required.");
+            return ResolvePrompt(request.Setting, request.FieldValues, request.LoopKey, request.TransactionId,
+                request.RecordId, new PromptLlmSkillSnapshot(CreateSkillLoader()));
+        }
+
+        internal static PromptLlmPromptResolution ResolvePrompt(CommandLlmPromptSettingDto setting,
+            IDictionary<int, object> fields, string loopKey, int transactionId, object recordId, PromptLlmSkillSnapshot snapshot)
+        {
+            var error = setting == null ? "Prompt AI LLM settings are required." : setting.ValidatePrompt();
+            if (error != null) throw new InvalidOperationException(error);
+            var references = PromptLlmSkillSnapshot.References(setting).ToList();
+            var resolved = references.Select(snapshot.Resolve).ToList();
+            var inline = PromptLlmSkillSnapshot.InlineReferences(setting.PromptTemplate)
+                .Select(s => (s.DataSourceId, s.SkillId)).ToHashSet();
+            // An explicit token chooses placement; avoid also prepending that same selected skill.
+            var leadingSkills = (setting.Skills ?? new()).DistinctBy(s => (s.DataSourceId, s.SkillId))
+                .Where(s => !inline.Contains((s.DataSourceId, s.SkillId))).Select(s => snapshot.Resolve(s).Text);
+            var prompt = BackgroundAgentExecution.ExpandPrompt(setting.PromptTemplate, loopKey, fields,
+                null, transactionId, recordId, token => snapshot.Resolve(PromptLlmSkillSnapshot.ParseToken(token)).Text);
+            return new() { Prompt = string.Join("\n\n", leadingSkills.Append(prompt)), Skills = resolved };
+        }
+
         public static Task<string> ExecuteAsync(CommandLlmPromptSettingDto setting, AppClientIdentity identity,
             IDictionary<int, object> fields, string loopKey, int transactionId, object recordId,
             string batchNumber, CancellationToken cancellation = default)
@@ -19,18 +99,20 @@ namespace App.BL.AIAgent.GenericAgent
             var model = AIConfigSettingBL.GetModel(identity);
             return ExecuteCoreAsync(setting, fields, loopKey, transactionId, recordId,
                 (prompt, ct) => SharedAgentEngine.CompleteOnceAsync(identity, null, prompt, ct),
-                batchNumber, cancellation, provider, model);
+                batchNumber, cancellation, provider, model, CreateSkillLoader());
         }
 
         internal static async Task<string> ExecuteCoreAsync(CommandLlmPromptSettingDto setting,
             IDictionary<int, object> fields, string loopKey, int transactionId, object recordId,
             Func<string, CancellationToken, Task<string>> complete, string batchNumber = null,
-            CancellationToken cancellation = default, string provider = null, string model = null)
+            CancellationToken cancellation = default, string provider = null, string model = null,
+            Func<int, int, AppAISkillDto> loadSkill = null)
         {
             var error = setting == null ? "Prompt AI LLM settings are required." : setting.Validate();
             if (error != null) throw new InvalidOperationException(error);
-            var prompt = BackgroundAgentExecution.ExpandPrompt(setting.PromptTemplate, loopKey, fields,
-                null, transactionId, recordId);
+            var resolution = ResolvePrompt(setting, fields, loopKey, transactionId, recordId,
+                CurrentSkills.Value ?? new PromptLlmSkillSnapshot(loadSkill, LogCapturedSkill));
+            var prompt = resolution.Prompt;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             timeout.CancelAfter(TimeSpan.FromSeconds(setting.TimeoutSeconds));
             var stopped = 0;

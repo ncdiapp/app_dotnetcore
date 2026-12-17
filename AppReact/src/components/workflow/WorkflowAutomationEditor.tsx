@@ -3178,13 +3178,44 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
                   }}
                 />
               </FlexGridColumn>
-              <FlexGridColumn header="Sort" width={66} isReadOnly={false} allowSorting={false}>
+              <FlexGridColumn header="Sort" width={66} isReadOnly={true} allowSorting={false}>
                 <FlexGridCellTemplate
                   cellType="Cell"
                   template={(cell: any) => {
                     const item = cell.item;
-                    const childDto = item?.TreeNodeLogicId ? dictRootChildNodeLogicIdAndChildActionDto[item.TreeNodeLogicId] : null;
-                    return <div className="text-center py-1">{childDto?.Sort ?? ''}</div>;
+                    const childDto = item?.TreeNodeLogicId
+                      ? dictRootChildNodeLogicIdAndChildActionDto[item.TreeNodeLogicId]
+                      : null;
+                    if (!childDto) {
+                      const sort = item?.ActionFlowOrder;
+                      return sort != null && sort !== '' ? (
+                        <div className="text-center py-1">{sort}</div>
+                      ) : null;
+                    }
+                    return (
+                      <input
+                        type="number"
+                        className={`w-full h-6 px-1 text-xs text-center border box-border ${theme.inputBox}`}
+                        value={childDto.Sort ?? ''}
+                        title="Sort"
+                        onClick={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === '') {
+                            childDto.Sort = null;
+                            if (item) item.ActionFlowOrder = null;
+                            markChange();
+                            return;
+                          }
+                          const n = Number(raw);
+                          if (!Number.isFinite(n)) return;
+                          childDto.Sort = n;
+                          if (item) item.ActionFlowOrder = n;
+                          markChange();
+                        }}
+                      />
+                    );
                   }}
                 />
               </FlexGridColumn>
@@ -3393,10 +3424,10 @@ const WorkflowAutomationEditor: React.FC<WorkflowAutomationEditorProps> = ({ emb
               <span className={`text-md font-semibold ${theme.title}`}>Available Child Tasks</span>
               <button type="button" onClick={() => setInternalSelectorOpen(false)} className="text-lg leading-none">&times;</button>
             </div>
-            <p className="text-xs text-gray-500 mb-2">Select a task from the current workflow to add as a root task.</p>
-            <div className="h-1 min-h-0 flex-auto overflow-auto border border-gray-200 rounded mb-3">
+            <p className={`text-xs mb-2 ${theme.label}`}>Select a task from the current workflow to add as a root task.</p>
+            <div className="min-h-[120px] max-h-[min(50vh,360px)] overflow-auto border border-gray-200 rounded mb-3">
               {availableChildActionList.length === 0 ? (
-                <p className="p-3 text-sm text-gray-500">No other tasks in this workflow. Create a new root task or add from external data model.</p>
+                <p className={`p-3 text-sm ${theme.label}`}>No other tasks in this workflow. Create a new root task or add from external data model.</p>
               ) : (
                 <ul className="py-1">
                   {availableChildActionList.map((cmd: any) => (

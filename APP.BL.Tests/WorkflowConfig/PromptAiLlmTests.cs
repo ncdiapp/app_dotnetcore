@@ -42,6 +42,60 @@ public class PromptAiLlmTests
         Assert.Equal(0, calls);
     }
 
+    [Fact]
+    public async Task Skill_tokens_load_latest_name_description_and_content_once_per_skill()
+    {
+        var loads = new List<(int, int)>();
+        var skill = new AppAISkillDto { IsActive = true, Name = "Updated name", Description = "Updated description",
+            SkillContent = "Keep {{Field.999}}, {{Skill.2100.2}} and [LOOPKEY] literal inside skill content." };
+        var result = await PromptLlmExecutionBL.ExecuteCoreAsync(
+            Settings("{{Skill.2100.7}}\nInput: {{Field.10}}\n{{Skill.2100.7}}\n{{Skill.2200.7}}"),
+            new Dictionary<int, object> { [10] = "{{Skill.2100.99}}" }, null!, 1, null!, (prompt, _) =>
+            {
+                var expanded = $"Use this skill:\nName: {skill.Name}\nDescription: {skill.Description}\nContent:\n{skill.SkillContent}";
+                Assert.Equal($"{expanded}\nInput: {{{{Skill.2100.99}}}}\n{expanded}\n{expanded}", prompt);
+                Assert.Null(BackgroundAgentExecution.Current);
+                return Task.FromResult("answer");
+            }, loadSkill: (sourceId, skillId) => { loads.Add((sourceId, skillId)); return skill; });
+        Assert.Equal("answer", result);
+        Assert.Equal(new[] { (2100, 7), (2200, 7) }, loads);
+    }
+
+    [Theory]
+    [InlineData("{{Skill.abc.7}}")]
+    [InlineData("{{Skill.2100.0}}")]
+    [InlineData("{{Skill.2100.-7}}")]
+    [InlineData("{{Skill.7}}")]
+    [InlineData("{{Skill.2100.7.extra}}")]
+    public async Task Invalid_skill_tokens_fail_before_loading_or_request(string token)
+    {
+        var loads = 0; var calls = 0;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => PromptLlmExecutionBL.ExecuteCoreAsync(
+            Settings(token), new Dictionary<int, object>(), null!, 1, null!, (_, _) =>
+            { calls++; return Task.FromResult("answer"); }, loadSkill: (_, _) => { loads++; return null!; }));
+        Assert.Equal(0, loads); Assert.Equal(0, calls);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("inactive")]
+    [InlineData("empty")]
+    [InlineData("forbidden")]
+    public async Task Unavailable_skill_fails_before_request(string reason)
+    {
+        var calls = 0;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => PromptLlmExecutionBL.ExecuteCoreAsync(
+            Settings("{{Skill.2100.7}}"), new Dictionary<int, object>(), null!, 1, null!, (_, _) =>
+            { calls++; return Task.FromResult("answer"); }, loadSkill: (_, _) => reason switch
+            {
+                "missing" => null!,
+                "inactive" => new() { IsActive = false, SkillContent = "content" },
+                "empty" => new() { IsActive = true, SkillContent = " " },
+                _ => throw new InvalidOperationException("Skill data source is unavailable to the current tenant.")
+            }));
+        Assert.Equal(0, calls);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData(" \n\t")]
@@ -107,7 +161,8 @@ public class PromptAiLlmTests
             ActionAttribute = new() { IsWorkflowRootCommand = true, ChildActionList = new() } };
         var ops = WorkflowChangeApplier.ParseOps("""
             [{"op":"add_task","key":"llm","name":"Summarize","actionType":88,
-              "llmPrompt":{"promptTemplate":"Summarize [LOOPKEY]","resultFieldId":20}}]
+              "llmPrompt":{"promptTemplate":"Summarize [LOOPKEY]","resultFieldId":20,
+                "skills":[{"dataSourceId":2100,"skillId":7,"name":"Summarize"}]}}]
             """, out var error);
         Assert.Null(error);
         var preview = WorkflowChangeApplier.Apply(new List<AppProjectWorkFlowActionExDto> { root }, ops);
@@ -116,6 +171,8 @@ public class PromptAiLlmTests
         var saved = JsonConvert.DeserializeObject<AppActionAttributeDto>(JsonConvert.SerializeObject(task.ActionAttribute));
         Assert.Equal(20, saved!.LlmPrompt.ResultFieldId);
         Assert.Equal(120, saved.LlmPrompt.TimeoutSeconds);
+        Assert.Equal(2100, Assert.Single(saved.LlmPrompt.Skills).DataSourceId);
+        Assert.Equal(7, Assert.Single(preview.NewTasks.Single().LlmPrompt.Skills).SkillId);
         Assert.Equal(saved.LlmPrompt.PromptTemplate, preview.NewTasks.Single().LlmPrompt.PromptTemplate);
         Assert.DoesNotContain(WorkflowValidator.Validate(preview.Commands), i => i.Severity == "error");
     }

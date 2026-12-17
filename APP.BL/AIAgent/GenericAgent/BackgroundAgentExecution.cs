@@ -200,7 +200,7 @@ Include concrete tool-result evidence in outputs. On failure include the reason 
         }
 
         public static string ExpandPrompt(string template, string loopKey, IDictionary<int, object> fields,
-            IDictionary<string, int> inputs, int transactionId, object recordId)
+            IDictionary<string, int> inputs, int transactionId, object recordId, Func<string, string> resolveSkillToken = null)
         {
             return Regex.Replace(template ?? "", @"\{\{([^{}]+)\}\}|\[TF_(\d+)(?:_[^\]]*)?\]|\[LOOPKEY\]",
                 match =>
@@ -215,6 +215,8 @@ Include concrete tool-result evidence in outputs. On failure include the reason 
                     }
                     if (token.Equals("Transaction.Id", StringComparison.OrdinalIgnoreCase)) return transactionId.ToString(CultureInfo.InvariantCulture);
                     if (token.Equals("Record.Id", StringComparison.OrdinalIgnoreCase)) return Convert.ToString(recordId, CultureInfo.InvariantCulture) ?? "";
+                    if (token.StartsWith("Skill.", StringComparison.OrdinalIgnoreCase) && resolveSkillToken != null)
+                        return resolveSkillToken(token);
                     int fieldId;
                     if (match.Groups[2].Success) fieldId = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
                     else if (token.StartsWith("Input.", StringComparison.OrdinalIgnoreCase)
