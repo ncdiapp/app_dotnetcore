@@ -138,18 +138,22 @@ function processTreeNodeMappings(
   mappingData: any[],
   isResponseMapping: boolean,
   hasSrcApiInputParams: boolean,
+  isRootNode = false,
 ) {
   // After Publish: allow Object/Array nodes (whole JSON string → text field).
   // Before Publish: leaf properties only (payloadRowEditable parity).
   if ((!nodeDto.IsArray && !nodeDto.IsObject) || isResponseMapping) {
+    const rawPath = String(nodeDto.AbsolutePath ?? '').trim();
+    // Only the true root node maps empty AbsolutePath → "$"; root-array child wrappers
+    // also have AbsolutePath === "" and must not duplicate the root "$" mapping.
     const pathKey = isResponseMapping
-      ? resolveResponseJsonPath(nodeDto.AbsolutePath)
-      : String(nodeDto.AbsolutePath || '');
+      ? rawPath || (isRootNode ? '$' : '')
+      : rawPath;
     if (pathKey) {
       nodeDto.TargetFiledId = null;
       const existing = findMappingByJsonPath(
         mappingData,
-        isResponseMapping ? nodeDto.AbsolutePath : pathKey,
+        isResponseMapping ? pathKey : pathKey,
         isResponseMapping,
       );
       if (existing) {
@@ -167,7 +171,7 @@ function processTreeNodeMappings(
   }
   if (nodeDto.Children) {
     nodeDto.Children.forEach((child: any) =>
-      processTreeNodeMappings(child, mappingData, isResponseMapping, hasSrcApiInputParams),
+      processTreeNodeMappings(child, mappingData, isResponseMapping, hasSrcApiInputParams, false),
     );
   }
 }
@@ -212,7 +216,7 @@ export function buildFromDataModelToApiMappingState(settingData: any, srcTransac
     payloadRoots.forEach((node: any) => processTreeNodeMappings(node, payloadMappings, false, hasSrcApiInputParams));
   }
   if (responseRoots) {
-    responseRoots.forEach((node: any) => processTreeNodeMappings(node, responseMappings, true, hasSrcApiInputParams));
+    responseRoots.forEach((node: any) => processTreeNodeMappings(node, responseMappings, true, hasSrcApiInputParams, true));
   }
 
   return { targetApiParamMappingList, payloadRoots, responseRoots, hasSrcApiInputParams };
@@ -223,11 +227,13 @@ function prepareSaveProcessOneNode(
   settingData: any,
   srcTransactionId: number,
   isResponseMapping: boolean,
+  isRootNode = false,
 ) {
   if ((!nodeDto.IsArray && !nodeDto.IsObject) || isResponseMapping) {
+    const rawPath = String(nodeDto.AbsolutePath ?? '').trim();
     const jsonPath = isResponseMapping
-      ? resolveResponseJsonPath(nodeDto.AbsolutePath)
-      : String(nodeDto.AbsolutePath || '');
+      ? rawPath || (isRootNode ? '$' : '')
+      : rawPath;
     // Response root AbsolutePath is "" — still save as "$" when TargetFiledId is set.
     if (jsonPath) {
       if (
@@ -250,7 +256,7 @@ function prepareSaveProcessOneNode(
   }
   if (nodeDto.Children) {
     nodeDto.Children.forEach((child: any) =>
-      prepareSaveProcessOneNode(child, settingData, srcTransactionId, isResponseMapping),
+      prepareSaveProcessOneNode(child, settingData, srcTransactionId, isResponseMapping, false),
     );
   }
 }
@@ -282,7 +288,7 @@ export function prepareFromDataModelToApiSavePayload(
     payloadRoots.forEach((node) => prepareSaveProcessOneNode(node, toSave, srcTransactionId, false));
   }
   if (responseRoots) {
-    responseRoots.forEach((node) => prepareSaveProcessOneNode(node, toSave, srcTransactionId, true));
+    responseRoots.forEach((node) => prepareSaveProcessOneNode(node, toSave, srcTransactionId, true, true));
   }
 
   return toSave;

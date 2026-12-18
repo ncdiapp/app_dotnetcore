@@ -592,15 +592,15 @@ namespace App.BL
         /// "$" or blank = whole response JSON object/array (map onto a text field as JSON string).
         /// Other paths use SelectToken (e.g. "Relations", "EntityCode").
         /// </summary>
-        internal static JToken ResolveApiResponseJsonToken(JObject jObj, string jsonPath)
+        internal static JToken ResolveApiResponseJsonToken(JToken jToken, string jsonPath)
         {
-            if (jObj == null)
+            if (jToken == null)
                 return null;
 
             if (string.IsNullOrWhiteSpace(jsonPath) || jsonPath.Trim() == "$")
-                return jObj;
+                return jToken;
 
-            return jObj.SelectToken(jsonPath);
+            return jToken.SelectToken(jsonPath);
         }
 
         // API Response Data Transfer
@@ -619,7 +619,7 @@ namespace App.BL
 
                     //var apiStructure = srcTansactionExDto.ApiDataStructure;
 
-                    var jObj = JObject.Parse(jsonData);
+                    var jToken = JToken.Parse(jsonData);
 
 
 
@@ -642,7 +642,7 @@ namespace App.BL
                         foreach (string inputParamName in dictMappingPkNameAndJsonPath.Keys)
                         {
                             string jsonPath = dictMappingPkNameAndJsonPath[inputParamName];
-                            var token = ResolveApiResponseJsonToken(jObj, jsonPath);
+                            var token = ResolveApiResponseJsonToken(jToken, jsonPath);
                             // Skip object/array tokens — RID columns are short (e.g. nvarchar(4000)).
                             if (token != null && (token.Type == JTokenType.Object || token.Type == JTokenType.Array))
                                 continue;
@@ -661,7 +661,8 @@ namespace App.BL
                     // JsonPropertyPathName "$" (or "") = whole response object/array as JSON text on a string field.
                     Dictionary<int, string> dictAssignToFieldIdAndJsonPath = dataTransferDto.ApiResponseMappingList
                         .Where(o => o.TargetFiledId.HasValue && o.JsonPropertyPathName != null && !(o.SourceFiledId.HasValue && o.SourceFiledId.Value == 1))
-                        .ToDictionary(o => o.TargetFiledId.Value, o => o.JsonPropertyPathName);
+                        .GroupBy(o => o.TargetFiledId.Value)
+                        .ToDictionary(g => g.Key, g => g.First().JsonPropertyPathName);
 
                     Dictionary<int, string> dictArrayLogicKeyFieldIdAndJsonPath = dataTransferDto.ApiResponseMappingList
                         .Where(o => o.TargetFiledId.HasValue && !string.IsNullOrWhiteSpace(o.JsonPropertyPathName) && (o.SourceFiledId.HasValue && o.SourceFiledId.Value == 1))
@@ -675,7 +676,7 @@ namespace App.BL
                             if (dictAssignToFieldIdAndJsonPath.ContainsKey((int)targetFieldExDto.Id))
                             {
                                 string jsonPath = dictAssignToFieldIdAndJsonPath[(int)targetFieldExDto.Id];
-                                var value = ResolveApiResponseJsonToken(jObj, jsonPath);
+                                var value = ResolveApiResponseJsonToken(jToken, jsonPath);
                                 AppMasterDetailFormDataLoadBL.AssignOneFormFieldValueByType(tgtFormData.DictOneToOneFields, targetFieldExDto, value);
                             }
                         }
@@ -690,7 +691,7 @@ namespace App.BL
                                 if (dictAssignToFieldIdAndJsonPath.ContainsKey((int)targetFieldExDto.Id))
                                 {
                                     string jsonPath = dictAssignToFieldIdAndJsonPath[(int)targetFieldExDto.Id];
-                                    var value = ResolveApiResponseJsonToken(jObj, jsonPath);
+                                    var value = ResolveApiResponseJsonToken(jToken, jsonPath);
                                     AppMasterDetailFormDataLoadBL.AssignOneFormFieldValueByType(tgtFormData.DictSiblingOneToOneFields[tgtSibUnitid], targetFieldExDto, value);
                                 }
                             }
@@ -699,9 +700,12 @@ namespace App.BL
 
                         //AppMasterDetailDto newFormDataDto = AppMasterDetailFormDataLoadBL.GetNewFormData(tgtTransactionExDto);
 
-                        foreach (string tgtChildUnitid in tgtFormData.DictOneToManyFields.Keys)
+                        if (jToken is JObject jObj)
                         {
-                            ProcessApiResponseDataTransfer_ProcessChildUnit(tgtFormData, tgtTransactionExDto, jObj, dictAssignToFieldIdAndJsonPath, dictArrayLogicKeyFieldIdAndJsonPath, tgtChildUnitid);
+                            foreach (string tgtChildUnitid in tgtFormData.DictOneToManyFields.Keys)
+                            {
+                                ProcessApiResponseDataTransfer_ProcessChildUnit(tgtFormData, tgtTransactionExDto, jObj, dictAssignToFieldIdAndJsonPath, dictArrayLogicKeyFieldIdAndJsonPath, tgtChildUnitid);
+                            }
                         }
                     }
 
