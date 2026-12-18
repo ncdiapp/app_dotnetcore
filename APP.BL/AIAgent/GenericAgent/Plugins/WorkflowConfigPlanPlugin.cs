@@ -63,11 +63,19 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 string baseRevision;
                 List<WorkflowParam> baseParams = null; // null = parameter ops not available (plan creates the Workflow)
                 var creating = IsCreating(ops);
+                // Scaffold (Create Automation + placeholder tasks) is bound to ONE new parent Workflow.
+                var scaffoldPlan = AgentPlanBL.TryGetScaffoldPlan(
+                    context.ChatSessionKey, AgentPlanBL.WorkflowSkillKey, context.UserId, context.DataSourceId);
                 int? currentApplicationId = null;
                 if (creating)
                 {
                     if (workflowTransactionId.HasValue && workflowTransactionId.Value > 0)
                         return ApiIntegrationConfigBL.Fail("Omit workflowTransactionId when the first operation is create_workflow: the plan creates a NEW Workflow.");
+                    if (scaffoldPlan != null && scaffoldPlan.ScaffoldWorkflowTransactionId > 0)
+                        return ApiIntegrationConfigBL.Fail(
+                            "REFUSED (Scaffold): this plan already created parent Workflow " + scaffoldPlan.ScaffoldWorkflowTransactionId
+                            + ". Do NOT create_workflow again — add placeholder tasks / attach_external to that Workflow (workflowTransactionId="
+                            + scaffoldPlan.ScaffoldWorkflowTransactionId + ", no create_workflow op).");
                     var createErr = CheckCanCreate(context, ops[0]);
                     if (createErr != null) return ApiIntegrationConfigBL.Fail(createErr);
                     tid = 0;
@@ -80,6 +88,16 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 {
                     if (!WorkflowConfigPlugin.TryResolveWorkflow(context, workflowTransactionId, out tid, out var dto, out var err))
                         return ApiIntegrationConfigBL.Fail(err);
+                    if (scaffoldPlan != null
+                        && (scaffoldPlan.ScaffoldWorkflowTransactionId <= 0 || scaffoldPlan.ScaffoldWorkflowTransactionId != tid))
+                    {
+                        return ApiIntegrationConfigBL.Fail(
+                            "REFUSED (Scaffold): Current is Create Automation + placeholder tasks. Only the NEW parent Workflow of this plan may be changed here"
+                            + (scaffoldPlan.ScaffoldWorkflowTransactionId > 0
+                                ? " (workflowTransactionId=" + scaffoldPlan.ScaffoldWorkflowTransactionId + ")."
+                                : ": create it first with create_workflow as the first op (omit workflowTransactionId).")
+                            + " Workflow " + tid + " is an existing Workflow (e.g. a child). Read its root command id with workflow_get_tasks_hierarchy only; do not plan changes on it or open it.");
+                    }
                     workflowName = dto.TransactionName;
                     currentApplicationId = dto.SaasApplicationId;
                     commands = (dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
@@ -315,6 +333,24 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             var callbacks = AgentHitlBridge.Resolve(context?.ChatSessionKey);
             if (callbacks?.OnHostTool == null)
                 return ApiIntegrationConfigBL.Fail("No interactive host is available to open a Workflow window in this run.");
+            // Scaffold: never open an existing/child Workflow (e.g. 2246) — only the parent this plan created.
+            if (context != null && workflowTransactionId.HasValue && workflowTransactionId.Value > 0)
+            {
+                var scaffoldPlan = AgentPlanBL.TryGetScaffoldPlan(
+                    context.ChatSessionKey, AgentPlanBL.WorkflowSkillKey, context.UserId, context.DataSourceId);
+                if (scaffoldPlan != null
+                    && (scaffoldPlan.ScaffoldWorkflowTransactionId <= 0
+                        || scaffoldPlan.ScaffoldWorkflowTransactionId != workflowTransactionId.Value))
+                {
+                    return ApiIntegrationConfigBL.Fail(
+                        "REFUSED (Scaffold): do not open Workflow " + workflowTransactionId.Value
+                        + " now. Only the parent Workflow created by this plan"
+                        + (scaffoldPlan.ScaffoldWorkflowTransactionId > 0
+                            ? " (" + scaffoldPlan.ScaffoldWorkflowTransactionId + ")"
+                            : " (not created yet — run create_workflow via workflow_plan_configuration first)")
+                        + " may be opened. Existing Workflows are read-only via workflow_get_tasks_hierarchy.");
+                }
+            }
             if (string.Equals(v, "editor", StringComparison.OrdinalIgnoreCase)
                 && (!workflowTransactionId.HasValue || workflowTransactionId.Value <= 0)
                 && !WorkflowConfigPlugin.ReadHostWorkflowId(context).HasValue)

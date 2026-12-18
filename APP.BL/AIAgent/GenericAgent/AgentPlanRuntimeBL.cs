@@ -267,6 +267,22 @@ namespace App.BL.AIAgent.GenericAgent
             if (workflowTransactionId <= 0) return null;
             if (plan == null || !AgentPlanBL.IsCurrentStepScaffold(plan)) return null;
 
+            // Only the NEW parent Workflow created by this plan may complete Scaffold.
+            // Applying placeholders to an existing Workflow (e.g. child 2246) must not advance Current.
+            if (plan.ScaffoldWorkflowTransactionId <= 0)
+            {
+                if (!createdWorkflow) return null;
+                plan.ScaffoldWorkflowTransactionId = workflowTransactionId;
+                await EmitAndPersistAsync(
+                    context,
+                    skill,
+                    plan,
+                    "Create Automation shell recorded: Workflow " + workflowTransactionId
+                    + " is this plan's parent. Add placeholder tasks / edges to it next.")
+                    .ConfigureAwait(false);
+            }
+            if (plan.ScaffoldWorkflowTransactionId != workflowTransactionId) return null;
+
             var cmds = commands?.ToList() ?? new List<AppProjectWorkFlowActionExDto>();
             if (cmds.Count == 0)
             {

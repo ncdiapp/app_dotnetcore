@@ -67,6 +67,11 @@ namespace App.BL.AIAgent.GenericAgent
         public string TemplateKey { get; set; } = "";
         /// <summary>True when the plan was produced by the Workflow-led LLM planner (not a fixed pattern-only template).</summary>
         public bool FromPlanner { get; set; }
+        /// <summary>
+        /// TransactionId of the NEW parent Workflow created by this plan's Create Automation step (0 = not created yet).
+        /// Scaffold may only plan / open / advance this Workflow — never an existing child or unrelated Workflow.
+        /// </summary>
+        public int ScaffoldWorkflowTransactionId { get; set; }
         public List<AgentPlanStep> Steps { get; set; } = new List<AgentPlanStep>();
 
         public AgentPlanStep Step1Specialist =>
@@ -1416,7 +1421,42 @@ namespace App.BL.AIAgent.GenericAgent
             if (n.Equals("request_workflow_reload", StringComparison.OrdinalIgnoreCase)) return true;
             if (n.Equals("ask_user", StringComparison.OrdinalIgnoreCase)) return true;
             if (n.Equals("explore_platform", StringComparison.OrdinalIgnoreCase)) return true;
+            // Read-only: root command id of an EXISTING child Workflow (attach_external). Writes stay blocked.
+            if (n.Equals("workflow_get_tasks_hierarchy", StringComparison.OrdinalIgnoreCase)) return true;
             return false;
+        }
+
+        /// <summary>
+        /// Latest Workflow agent plan when agent-plan Current is Create Automation + placeholder tasks; otherwise null.
+        /// </summary>
+        public static AgentPlan TryGetScaffoldPlan(string chatSessionKey, string skillKey, int userId, int dataSourceId)
+        {
+            if (string.IsNullOrWhiteSpace(chatSessionKey) || userId <= 0) return null;
+            try
+            {
+                var skill = string.IsNullOrWhiteSpace(skillKey) ? WorkflowSkillKey : skillKey.Trim();
+                var key = chatSessionKey.Trim();
+                var plan = TryFindLatest(AppGenericAgentSessionBL.LoadBySessionKey(key, skill, userId, dataSourceId)?.Messages);
+                if (IsCurrentStepScaffold(plan)) return plan;
+
+                // After workflow_open the chat moves to the editor key (workflow-config:{user}:{tid}:…).
+                // The plan lives on the Workflow list chat: reuse it only when this editor is bound to the
+                // Workflow that plan created (its shell id). Other editors stay unaffected.
+                var listKey = WorkflowConfigConstants.MakeChatKey(userId, 0, "workflow:list");
+                if (string.Equals(key, listKey, StringComparison.OrdinalIgnoreCase)) return null;
+                var parts = key.Split(':');
+                if (parts.Length < 3 || !int.TryParse(parts[2], out var boundTid) || boundTid <= 0) return null;
+                var listPlan = TryFindLatest(AppGenericAgentSessionBL.LoadBySessionKey(listKey, skill, userId, dataSourceId)?.Messages);
+                if (listPlan != null
+                    && listPlan.ScaffoldWorkflowTransactionId == boundTid
+                    && IsCurrentStepScaffold(listPlan))
+                    return listPlan;
+                return null;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         public static string ScaffoldPhaseToolRefuseMessage(string toolName) =>

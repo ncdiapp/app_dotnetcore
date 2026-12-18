@@ -2867,9 +2867,12 @@ A render button click arrives as a user message. If the user picked a row or a f
         private static readonly string ScaffoldPhaseOnlyHardRule = @"
 
 ## Create Automation + placeholder tasks only (platform)
-Agent-plan Current is Create Automation + placeholder tasks. Available tools this turn: workflow_plan_configuration, workflow_apply_configuration_plan, workflow_open, request_workflow_reload, ask_user (Application / Workflow name only), explore_platform.
-✗ FORBIDDEN: api_cfg_*, import_cfg_*, workflow_list/get/validate/config_one_task on an old Workflow, get_existing_transactions, propose_specialist_handoff, Reuse vs Create API questions. ✗ FORBIDDEN this turn: Iteration DataSet SQL, batchLoopKeyMap, LLM prompts, binding setting ids.
-✓ Immediately: workflow_plan_configuration { create_workflow + add_task placeholders (71/Iteration/71, Import types, or Composition) and/or attach_external to an existing child Workflow; omit setting ids } — platform auto-applies after Approve.
+Agent-plan Current is Create Automation + placeholder tasks. Available tools this turn: workflow_plan_configuration, workflow_apply_configuration_plan, workflow_open, request_workflow_reload, workflow_get_tasks_hierarchy (read-only), ask_user (Application / Workflow name only), explore_platform.
+✗ FORBIDDEN: api_cfg_*, import_cfg_*, workflow_list/validate/config_one_task/get_one_task_config on any Workflow, get_existing_transactions, propose_specialist_handoff, Reuse vs Create API questions. ✗ FORBIDDEN this turn: Iteration DataSet SQL, batchLoopKeyMap, LLM prompts, binding setting ids.
+✓ Step 1 (always): workflow_plan_configuration with create_workflow as the FIRST op (omit workflowTransactionId) → platform auto-applies after Approve → this creates the NEW parent Workflow of this plan.
+✓ Then, on THAT new parent only (workflowTransactionId = the id returned by apply): add_task placeholders (71/Iteration/71, Import types, or Composition) and/or attach_external to an existing child Workflow; omit setting ids.
+✓ Need the child's root command id for attach_external? Call workflow_get_tasks_hierarchy on the CHILD (read-only). Do NOT plan changes on the child and do NOT workflow_open the child.
+✗ FORBIDDEN: changing or opening an existing Workflow (e.g. the child 2246, or any Workflow id you were not given by this plan's apply) while Current is Scaffold — the platform refuses it.
 ✓ Loop→child shell: create_workflow + attach_external only — do not copy child tasks into the parent.";
 
         /// <summary>After shell exists: fill Current task only; ask before reusing old Import Setting / DataSet.</summary>
