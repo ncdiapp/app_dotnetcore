@@ -215,6 +215,27 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         /// <summary>
+        /// User wants the business command on a Transaction built on a table ("transaction command",
+        /// "master detail transaction created based on the table X") — attach_external, not a Workflow-owned task.
+        /// </summary>
+        public static bool LooksPeerTransactionCommand(string userMessage, List<JObject> chatHistory = null)
+        {
+            var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+            if (hay.IndexOf("transaction command", StringComparison.Ordinal) >= 0) return true;
+            var mentionsMasterDetail =
+                hay.IndexOf("master detail", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("master-detail", StringComparison.Ordinal) >= 0;
+            var mentionsTxOnTable =
+                hay.IndexOf("transaction", StringComparison.Ordinal) >= 0
+                && hay.IndexOf("table", StringComparison.Ordinal) >= 0
+                && (hay.IndexOf("based on", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("created on", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("built on", StringComparison.Ordinal) >= 0);
+            return mentionsMasterDetail && mentionsTxOnTable;
+        }
+
+        /// <summary>
         /// Hierarchical Workflow construction that should show Approve Steps (Import is only one pattern).
         /// Create/new + layered structure (loop/child/attach or multi-task pipeline).
         /// </summary>
@@ -1650,6 +1671,14 @@ namespace App.BL.AIAgent.GenericAgent
             if (n.StartsWith("schedule_", StringComparison.OrdinalIgnoreCase)) return true;
             if (n.Equals("get_existing_transactions", StringComparison.OrdinalIgnoreCase)) return true;
             if (n.Equals("open_transaction", StringComparison.OrdinalIgnoreCase)) return true;
+            // Iteration DataSet fill and peer-Transaction commands (attach_external) are Workflow-owned steps.
+            if (n.Equals("list_available_datasets", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("get_dataset_columns", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("upsert_dataset", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("upsert_command", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("get_command_detail", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("find_fields", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("get_unit_fields", StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
 

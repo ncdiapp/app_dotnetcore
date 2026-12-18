@@ -355,13 +355,14 @@ namespace App.BL.AIAgent.GenericAgent
             if (dataSetId <= 0) return null;
             if (IsTrustedDataSet(context, dataSetId)) return null;
 
-            var dsName = DescribeDataSet(dataSetId);
+            var dsName = DescribeDataSet(dataSetId, out var dsQuery);
             var onAsk = AgentHitlBridge.Resolve(context?.ChatSessionKey)?.OnAskUser;
             if (onAsk == null)
             {
                 return ApiJsonFail(
                     "REFUSED: DataSet " + dataSetId + " (" + dsName + ") was not created in this chat. "
-                    + "Confirm with the user before using it as Iteration source on '" + (loopTaskName ?? "") + "'.");
+                    + "If the user gave the Iteration SQL, create a new DataSet with upsert_dataset instead; "
+                    + "otherwise confirm with the user before using it as Iteration source on '" + (loopTaskName ?? "") + "'.");
             }
 
             AgentAskUserResponse resp;
@@ -371,10 +372,10 @@ namespace App.BL.AIAgent.GenericAgent
                 {
                     Prompt =
                         "Configure Iteration on '" + (loopTaskName ?? "") + "'?\n\n"
-                        + "Proposed KEY source: DataSet #" + dataSetId + " — " + dsName + "\n"
+                        + "Proposed KEY source: existing DataSet #" + dataSetId + " — " + dsName + "\n"
                         + "KEY column: '" + (keyFieldName ?? "") + "'\n"
-                        + "(This may be a DataSet from an older Import Setting / prior run.)\n\n"
-                        + "Use this DataSet, or stop so we can use tables from THIS Workflow's list Import?",
+                        + (string.IsNullOrWhiteSpace(dsQuery) ? "" : "SQL: " + Trunc(dsQuery, 300) + "\n")
+                        + "\nThis DataSet was not created in this chat. Use it, or create a new DataSet instead?",
                     Mode = "single_choice",
                     Ui = "button_group",
                     ContextKey = "iteration_dataset_reuse_or_create",
@@ -388,7 +389,7 @@ namespace App.BL.AIAgent.GenericAgent
                         new LookupItemDto
                         {
                             Id = "create_new",
-                            Display = "Do not use this DataSet — finish list Import / new staging first"
+                            Display = "Create a new DataSet (from my SQL / this Workflow's data)"
                         },
                         new LookupItemDto
                         {
@@ -416,8 +417,9 @@ namespace App.BL.AIAgent.GenericAgent
             {
                 return ApiJsonFail(
                     "USER_CHOSE_NEW_ITERATION_SOURCE: Do NOT set BatchCommandDataSetId=" + dataSetId + ". "
-                    + "Finish the list Import task for THIS Workflow (Import Setting + staging tables / DataSet), "
-                    + "then configure Iteration with that DataSet KEY.");
+                    + "If the user gave Iteration SQL, call upsert_dataset (create, exactly that SQL) → get_dataset_columns → "
+                    + "iteration with the NEW dataSetId. Only when the KEY list must come from an API, finish the list Import "
+                    + "task for THIS Workflow first.");
             }
 
             return ApiJsonFail("User cancelled Iteration DataSet bind. Nothing was changed.");
@@ -502,12 +504,16 @@ namespace App.BL.AIAgent.GenericAgent
             }
         }
 
-        static string DescribeDataSet(int dataSetId)
+        static string DescribeDataSet(int dataSetId, out string queryText)
         {
+            queryText = null;
             try
             {
-                // Best-effort label; list tools already showed names to the model.
-                return "DataSet " + dataSetId;
+                var ds = AppDataSetBL.RetrieveOneAppDataSetExDto(dataSetId);
+                if (ds == null) return "DataSet " + dataSetId;
+                queryText = ds.QueryText;
+                var name = (ds.Name ?? "").Trim();
+                return string.IsNullOrWhiteSpace(name) ? ("DataSet " + dataSetId) : name;
             }
             catch
             {

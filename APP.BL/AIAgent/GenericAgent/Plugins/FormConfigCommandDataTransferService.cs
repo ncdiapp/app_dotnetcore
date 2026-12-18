@@ -2865,6 +2865,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     "(exposed as sqlToken on field tools). Do not invent placeholders.");
             }
 
+            if (System.Text.RegularExpressions.Regex.IsMatch(sql, @"\{\{\s*[A-Za-z_][\w\.]*\s*\}\}"))
+            {
+                warnings.Add(
+                    "{{…}} is never replaced by Execute SQL — it reaches SQL Server verbatim. " +
+                    "To run SQL stored in a field, set the whole body to that field's sqlToken (e.g. [TF_123_QueryInsertData]).");
+            }
+
             return warnings;
         }
 

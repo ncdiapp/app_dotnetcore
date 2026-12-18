@@ -32,6 +32,12 @@ namespace App.BL.AIAgent.GenericAgent
             var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 6));
             if (string.IsNullOrWhiteSpace(hay)) return false;
 
+            // Loop + command on a peer Transaction built on a table needs App Builder → attach_external steps.
+            if (AgentPlanBL.LooksPeerTransactionCommand(userMessage, chatHistory)
+                && (hay.IndexOf("loop", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf("iteration", StringComparison.Ordinal) >= 0))
+                return true;
+
             // Complex construction signals (PLM template, multi-tab, UI leaves, nested WFs, …).
             if (hay.IndexOf("template", StringComparison.Ordinal) >= 0
                 && (hay.IndexOf("tab", StringComparison.Ordinal) >= 0
@@ -417,6 +423,13 @@ HARD RULES (shell-first — never violate):
             }
             if (liveImportHint)
                 sb.AppendLine("- Pattern hint: live file/API import via Workflow Import-type tasks; Import Setting is mapping/staging only. Prefer ONE Workflow.");
+            if (AgentPlanBL.LooksPeerTransactionCommand(userMessage, chatHistory))
+            {
+                sb.AppendLine("- Pattern hint: the business command runs on a PEER Transaction built on the user's table (not on the Workflow).");
+                sb.AppendLine("- Steps: shell (create_workflow + Iteration Composition only) → app-builder: create Master-Detail Transaction from that table (KEY column = root PK) unless one exists → "
+                              + "app-workflow-configurator: upsert_command on the peer TX (Execute SQL body = peer field sqlToken) + attach_external under Iteration → Iteration DataSet/KEY → Done.");
+                sb.AppendLine("- Do NOT add_task the business command on the Workflow itself.");
+            }
             if (formsHint)
                 sb.AppendLine("- User also wants Forms / manage UI — put after data binds (same Workflow unless they asked for a separate UI Workflow).");
             var tabs = CountTabsHint(Normalize(userMessage ?? ""));

@@ -356,6 +356,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (op.ActionType.Value != WorkflowContractCatalog.ExecuteSqlActionType && op.Sql != null)
                 return "sql is only valid for Execute SQL (42).";
             if (op.Sql != null && op.Sql.Length > MaxSqlChars) return $"sql is longer than {MaxSqlChars} characters.";
+            var placeholderError = CheckExecuteSqlPlaceholders(op.Sql);
+            if (placeholderError != null) return placeholderError;
             if (op.ActionType == WorkflowContractCatalog.CallAiAgentActionType)
             {
                 var agentError = op.AiAgent?.Validate() ?? (op.AiAgent == null ? "aiAgent settings are required for Call Local AI Agent." : null);
@@ -686,9 +688,23 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 return $"{Describe(task)} is not an Execute SQL (42) command.";
             if (string.IsNullOrWhiteSpace(op.Sql)) return "sql is required (non-empty).";
             if (op.Sql.Length > MaxSqlChars) return $"sql is longer than {MaxSqlChars} characters.";
+            var placeholderError = CheckExecuteSqlPlaceholders(op.Sql);
+            if (placeholderError != null) return placeholderError;
             task.NotificationMessage = op.Sql;
             summary = $"Set SQL on task {TaskLabel(task)}: {SqlPreview(op.Sql)}";
             return null;
+        }
+
+        /// <summary>Execute SQL runtime only expands [TF_…] / [GlobalTF_…]; {{…}} reaches SQL Server verbatim.</summary>
+        internal static string CheckExecuteSqlPlaceholders(string sql)
+        {
+            if (string.IsNullOrEmpty(sql)) return null;
+            var m = System.Text.RegularExpressions.Regex.Match(sql, @"\{\{\s*([A-Za-z_][\w\.]*)\s*\}\}");
+            if (!m.Success) return null;
+            return $"sql contains '{m.Value}', which Execute SQL (42) never replaces. Use [TF_{{fieldId}}_{{dbName}}] / [GlobalTF_…] tokens of a field on the Transaction that OWNS the command. " +
+                   $"If '{m.Groups[1].Value}' is a column of a business table (not a field of this Workflow), the command belongs on a Transaction built on that table: " +
+                   "hand off App Builder (create_hierarchy_from_tables / create_transaction_from_table) if none exists, then upsert_command(transactionId=<that TX>, actionType=42, notificationMessage=[TF_…]) " +
+                   "and attach_external it under the Iteration Composition (KEY → that TX root PK loads each record).";
         }
 
         private static string RenameTask(List<AppProjectWorkFlowActionExDto> cmds, WorkflowChangeOp op, WorkflowChangeResult res, out string summary)

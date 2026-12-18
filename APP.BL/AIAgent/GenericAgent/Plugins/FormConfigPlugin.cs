@@ -658,6 +658,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         [AgentTool("upsert_dataset",
             "Create or update an AppDataSet (Name, DataSourceFrom, QueryText) — required before Iteration when the KEY DataSet is an empty stub. " +
+            "When the user gives the Iteration SQL explicitly, CREATE a new DataSet with exactly that SQL (omit dataSetId); " +
+            "do not list_available_datasets to reuse a similar older DataSet. " +
             "For Path A KEY lists prefer a dedicated query (e.g. SELECT v.ReferenceId FROM (VALUES (N'3981'),(N'1570')) AS v(ReferenceId)), not an empty destination-table stub. " +
             "dataSourceFrom = tenant DB id (often the Form/Workflow Transaction.DataSourceFrom, e.g. 2100). " +
             "Preview → ask_user (plain sentence) → confirmed=true → get_dataset_columns → workflow_config_one_task iteration.")]
@@ -671,8 +673,21 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("Must be true to persist.")] bool? confirmed = null,
             [AgentParam("If true, never persist.")] bool? dryRun = null)
         {
-            return FormConfigDataLoadService.UpsertDataset(
+            var raw = FormConfigDataLoadService.UpsertDataset(
                 dataSetId, name, dataSourceFrom, queryText, description, confirmed, dryRun);
+
+            // A DataSet saved in this chat is not a leftover — Iteration bind must not re-ask Reuse vs Create.
+            try
+            {
+                var jo = JObject.Parse(raw);
+                var savedId = jo.Value<int?>("dataSetId") ?? jo["data"]?.Value<int?>("dataSetId");
+                var saved = jo.Value<bool?>("saved") ?? jo["data"]?.Value<bool?>("saved");
+                if (saved == true && savedId.HasValue && savedId.Value > 0)
+                    WorkflowFillReuseGateBL.MarkTrustedDataSet(context, savedId.Value);
+            }
+            catch { /* response shape is best-effort */ }
+
+            return raw;
         }
 
         [AgentTool("upsert_data_load",
