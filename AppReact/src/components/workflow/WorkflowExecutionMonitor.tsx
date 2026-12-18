@@ -101,12 +101,16 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
   const [transactionNameById, setTransactionNameById] = useState<Record<number, string>>({});
   const [commandLogs, setCommandLogs] = useState<any[]>([]);
   const [isCommandLogGridOpen, setIsCommandLogGridOpen] = useState(false);
+  const [commandLogRecordLimit, setCommandLogRecordLimit] = useState(100);
   const [transactionFields, setTransactionFields] = useState<any[]>([]);
 
   const commandGridRef = useRef<any>(null);
   const parameterGridRef = useRef<any>(null);
   const executingNodeLogicIdRef = useRef<string | null>(null);
   const runtimeFieldsRef = useRef<Record<string, unknown>>({});
+  const commandLogRecordLimitRef = useRef(100);
+  const skipCommandLogLimitEffectRef = useRef(true);
+  commandLogRecordLimitRef.current = commandLogRecordLimit;
 
   /** Left (Workflow Tasks) width; null = proportional ~60% until the user drags. */
   const TASKS_PANEL_DEFAULT_PERCENT = 60;
@@ -169,6 +173,33 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
     }
   }, []);
 
+  const fetchCommandLogs = useCallback(async (batchNumber: string | number | null | undefined) => {
+    if (!batchNumber) {
+      setCommandLogs([]);
+      return;
+    }
+    try {
+      const logs = await appTransactionService.getWorkflowCommandLogs(
+        String(batchNumber),
+        commandLogRecordLimitRef.current,
+      );
+      setCommandLogs(Array.isArray(logs) ? logs : []);
+    } catch {
+      setCommandLogs([]);
+    }
+  }, []);
+
+  const reloadCommandLogs = useCallback(async () => {
+    const batchNumber = workflowRuntimeData?.BatchNumber;
+    if (!batchNumber) return;
+    dispatch(setIsBusy());
+    try {
+      await fetchCommandLogs(batchNumber);
+    } finally {
+      dispatch(setIsNotBusy());
+    }
+  }, [dispatch, fetchCommandLogs, workflowRuntimeData?.BatchNumber]);
+
   const loadHierarchyAndRuntime = useCallback(async () => {
     if (!workflowTransactionId || rootPrimaryKeyValue == null || String(rootPrimaryKeyValue).trim() === '') {
       return;
@@ -205,12 +236,7 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
         applyParameterGrid(fields, runtime);
         setTimeout(() => selectExecutingTreeNode(runtime.ExecutingNodeLogicId ?? null), 0);
         if (runtime.BatchNumber) {
-          try {
-            const logs = await appTransactionService.getWorkflowCommandLogs(String(runtime.BatchNumber), 100);
-            setCommandLogs(logs);
-          } catch {
-            setCommandLogs([]);
-          }
+          await fetchCommandLogs(runtime.BatchNumber);
         } else {
           setCommandLogs([]);
         }
@@ -226,6 +252,7 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
     dispatch,
     rootPrimaryKeyValue,
     applyParameterGrid,
+    fetchCommandLogs,
     selectExecutingTreeNode,
     showError,
     workflowTransactionId,
@@ -260,12 +287,7 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
         applyParameterGrid(transactionFields, runtime);
         setTimeout(() => selectExecutingTreeNode(runtime.ExecutingNodeLogicId ?? null), 0);
         if (runtime.BatchNumber) {
-          try {
-            const logs = await appTransactionService.getWorkflowCommandLogs(String(runtime.BatchNumber), 100);
-            setCommandLogs(logs);
-          } catch {
-            setCommandLogs([]);
-          }
+          await fetchCommandLogs(runtime.BatchNumber);
         } else {
           setCommandLogs([]);
         }
@@ -279,12 +301,24 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
   }, [
     applyParameterGrid,
     dispatch,
+    fetchCommandLogs,
     rootPrimaryKeyValue,
     selectExecutingTreeNode,
     showError,
     transactionFields,
     workflowTransactionId,
   ]);
+
+  // Reload logs when the user changes Records Limit (same pattern as TableDataPreview).
+  useEffect(() => {
+    if (skipCommandLogLimitEffectRef.current) {
+      skipCommandLogLimitEffectRef.current = false;
+      return;
+    }
+    if (!workflowRuntimeData?.BatchNumber) return;
+    void fetchCommandLogs(workflowRuntimeData.BatchNumber);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only reload when limit changes
+  }, [commandLogRecordLimit]);
 
   const runFinished = isWorkflowRunFinished(workflowRuntimeData);
   const watchUntilComplete = embedded?.watchUntilComplete === true;
@@ -621,10 +655,38 @@ export default function WorkflowExecutionMonitor({ embedded }: WorkflowExecution
         <EmbeddedLinkedPopupFrame
           zIndex={10100}
           title={`Command Log Grid (${commandLogs.length})`}
-          frameInstanceKey={`cmd-log-${workflowRuntimeData?.BatchNumber ?? 'none'}-${commandLogs.length}`}
+          frameInstanceKey={`cmd-log-${workflowRuntimeData?.BatchNumber ?? 'none'}`}
           defaultWidth="95vw"
           defaultHeight="90vh"
           fullscreenPosition="afterTrailing"
+          toolbarTrailing={
+            <>
+              <div className="flex items-center gap-2">
+                <span className={`text-xs ${theme.label}`}>Records Limit:</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={commandLogRecordLimit}
+                  onChange={(e) => {
+                    const next = parseInt(e.target.value, 10) || 100;
+                    commandLogRecordLimitRef.current = next;
+                    setCommandLogRecordLimit(next);
+                  }}
+                  className={`w-20 h-7 px-2 text-xs border rounded ${theme.inputBox}`}
+                  title="Max command log rows to load"
+                />
+              </div>
+              <button
+                type="button"
+                className={`w-8 h-6 flex items-center justify-center rounded-[4px] ${theme.button_default}`}
+                onClick={() => void reloadCommandLogs()}
+                title="Reload"
+                aria-label="Reload"
+              >
+                <i className="fa-solid fa-rotate" aria-hidden />
+              </button>
+            </>
+          }
           toolbarTrailingEnd={
             <button
               type="button"

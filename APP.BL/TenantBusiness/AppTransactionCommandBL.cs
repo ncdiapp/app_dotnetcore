@@ -7131,7 +7131,8 @@ END";
         /// <summary>Command log rows for one batch. Same table Start Run writes. Message is shortened for the screen and the agent.</summary>
         public static List<WorkflowCommandLogRow> ListWorkflowCommandLogs(string batchNumber, int take)
         {
-            take = take < 1 ? 1 : (take > 200 ? 200 : take);
+            // No server max — take comes from the UI Records Limit (same idea as Table Data Preview).
+            if (take < 1) take = 1;
             if (string.IsNullOrWhiteSpace(batchNumber)) return new List<WorkflowCommandLogRow>();
             foreach (var ch in batchNumber)
             {

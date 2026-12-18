@@ -1466,11 +1466,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (removalErr != null) return ApiIntegrationConfigBL.Fail(removalErr);
 
                 // ── the single whole-package confirmation (server-mediated, not a tool argument) ──
-                // Live-import trunk already approved → auto-apply scaffold only (create_workflow + Import-type add_task).
-                // Avoids a second Apply card after "Approve plan — continue in Workflow Builder Agent".
+                // Approved Workflow trunk plan → auto-apply scaffold only
+                // (create_workflow + placeholder add_task and/or attach_external).
+                // Avoids a second Apply card after "Approve plan — create Automation + placeholder tasks first".
                 if (!row.ConfirmedAt.HasValue)
                 {
-                    var autoScaffold = ShouldAutoApproveLiveImportScaffold(context, ops);
+                    var autoScaffold = ShouldAutoApproveTrunkScaffold(context, ops);
                     if (autoScaffold)
                     {
                         AgentConfigPlanStore.SaveProgress(
@@ -1815,20 +1816,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         /// <summary>
-        /// After the user approved the Workflow-owned live-import agent plan, skip a second Apply card
-        /// for scaffold-only ops: create_workflow and/or add_task Import-type (66/67/71/76/77) (+ Composition 200).
-        /// Any other op still requires the normal Apply / Revise / Cancel confirm.
+        /// After the user approved a Workflow trunk agent plan, skip a second Apply card for
+        /// scaffold-only ops: create_workflow, add_task placeholders (Composition / Import types),
+        /// and/or attach_external (loop→existing child shell). Any other op still requires Apply confirm.
         /// </summary>
-        static bool ShouldAutoApproveLiveImportScaffold(AgentToolContext context, List<WorkflowChangeOp> ops)
+        static bool ShouldAutoApproveTrunkScaffold(AgentToolContext context, List<WorkflowChangeOp> ops)
         {
             if (ops == null || ops.Count == 0) return false;
-            if (!HasApprovedWorkflowLiveImportTrunk(context)) return false;
+            if (!HasApprovedWorkflowTrunkPlan(context)) return false;
 
             foreach (var op in ops)
             {
                 if (op == null) return false;
                 var name = (op.Op ?? "").Trim();
                 if (string.Equals(name, WorkflowChangeApplier.CreateWorkflowOp, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (string.Equals(name, "attach_external", StringComparison.OrdinalIgnoreCase))
                     continue;
                 if (string.Equals(name, "add_task", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1848,7 +1851,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             return true;
         }
 
-        static bool HasApprovedWorkflowLiveImportTrunk(AgentToolContext context)
+        static bool HasApprovedWorkflowTrunkPlan(AgentToolContext context)
         {
             if (context == null || string.IsNullOrWhiteSpace(context.ChatSessionKey)) return false;
             var userId = context.UserId;
@@ -1862,14 +1865,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var detail = AppGenericAgentSessionBL.LoadBySessionKey(
                     context.ChatSessionKey.Trim(), skill, userId, dsId);
                 var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
-                if (plan != null
-                    && (string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowOwnedLiveImport,
-                            StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowLedConstruction,
-                            StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowApiListLoopDetail,
-                            StringComparison.OrdinalIgnoreCase)
-                        || AgentPlanBL.IsWorkflowTrunkPlan(plan)))
+                if (plan != null && AgentPlanBL.IsWorkflowTrunkPlan(plan))
                     return true;
 
                 // Return/copy path may leave trunk on a sibling session — scan recent user messages for approve marker + plan.

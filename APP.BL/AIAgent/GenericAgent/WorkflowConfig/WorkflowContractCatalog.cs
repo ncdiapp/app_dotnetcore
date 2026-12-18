@@ -465,6 +465,12 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             "remove_task permanently deletes the command. Plans refuse it while another Workflow runs the command through an external Transaction edge (workflow_get_where_used_by_other_workflows shows them) or when that check cannot run; Scheduler tasks and menus are not checked. Prefer detach unless the user asked to delete.",
             "Iteration dual path: (1) PREFERRED shell — IsBatchCommand on Workflow Composition; DataSet/Search yields KEYs; each tick keeps Workflow form context and passes KEY as TransactionRId to External children (BatchCommandIterationRecordKey). Style/Product commands must NOT query the whole KEY list. (2) LEGACY peer-DM — IsBatchCommand on Style/Product Composition still reloads that DM by KEY then runs internal children (unchanged).",
             "Prefer Workflow shell Iteration + attach_external peer commands. Peer-DM Iteration remains valid.",
+            "Loop table rows then call an existing child Workflow: create a NEW parent Workflow Composition; " +
+            "enable Iteration (optionsJson.iteration={enabled:true,sourceType:'dataset',dataSetId,keyFieldName}) on a DataSet that SELECTs the KEY column from the user table (e.g. EntityID FROM PLM_GetAllEntityList___All) — " +
+            "NEVER leave Iteration off and NEVER use the auto stub DataSet that only lists AppWorkflowAutomation. " +
+            "attach_external {transaction:<childWorkflowTxId>, task:<child root Composition command id>}; " +
+            "set batchLoopKeyMapToFieldId to the child Workflow Level-1 input field (e.g. EntityId); continueOnError/IsGoToNextCommandWithError=true to skip failures; enable command start/end + error logging. " +
+            "Do NOT copy Call API/LLM/Execute tasks into the parent — those stay inside the child Workflow. Parent tree should show Iteration Composition → External: <child Composition> only.",
             "Run state, retries, durable queues and triggers beyond Windows Scheduler Create Task do not exist yet; do not promise them."
         };
 

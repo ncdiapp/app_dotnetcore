@@ -926,8 +926,8 @@ namespace App.BL.AIAgent.GenericAgent
                 return ApiJsonFail(
                     "REFUSED: agent-plan Current is still Create Automation + placeholder tasks. " +
                     "Do NOT propose_specialist_handoff to " + (targetSkillKey ?? "") + " yet. " +
-                    "THIS TURN: workflow_plan_configuration (create_workflow if needed + add_task types/names; " +
-                    "omit setting ids) then apply/open so the left Automation tree shows the shell. " +
+                    "THIS TURN: workflow_plan_configuration (create_workflow if needed + add_task types/names " +
+                    "and/or attach_external; omit setting ids) then apply/open so the left Automation tree shows the shell. " +
                     "Only after the placeholder task tree exists may you Hand off to API Provider / Import Setting / Forms.");
             }
 
@@ -992,10 +992,18 @@ namespace App.BL.AIAgent.GenericAgent
 
             // Non-import shells: any child under a parent counts as a placeholder tree.
             if (commands.Count > 1) return true;
-            return commands.Any(c =>
+            if (commands.Any(c =>
                 c != null
                 && c.ParentTreeNodeCommandId.HasValue
-                && c.ParentTreeNodeCommandId.Value > 0);
+                && c.ParentTreeNodeCommandId.Value > 0))
+                return true;
+            // Loop→child shell: attach_external adds ChildActionList edges only (no extra owned command).
+            return commands.Any(c =>
+            {
+                var edges = c?.ActionAttribute?.ChildActionList;
+                return edges != null
+                       && edges.Any(e => e != null && e.ExternalTransactionId.HasValue && e.ExternalTransactionId.Value > 0);
+            });
         }
 
         /// <summary>

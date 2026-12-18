@@ -93,6 +93,8 @@ namespace App.BL.AIAgent.GenericAgent
         public const string TemplateWorkflowOwnedLiveImport = "workflow_owned_live_import";
         /// <summary>API list/all-IDs → loop → get-one detail (Path B style); Steps UI, mostly Workflow-owned.</summary>
         public const string TemplateWorkflowApiListLoopDetail = "workflow_api_list_loop_detail";
+        /// <summary>Loop table/DataSet rows → attach_external existing child Workflow (shell-first).</summary>
+        public const string TemplateWorkflowLoopCallChild = "workflow_loop_call_child";
         /// <summary>LLM-assembled Workflow construction plan (shell-first; step count follows the user goal).</summary>
         public const string TemplateWorkflowLedConstruction = "workflow_led_construction";
 
@@ -104,6 +106,8 @@ namespace App.BL.AIAgent.GenericAgent
             if (string.Equals(key, TemplateWorkflowOwnedLiveImport, StringComparison.OrdinalIgnoreCase))
                 return true;
             if (string.Equals(key, TemplateWorkflowApiListLoopDetail, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (string.Equals(key, TemplateWorkflowLoopCallChild, StringComparison.OrdinalIgnoreCase))
                 return true;
             if (string.Equals(key, TemplateWorkflowLedConstruction, StringComparison.OrdinalIgnoreCase))
                 return true;
@@ -192,6 +196,66 @@ namespace App.BL.AIAgent.GenericAgent
         {
             var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
             return IsApiListLoopDetailImport(hay);
+        }
+
+        /// <summary>
+        /// New parent Automation that loops table/DataSet rows and calls an existing child Workflow
+        /// (attach_external) — not Import-only; still shell-first Plan → Approve → empty tasks → fill.
+        /// </summary>
+        public static bool LooksLoopCallChildWorkflow(string userMessage, List<JObject> chatHistory = null)
+        {
+            if (LooksLikeSchedulerRequest(userMessage)) return false;
+            var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 4));
+            return IsLoopCallChildWorkflow(hay);
+        }
+
+        /// <summary>
+        /// Hierarchical Workflow construction that should show Approve Steps (Import is only one pattern).
+        /// Create/new + layered structure (loop/child/attach or multi-task pipeline).
+        /// </summary>
+        public static bool LooksHierarchicalWorkflowConstruction(string userMessage, List<JObject> chatHistory = null)
+        {
+            if (LooksLikeSchedulerRequest(userMessage)) return false;
+            var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 6));
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+            if (IsLoopCallChildWorkflow(hay)) return true;
+
+            var hasCreate =
+                hay.IndexOf("create", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("new workflow", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("build workflow", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("build a workflow", StringComparison.Ordinal) >= 0;
+            if (!hasCreate || !HasWorkflowSignal(hay)) return false;
+
+            if (hay.IndexOf("loop", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("iteration", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("attach_external", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("attach external", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("child workflow", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("nested workflow", StringComparison.Ordinal) >= 0)
+                return true;
+
+            // Multi-task pipeline under a new Workflow (e.g. Call API → Prompt LLM → Execute SQL).
+            var layers = 0;
+            if (hay.IndexOf("call api", StringComparison.Ordinal) >= 0
+                || hay.IndexOf(" type 59", StringComparison.Ordinal) >= 0
+                || (hay.IndexOf("api", StringComparison.Ordinal) >= 0
+                    && hay.IndexOf("json", StringComparison.Ordinal) >= 0))
+                layers++;
+            if (hay.IndexOf("prompt ai", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("prompt llm", StringComparison.Ordinal) >= 0
+                || hay.IndexOf(" type 88", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("llm", StringComparison.Ordinal) >= 0)
+                layers++;
+            if (hay.IndexOf("execute sql", StringComparison.Ordinal) >= 0
+                || hay.IndexOf(" type 42", StringComparison.Ordinal) >= 0)
+                layers++;
+            if (hay.IndexOf("import", StringComparison.Ordinal) >= 0
+                && (hay.IndexOf(" type 71", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf(" type 66", StringComparison.Ordinal) >= 0
+                    || hay.IndexOf(" type 76", StringComparison.Ordinal) >= 0))
+                layers++;
+            return layers >= 2;
         }
 
         /// <summary>
@@ -316,7 +380,9 @@ namespace App.BL.AIAgent.GenericAgent
         {
             if (plan?.Steps == null || plan.Steps.Count < 1) return false;
             if (string.Equals(plan.TemplateKey, TemplateWorkflowOwnedLiveImport, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(plan.TemplateKey, TemplateWorkflowApiListLoopDetail, StringComparison.OrdinalIgnoreCase))
+                || string.Equals(plan.TemplateKey, TemplateWorkflowApiListLoopDetail, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(plan.TemplateKey, TemplateWorkflowLoopCallChild, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(plan.TemplateKey, TemplateWorkflowLedConstruction, StringComparison.OrdinalIgnoreCase))
                 return true;
             if (plan.Steps.Count < 2) return false;
             // Single specialist and no later specialist/return beyond one leaf → skip
@@ -545,6 +611,206 @@ namespace App.BL.AIAgent.GenericAgent
                 DoneWhen = "User is satisfied.",
                 Kind = "finish"
             });
+            Renumber(plan);
+            return plan;
+        }
+
+        /// <summary>
+        /// Loop table/DataSet KEY rows → attach_external an existing child Workflow.
+        /// Shell-first: create parent Automation + external edge; Iteration/DataSet/KEY map are fill steps.
+        /// </summary>
+        public static AgentPlan BuildWorkflowLoopCallChildPlan()
+        {
+            const string loopTaskKey = "iterate_each_row";
+            const string loopTaskName = "Iterate each row KEY";
+            const string childEdgeKey = "call_child_workflow";
+            const string childEdgeName = "Call child Workflow";
+
+            var plan = new AgentPlan
+            {
+                Title = "Workflow: loop rows → call child Workflow",
+                Summary =
+                    "Create a parent Automation shell (Iteration + attach existing child), then fill Iteration DataSet/KEY and child KEY map.",
+                TemplateKey = TemplateWorkflowLoopCallChild,
+                CurrentStepIndex = 0,
+                Steps = new List<AgentPlanStep>
+                {
+                    new AgentPlanStep
+                    {
+                        Index = 0,
+                        Title = "Create Automation + placeholder tasks",
+                        Detail =
+                            "Confirm Application if unclear. create_workflow (NEW parent only), then under the root Composition: " +
+                            "attach_external {transaction:<existing child Workflow id>, task:<child root Composition command id>}. " +
+                            "Do NOT copy Call API / Prompt LLM / Execute SQL tasks into the parent — those stay in the child. " +
+                            "workflow_open / reload so the left tree shows Iteration-ready shell + External child. " +
+                            "Omit Iteration DataSet / KEY / batchLoopKeyMap until later fill steps.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = WorkflowConfigConstants.DisplayName,
+                        DoneWhen =
+                            "New parent Workflow exists with attach_external edge to the named child Workflow (bindings may be empty).",
+                        Kind = "trunk",
+                        TaskKey = "",
+                        TaskName = "",
+                        SubSteps = new List<AgentPlanSubStep>
+                        {
+                            new AgentPlanSubStep
+                            {
+                                Index = 1,
+                                Title = "Create parent Workflow",
+                                Detail = "create_workflow under the chosen Application (do not reuse an unrelated old Automation).",
+                                DoneWhen = "Parent Workflow TransactionId known and editor open."
+                            },
+                            new AgentPlanSubStep
+                            {
+                                Index = 2,
+                                Title = "Attach child Workflow (placeholder edge)",
+                                Detail =
+                                    "attach_external to the existing child Workflow root Composition. " +
+                                    "Parent tree: Composition → External: <child>. No setting ids yet.",
+                                DoneWhen = "Left tree shows External child under the parent Composition."
+                            }
+                        }
+                    },
+                    new AgentPlanStep
+                    {
+                        Index = 1,
+                        Title = "Configure task: " + loopTaskName,
+                        Detail =
+                            "Enable Iteration Main Loop on the parent Composition ('" + loopTaskName + "' / " + loopTaskKey + "): " +
+                            "optionsJson.iteration={enabled:true, sourceType:'dataset', dataSetId, keyFieldName} on a real DataSet " +
+                            "that SELECTs the KEY column from the user table. NEVER leave Iteration off; NEVER use the auto stub " +
+                            "DataSet that only lists AppWorkflowAutomation. upsert_dataset + get_dataset_columns if needed.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = WorkflowConfigConstants.DisplayName,
+                        DoneWhen =
+                            "Parent Composition has Iteration enabled with a usable DataSet and KEY column.",
+                        Kind = "trunk",
+                        TaskKey = loopTaskKey,
+                        TaskName = loopTaskName,
+                        SubSteps = new List<AgentPlanSubStep>
+                        {
+                            new AgentPlanSubStep
+                            {
+                                Index = 1,
+                                Title = "Point Iteration at table KEY column",
+                                Detail =
+                                    "Real DataSet SQL for the user's table (KEY column). workflow_config_one_task optionsJson.iteration.",
+                                DoneWhen = "Iteration KEY column resolves; no BATCH_DATASET_UNUSABLE."
+                            }
+                        }
+                    },
+                    new AgentPlanStep
+                    {
+                        Index = 2,
+                        Title = "Configure edge: " + childEdgeName,
+                        Detail =
+                            "Complete attach_external peer ('" + childEdgeName + "' / " + childEdgeKey + "): " +
+                            "batchLoopKeyMapToFieldId (or field name) = child Workflow Level-1 input field that receives each KEY " +
+                            "(e.g. EntityId). Prefer continueOnError / IsGoToNextCommandWithError=true. Enable command start/end + error logging.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = WorkflowConfigConstants.DisplayName,
+                        DoneWhen =
+                            "Child edge maps Iteration KEY → child input field; error continue/logging set as requested.",
+                        Kind = "trunk",
+                        TaskKey = childEdgeKey,
+                        TaskName = childEdgeName,
+                        SubSteps = new List<AgentPlanSubStep>
+                        {
+                            new AgentPlanSubStep
+                            {
+                                Index = 1,
+                                Title = "Map Iteration KEY → child field",
+                                Detail =
+                                    "workflow_config_one_task on the attach_external peer: batchLoopKeyMapToFieldId / peerKeyMap.",
+                                DoneWhen = "KEY maps to the child Level-1 field (not stub / not wrong field)."
+                            }
+                        }
+                    }
+                }
+            };
+            plan.Steps.Add(new AgentPlanStep
+            {
+                Index = plan.Steps.Count,
+                Title = "Done",
+                Detail =
+                    "Parent loops KEY rows and calls the existing child Workflow. Validate / run / schedule as needed.",
+                OwnerSkillKey = "",
+                OwnerName = "",
+                DoneWhen = "User is satisfied.",
+                Kind = "finish"
+            });
+            Renumber(plan);
+            return plan;
+        }
+
+        /// <summary>
+        /// Generic shell-first construction when detectors say hierarchical but no Import/list-loop/loop-child template fits.
+        /// </summary>
+        public static AgentPlan BuildWorkflowGenericShellFirstPlan()
+        {
+            var plan = new AgentPlan
+            {
+                Title = "Workflow construction plan",
+                Summary =
+                    "Create Automation + placeholder task tree first, then fill each task. Not limited to Import.",
+                TemplateKey = TemplateWorkflowLedConstruction,
+                FromPlanner = false,
+                CurrentStepIndex = 0,
+                Steps = new List<AgentPlanStep>
+                {
+                    new AgentPlanStep
+                    {
+                        Index = 0,
+                        Title = "Create Automation + placeholder tasks",
+                        Detail =
+                            "create_workflow (if needed) + add_task / attach_external for the full task tree " +
+                            "(types + names / external edges only; omit setting ids, DataSet SQL, LLM prompts until fill). " +
+                            "workflow_open / reload so the left tree shows the empty shell before configuring leaves.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = WorkflowConfigConstants.DisplayName,
+                        DoneWhen = "Workflow shell and placeholder tasks/edges exist (bindings may be empty).",
+                        Kind = "trunk",
+                        SubSteps = new List<AgentPlanSubStep>
+                        {
+                            new AgentPlanSubStep
+                            {
+                                Index = 1,
+                                Title = "Create / open Workflow",
+                                DoneWhen = "Workflow TransactionId known."
+                            },
+                            new AgentPlanSubStep
+                            {
+                                Index = 2,
+                                Title = "Add placeholder tasks / edges",
+                                DoneWhen = "Task tree visible with types and names (or External child edges)."
+                            }
+                        }
+                    },
+                    new AgentPlanStep
+                    {
+                        Index = 1,
+                        Title = "Fill each Workflow task",
+                        Detail =
+                            "Configure Current tasks one by one (API/DT, Prompt LLM, Execute SQL, Iteration DataSet, binds). " +
+                            "Follow agent-plan Current; do not skip ahead or re-Approve the trunk plan.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = WorkflowConfigConstants.DisplayName,
+                        DoneWhen = "Named tasks are configured and validate cleanly (or user stopped).",
+                        Kind = "trunk"
+                    },
+                    new AgentPlanStep
+                    {
+                        Index = 2,
+                        Title = "Done",
+                        Detail = "Construction complete; run, validate, or schedule as needed.",
+                        OwnerSkillKey = "",
+                        OwnerName = "",
+                        DoneWhen = "User is satisfied.",
+                        Kind = "finish"
+                    }
+                }
+            };
             Renumber(plan);
             return plan;
         }
@@ -1156,7 +1422,7 @@ namespace App.BL.AIAgent.GenericAgent
         public static string ScaffoldPhaseToolRefuseMessage(string toolName) =>
             "REFUSED: agent-plan Current is still Create Automation + placeholder tasks. "
             + "Do NOT call " + ((toolName ?? "").Trim()) + " yet — and do NOT ask Reuse vs Create API. "
-            + "THIS TURN: workflow_plan_configuration (create_workflow + add_task placeholders; omit setting ids) "
+            + "THIS TURN: workflow_plan_configuration (create_workflow + add_task / attach_external placeholders; omit setting ids) "
             + "then workflow_apply_configuration_plan / auto-apply, then workflow_open. "
             + "API / Import / Forms come only after the new Workflow task tree exists.";
 
@@ -1686,6 +1952,40 @@ namespace App.BL.AIAgent.GenericAgent
         {
             // Prefer Workflow-owned trunk (Import is a branch under Workflow).
             return BuildWorkflowOwnedLiveImportPlan(includeForms: false);
+        }
+
+        /// <summary>Normalized hay: loop/iteration rows + call/attach existing child Workflow.</summary>
+        private static bool IsLoopCallChildWorkflow(string hay)
+        {
+            if (string.IsNullOrWhiteSpace(hay)) return false;
+
+            var hasLoop =
+                hay.IndexOf("loop", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("iteration", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("each row", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("each entity", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("for each", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("every row", StringComparison.Ordinal) >= 0;
+
+            var hasChildCall =
+                hay.IndexOf("child workflow", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("call child", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("attach_external", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("attach external", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("external workflow", StringComparison.Ordinal) >= 0
+                || (hay.IndexOf("call", StringComparison.Ordinal) >= 0
+                    && hay.IndexOf("workflow", StringComparison.Ordinal) >= 0
+                    && (hay.IndexOf("existing", StringComparison.Ordinal) >= 0
+                        || Regex.IsMatch(hay, @"\bworkflow\s+\d{2,}\b")
+                        || Regex.IsMatch(hay, @"\b\d{3,}\b")));
+
+            if (!hasLoop || !hasChildCall) return false;
+
+            // Construction or Workflow context (avoid pure "explain loop" questions).
+            return HasWorkflowSignal(hay)
+                   || hay.IndexOf("create", StringComparison.Ordinal) >= 0
+                   || hay.IndexOf("build", StringComparison.Ordinal) >= 0
+                   || hay.IndexOf("new ", StringComparison.Ordinal) >= 0;
         }
 
         private static bool IsWorkflowOwnedLiveImport(string hay)

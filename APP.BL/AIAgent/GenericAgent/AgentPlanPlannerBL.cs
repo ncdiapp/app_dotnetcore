@@ -21,12 +21,14 @@ namespace App.BL.AIAgent.GenericAgent
         public const int MaxSteps = 24;
 
         /// <summary>
-        /// Broad gate: show Approve-plan UI for Workflow construction (simple list→loop or complex multi-WF).
+        /// Broad gate: show Approve-plan UI for Workflow construction (list→loop, loop→child,
+        /// hierarchical multi-task, PLM template, …). Not Import-only.
         /// </summary>
         public static bool LooksNeedsWorkflowConstructionPlan(string userMessage, List<JObject> chatHistory = null)
         {
             if (AgentPlanBL.LooksLikeSchedulerRequest(userMessage)) return false;
             if (AgentPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory)) return true;
+            if (AgentPlanBL.LooksHierarchicalWorkflowConstruction(userMessage, chatHistory)) return true;
             var hay = Normalize(userMessage + " " + RecentPlain(chatHistory, 6));
             if (string.IsNullOrWhiteSpace(hay)) return false;
 
@@ -47,7 +49,11 @@ namespace App.BL.AIAgent.GenericAgent
                 return true;
             if (hay.IndexOf("nested workflow", StringComparison.Ordinal) >= 0
                 || hay.IndexOf("multiple workflow", StringComparison.Ordinal) >= 0
-                || hay.IndexOf("several workflow", StringComparison.Ordinal) >= 0)
+                || hay.IndexOf("several workflow", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("child workflow", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("call child", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("attach_external", StringComparison.Ordinal) >= 0
+                || hay.IndexOf("attach external", StringComparison.Ordinal) >= 0)
                 return true;
             if (CountTabsHint(hay) >= 3 && hay.IndexOf("api", StringComparison.Ordinal) >= 0)
                 return true;
@@ -69,7 +75,8 @@ namespace App.BL.AIAgent.GenericAgent
         }
 
         /// <summary>
-        /// Prefer LLM Workflow-led plan; on failure use fixed pattern templates (list→loop or live-import).
+        /// Prefer LLM Workflow-led plan; on failure use fixed pattern templates
+        /// (list→loop, loop→child, live-import, or generic shell-first).
         /// </summary>
         public static async Task<AgentPlan> BuildWorkflowLedPlanAsync(
             string userMessage,
@@ -79,7 +86,10 @@ namespace App.BL.AIAgent.GenericAgent
         {
             var forms = HasFormsSignal(userMessage, chatHistory);
             var listLoop = AgentPlanBL.LooksApiListLoopDetail(userMessage, chatHistory);
-            var liveImport = AgentPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory) && !listLoop;
+            var loopChild = AgentPlanBL.LooksLoopCallChildWorkflow(userMessage, chatHistory);
+            var liveImport = AgentPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory)
+                             && !listLoop
+                             && !loopChild;
 
             AgentPlan fromLlm = null;
             if (kernel != null)
@@ -87,7 +97,7 @@ namespace App.BL.AIAgent.GenericAgent
                 try
                 {
                     fromLlm = await TryBuildWithLlmAsync(
-                            userMessage, chatHistory, kernel, listLoop, liveImport, forms, ct)
+                            userMessage, chatHistory, kernel, listLoop, liveImport, forms, loopChild, ct)
                         .ConfigureAwait(false);
                 }
                 catch (Exception ex)
@@ -98,8 +108,10 @@ namespace App.BL.AIAgent.GenericAgent
 
             if (fromLlm != null)
             {
-                // list→loop→detail / ordinary live-import = ONE Automation unless user asked for nested WFs.
-                var preferSingleWf = (listLoop || liveImport) && !LooksExplicitMultiWorkflow(userMessage, chatHistory);
+                // list→loop / live-import / loop→existing-child = ONE new parent Automation.
+                // loop→child mentions "child workflow" but must NOT split into two create_workflow calls.
+                var preferSingleWf = listLoop || liveImport || loopChild
+                    || !LooksExplicitMultiWorkflow(userMessage, chatHistory);
                 var validated = ValidateAndNormalize(fromLlm, preferSingleWf, out _);
                 if (validated != null)
                     return validated;
@@ -108,7 +120,12 @@ namespace App.BL.AIAgent.GenericAgent
             // Fallback: deterministic pattern assembly (shell-first templates).
             if (listLoop)
                 return AgentPlanBL.BuildWorkflowApiListLoopDetailPlan(forms);
-            return AgentPlanBL.BuildWorkflowInternalLiveImportPlan(forms);
+            if (loopChild)
+                return AgentPlanBL.BuildWorkflowLoopCallChildPlan();
+            if (liveImport
+                || AgentPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory))
+                return AgentPlanBL.BuildWorkflowInternalLiveImportPlan(forms);
+            return AgentPlanBL.BuildWorkflowGenericShellFirstPlan();
         }
 
         /// <summary>
@@ -321,12 +338,14 @@ namespace App.BL.AIAgent.GenericAgent
             bool listLoopHint,
             bool liveImportHint,
             bool formsHint,
+            bool loopChildHint,
             CancellationToken ct)
         {
             var chat = kernel.GetRequiredService<IChatCompletionService>();
             var prompt = new ChatHistory();
             prompt.AddSystemMessage(BuildSystemPrompt());
-            prompt.AddUserMessage(BuildUserPrompt(userMessage, chatHistory, listLoopHint, liveImportHint, formsHint));
+            prompt.AddUserMessage(BuildUserPrompt(
+                userMessage, chatHistory, listLoopHint, liveImportHint, formsHint, loopChildHint));
             var raw = await chat.GetChatMessageContentAsync(prompt, cancellationToken: ct).ConfigureAwait(false);
             return ParsePlannerJson(raw?.Content);
         }
@@ -357,23 +376,25 @@ Return ONLY JSON (no markdown) with this shape:
 
 HARD RULES (shell-first — never violate):
 1) DEFAULT = ONE Workflow Automation. list import → Iteration → detail import are TASKS under the SAME Workflow — do NOT invent wf_list + wf_detail as two create_workflow calls.
-2) Leave workflowKey EMPTY unless the user explicitly asks for nested/multiple Workflows, or clearly separates a data pipeline from a later UI-only Workflow.
-3) First step MUST be titled ""Create Automation + placeholder tasks"" (create_workflow + add_task types+names; omit import/API setting ids) once for that Automation.
-4) Later steps FILL a named Workflow task: provider/API → Import Setting → tables/test → bind onto that taskName. Use subSteps 2.1/2.2/2.3 style ONCE — never paste the same 2.1/2.2/2.3 block repeatedly.
-5) Do NOT put Connect-all-APIs / create-all-Import-Settings before the Workflow task tree exists.
+2) Leave workflowKey EMPTY unless the user explicitly asks for nested/multiple NEW Workflows, or clearly separates a data pipeline from a later UI-only Workflow. Calling an EXISTING child via attach_external stays ONE new parent Workflow (workflowKey empty).
+3) First step MUST be titled ""Create Automation + placeholder tasks"" (create_workflow + add_task types+names and/or attach_external edges; omit import/API setting ids, Iteration DataSet SQL, LLM prompts) once for that Automation.
+4) Later steps FILL a named Workflow task: provider/API → Import Setting → tables/test → bind; OR Iteration DataSet/KEY; OR Prompt LLM / Execute SQL; OR batchLoopKeyMap on an attach_external peer. Use subSteps 2.1/2.2/2.3 style ONCE — never paste the same block repeatedly.
+5) Do NOT put Connect-all-APIs / create-all-Import-Settings / configure Iteration DataSet before the Workflow task tree exists.
 6) Forms / Form Group / Search / Folder / Linked Search-Target come AFTER data tasks are bound (same Workflow steps, or a separate wf_ui ONLY if user asked for a separate Workflow).
-7) Step count MUST follow the user goal (about 3–20 actionable steps + Done). Simple list→loop→detail ≈ ONE Create Automation + placeholder tasks + list fill + iteration + detail fill (+ forms) + Done. Complex multi-tab: use repeatFor; still prefer ONE Workflow unless user asked to split.
+7) Step count MUST follow the user goal (about 3–20 actionable steps + Done). Simple list→loop→detail ≈ ONE Create Automation + placeholder tasks + list fill + iteration + detail fill (+ forms) + Done. Loop table → call existing child ≈ Create Automation + attach_external shell + Iteration fill + KEY map + Done. Complex multi-tab: use repeatFor; still prefer ONE Workflow unless user asked to split.
 8) Last step kind=finish titled Done.
 9) Create Automation + placeholder tasks step ownerSkillKey MUST be app-workflow-configurator (never API/Import/Forms). Prefer app-workflow-configurator for trunk/bind; app-import-configurator or app-api-configurator only on LATER fill steps after the shell exists; app-builder / app-search-view-config for UI leaves after data binds.
 10) summary must be ONE short sentence; details live in steps/subSteps. Max 5 unique subSteps per step. Do NOT put secrets, access tokens, or long URLs in subStep detail.
-11) Invent concrete taskName values from the user domain when possible (e.g. Import all material IDs).";
+11) Invent concrete taskName values from the user domain when possible (e.g. Import all material IDs).
+12) Shell-first applies to ALL hierarchical construction — not only Import. Never skip Approve → empty shell.";
 
         static string BuildUserPrompt(
             string userMessage,
             List<JObject> chatHistory,
             bool listLoopHint,
             bool liveImportHint,
-            bool formsHint)
+            bool formsHint,
+            bool loopChildHint)
         {
             var sb = new StringBuilder();
             sb.AppendLine("User request:");
@@ -388,6 +409,12 @@ HARD RULES (shell-first — never violate):
                 sb.AppendLine("- Pattern hint: list/all-IDs → Iteration → detail-by-id (Path B Import Rest 71).");
                 sb.AppendLine("- REQUIRED: ONE Workflow only. Leave workflowKey empty. List/Iteration/detail are sibling/child TASKS, not separate Workflows.");
             }
+            if (loopChildHint)
+            {
+                sb.AppendLine("- Pattern hint: NEW parent Workflow loops table/DataSet KEY rows and attach_external an EXISTING child Workflow.");
+                sb.AppendLine("- REQUIRED: ONE new parent only (workflowKey empty). Shell = create_workflow + attach_external(child tx, child root Composition). Do NOT copy child tasks into the parent.");
+                sb.AppendLine("- Fill AFTER shell: Iteration DataSet + KEY column, then batchLoopKeyMapToFieldId on the external peer.");
+            }
             if (liveImportHint)
                 sb.AppendLine("- Pattern hint: live file/API import via Workflow Import-type tasks; Import Setting is mapping/staging only. Prefer ONE Workflow.");
             if (formsHint)
@@ -395,7 +422,9 @@ HARD RULES (shell-first — never violate):
             var tabs = CountTabsHint(Normalize(userMessage ?? ""));
             if (tabs >= 2)
                 sb.AppendLine("- User mentioned ~" + tabs + " tabs — use repeatFor for per-tab detail fills; do not invent fake API URLs; still ONE Workflow unless they asked to split.");
-            if (LooksExplicitMultiWorkflow(userMessage, chatHistory))
+            if (loopChildHint)
+                sb.AppendLine("- Do NOT invent a second create_workflow for the child — reuse the existing child via attach_external.");
+            else if (LooksExplicitMultiWorkflow(userMessage, chatHistory))
                 sb.AppendLine("- User explicitly asked for multiple/nested Workflows — workflowKey splits are allowed.");
             else
                 sb.AppendLine("- Do NOT split into wf_list / wf_detail / two create_workflow unless clearly required.");

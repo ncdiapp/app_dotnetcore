@@ -78,6 +78,23 @@ Live import (sample/structure → configure → import live JSON/Excel/API, ofte
 Import Setting Configurator only does mapping + staging tables; live loads use Workflow Import-type tasks. Hand off Workflow first — do not start with Import Setting or App Builder.
 If the user stayed in this chat, complete the request with tools. Do not call propose_specialist_handoff or call_agent.";
 
+        /// <summary>
+        /// Generic hierarchical Workflow construction (loop→child, multi-task pipelines, …) — not Import-only.
+        /// </summary>
+        private static readonly string WorkflowConstructionShellFirstHardRule = @"
+
+## Workflow construction trunk (platform hard rule)
+Complex / hierarchical Workflow builds use agent-plan Steps first — not only Import trunks.
+Order (shell-first — do not reorder):
+1) If the platform already showed the Steps card and the user clicked Approve plan — do NOT ask_user again for the same plan.
+2) Create Automation + placeholder tasks first: create_workflow (if needed) + add_task types/names and/or attach_external edges. Omit setting ids, Iteration DataSet SQL, LLM prompts, and KEY maps until fill steps.
+3) workflow_open / request_workflow_reload so the left tree shows the empty shell.
+4) Only THEN fill Current tasks (Iteration DataSet/KEY, batchLoopKeyMap, API/DT, Prompt LLM, Execute SQL, or Hand off leaf specialists when the plan says so).
+Loop table → call existing child Workflow:
+✓ Shell = NEW parent create_workflow + attach_external(child Workflow id, child root Composition). Do NOT copy child tasks into the parent.
+✓ Fill after shell: enable Iteration on a real DataSet KEY column; map KEY → child Level-1 field (batchLoopKeyMapToFieldId).
+✗ Forbidden: skip Approve; configure Iteration/DataSet before the placeholder tree; invent a second create_workflow for an existing child.";
+
         private static readonly string WorkflowOwnedLiveImportHardRule = @"
 
 ## Live import trunk (platform hard rule)
@@ -158,6 +175,7 @@ The user already approved the agent plan in the platform Steps UI (Approve plan)
 ✗ FORBIDDEN: api_cfg_upsert_api / Reuse-vs-Create-API ask_user / import_cfg_* / Forms while Current is Create Automation + placeholder tasks — platform removes those tools and REFUSES them.
 ✗ FORBIDDEN: propose_specialist_handoff to app-api-configurator / app-import-configurator / app-builder while Current is Create Automation + placeholder tasks — platform REFUSES until the new shell exists.
 ✓ List→loop→detail: Step 1 = Create Automation + placeholder tasks (list 71 → Iteration → detail 71, omit setting ids). Later steps fill each named Workflow task (API → Import Setting → bind). Then Iteration KEY + detail param→-1.
+✓ Loop table → call existing child Workflow: Step 1 = create_workflow + attach_external(child tx, child root Composition) only. Later steps: Iteration DataSet/KEY, then batchLoopKeyMapToFieldId on the external peer. Do NOT copy child tasks into the parent.
 ✓ For JSON/Excel/API live-import trunk: workflow_plan_configuration (create_workflow + Import-type task tree 66/76/71) then apply (AUTO-APPLIES); omit jsonImportSettingId / restApiDbImportSettingId until Import Setting returns — shell-first, bind later; then FilePath gate for 66/76 only.
 ✗ Do NOT invent samples / skip the approved order of Steps. ✗ Do NOT Hand off to API Config before the Workflow placeholder task tree exists.";
 
@@ -823,6 +841,11 @@ A render button click arrives as a user message. If the user picked a row or a f
                         {
                             systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowOwnedLiveImportHardRule;
                             systemPrompt = (systemPrompt ?? "") + "\n\n" + ImportFilePathInteractiveHardRule;
+                        }
+                        else
+                        {
+                            // Hierarchical construction (loop→child, multi-task, …) — same Plan→shell→fill gate.
+                            systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowConstructionShellFirstHardRule;
                         }
                         var trunkApproved = await OfferWorkflowOwnedAgentPlanAsync(
                             userMessage, chatHistory, callbacks, resolvedChatKey, userId, dsId, kernel, ct)
@@ -1503,11 +1526,14 @@ A render button click arrives as a user message. If the user picked a row or a f
                 .ConfigureAwait(false);
             if (plan == null)
             {
-                plan = AgentPlanBL.LooksApiListLoopDetail(userMessage, chatHistory)
-                    ? AgentPlanBL.BuildWorkflowApiListLoopDetailPlan(
-                        HasFormsWord(userMessage))
-                    : AgentPlanBL.BuildWorkflowInternalLiveImportPlan(
-                        HasFormsWord(userMessage));
+                if (AgentPlanBL.LooksApiListLoopDetail(userMessage, chatHistory))
+                    plan = AgentPlanBL.BuildWorkflowApiListLoopDetailPlan(HasFormsWord(userMessage));
+                else if (AgentPlanBL.LooksLoopCallChildWorkflow(userMessage, chatHistory))
+                    plan = AgentPlanBL.BuildWorkflowLoopCallChildPlan();
+                else if (AgentPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory))
+                    plan = AgentPlanBL.BuildWorkflowInternalLiveImportPlan(HasFormsWord(userMessage));
+                else
+                    plan = AgentPlanBL.BuildWorkflowGenericShellFirstPlan();
             }
             await EmitAgentPlanAsync(plan, callbacks).ConfigureAwait(false);
 
@@ -1521,14 +1547,17 @@ A render button click arrives as a user message. If the user picked a row or a f
             var fromPlanner = plan.FromPlanner
                 || string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowLedConstruction,
                     StringComparison.OrdinalIgnoreCase);
-            var approvePrompt = fromPlanner
+            var shellFirstApprove =
+                fromPlanner
                 || string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowApiListLoopDetail,
                     StringComparison.OrdinalIgnoreCase)
+                || string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowLoopCallChild,
+                    StringComparison.OrdinalIgnoreCase)
+                || AgentPlanBL.IsWorkflowTrunkPlan(plan);
+            var approvePrompt = shellFirstApprove
                 ? "Review the Workflow-led Steps (scaffold task tree first, then fill each task). Approve to start, or stay to revise."
                 : "Review the Steps above. Approve to continue in Workflow Builder, or stay to revise first.";
-            var approveDisplay = fromPlanner
-                || string.Equals(plan.TemplateKey, AgentPlanBL.TemplateWorkflowApiListLoopDetail,
-                    StringComparison.OrdinalIgnoreCase)
+            var approveDisplay = shellFirstApprove
                 ? "Approve plan — create Automation + placeholder tasks first"
                 : "Approve plan — continue in Workflow Builder Agent";
 
@@ -2839,8 +2868,9 @@ A render button click arrives as a user message. If the user picked a row or a f
 
 ## Create Automation + placeholder tasks only (platform)
 Agent-plan Current is Create Automation + placeholder tasks. Available tools this turn: workflow_plan_configuration, workflow_apply_configuration_plan, workflow_open, request_workflow_reload, ask_user (Application / Workflow name only), explore_platform.
-✗ FORBIDDEN: api_cfg_*, import_cfg_*, workflow_list/get/validate/config_one_task on an old Workflow, get_existing_transactions, propose_specialist_handoff, Reuse vs Create API questions.
-✓ Immediately: workflow_plan_configuration { create_workflow + add_task placeholders (71/Iteration/71 or Import types; omit setting ids) } — platform auto-applies after Approve.";
+✗ FORBIDDEN: api_cfg_*, import_cfg_*, workflow_list/get/validate/config_one_task on an old Workflow, get_existing_transactions, propose_specialist_handoff, Reuse vs Create API questions. ✗ FORBIDDEN this turn: Iteration DataSet SQL, batchLoopKeyMap, LLM prompts, binding setting ids.
+✓ Immediately: workflow_plan_configuration { create_workflow + add_task placeholders (71/Iteration/71, Import types, or Composition) and/or attach_external to an existing child Workflow; omit setting ids } — platform auto-applies after Approve.
+✓ Loop→child shell: create_workflow + attach_external only — do not copy child tasks into the parent.";
 
         /// <summary>After shell exists: fill Current task only; ask before reusing old Import Setting / DataSet.</summary>
         private static readonly string FillPhaseRecursiveHardRule = @"

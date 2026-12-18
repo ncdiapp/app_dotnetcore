@@ -276,6 +276,7 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             _ = createdWorkflow;
+            // Import-type leaves, extra owned tasks, OR attach_external edges (loop→child shell) count as shell.
             var placeholderReady = cmds.Any(c =>
                                            c != null
                                            && (c.ActionType == WorkflowConfig.WorkflowContractCatalog.JsonImportActionType
@@ -283,7 +284,8 @@ namespace App.BL.AIAgent.GenericAgent
                                                || c.ActionType == WorkflowConfig.WorkflowContractCatalog.MultiJsonImportActionType
                                                || c.ActionType == WorkflowConfig.WorkflowContractCatalog.MultiExcelImportActionType
                                                || c.ActionType == WorkflowConfig.WorkflowContractCatalog.RestApiImportActionType))
-                                   || cmds.Count > 1;
+                                   || cmds.Count > 1
+                                   || cmds.Any(HasExternalChildEdge);
             if (!placeholderReady)
                 return null;
 
@@ -1088,6 +1090,13 @@ namespace App.BL.AIAgent.GenericAgent
                    + "✗ FORBIDDEN: propose_specialist_handoff(" + sameKey + ") again (empty Hand off ping-pong). "
                    + "✗ FORBIDDEN: propose_specialist_handoff(app-import-configurator) again unless the plan Current step is Import Setting. "
                    + AgentPlanBL.FormatPlanDrivenNextHint(advancedPlan);
+        }
+
+        static bool HasExternalChildEdge(AppProjectWorkFlowActionExDto c)
+        {
+            var edges = c?.ActionAttribute?.ChildActionList;
+            return edges != null
+                   && edges.Any(e => e != null && e.ExternalTransactionId.HasValue && e.ExternalTransactionId.Value > 0);
         }
 
         static string Trunc(string s, int max) =>
