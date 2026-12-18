@@ -92,6 +92,7 @@ export const COMMAND_TYPE_TAXONOMY_ROOT: CommandTypeCategory[] = [
       leaf(45),
       leaf(46),
       leaf(42),
+      leaf(89),
       leaf(43),
     ],
   },

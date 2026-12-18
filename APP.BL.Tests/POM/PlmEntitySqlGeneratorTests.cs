@@ -41,6 +41,43 @@ public class PlmEntitySqlGeneratorTests
     };
 
     [Fact]
+    public void ImportParts_UseLocalTargetsAndRelationMappingsWithoutChangingMetadata()
+    {
+        var targets = new Dictionary<string, string> { ["3504"] = "Plm_Parent_3504", ["3672"] = "Plm_Relation_3672" };
+        var parts = PlmEntitySqlGenerator.GetImportParts(ParentWithRelations, "[{\"Id\":42}]", RelationCatalogue, targets);
+        Assert.Equal(3, parts.Count);
+        Assert.Equal("Plm_Parent_3504", parts[0].TableName);
+        Assert.Contains("42", parts[0].DataJson);
+        Assert.Equal("Plm_Relation_3672", parts[1].TableName);
+        Assert.Contains("3839", parts[1].DataJson);
+        Assert.Equal(new[] { "Platform", "Environment" }, parts[1].KeyColumns);
+        Assert.Equal("Plm_System_Group", parts[2].TableName);
+        string create = PlmEntitySqlGenerator.GenerateCreateTable(ParentWithRelations, RelationCatalogue, targets).Sql;
+        string insert = PlmEntitySqlGenerator.GenerateInsertData(ParentWithRelations, "[{\"Id\":42}]", RelationCatalogue, targets).Sql;
+        Assert.Contains("[Plm_Parent_3504]", create);
+        Assert.Contains("[Plm_Relation_3672]", insert);
+        Assert.DoesNotContain("--", insert);
+        Assert.Throws<ArgumentException>(() => PlmEntitySqlGenerator.GenerateCreateTable(ParentWithRelations, RelationCatalogue,
+            new Dictionary<string, string> { ["3504"] = new string('x', 129) }));
+    }
+
+    [Fact]
+    public void Insert_SystemAliasCanUseTheActualPhysicalPrimaryKeyWhenFlagsAreMissing()
+    {
+        string metadata = """
+            {"EntityTypeName":"SystemTable","EntityCode":"Alias","TableName":"Shared",
+             "ColumnList":[{"Name":"Id"},{"Name":"Display"}]}
+            """;
+        Assert.Throws<ArgumentException>(() => PlmEntitySqlGenerator.GenerateInsertData(metadata, "[{\"Id\":1}]"));
+        var keys = new Dictionary<string, string[]> { ["Plm_Shared"] = new[] { "Id" } };
+        string sql = PlmEntitySqlGenerator.GenerateInsertData(metadata, "[{\"Id\":1}]", physicalKeys: keys).Sql;
+        Assert.Contains("t.[Id] = s.[Id]", sql);
+        Assert.Single(PlmEntitySqlGenerator.GetImportParts(metadata, "[{\"Id\":1}]", physicalKeys: keys)[0].KeyColumns);
+        Assert.Throws<ArgumentException>(() => PlmEntitySqlGenerator.GenerateInsertData(metadata, "[{\"Id\":1}]",
+            physicalKeys: new Dictionary<string, string[]> { ["Plm_Shared"] = new[] { "MissingKey" } }));
+    }
+
+    [Fact]
     public void Parent_GeneratesAllRelationsUsingCanonicalAssociationNamesAndSystemKeys()
     {
         string create = PlmEntitySqlGenerator.GenerateCreateTable(ParentWithRelations, RelationCatalogue).Sql;
@@ -150,7 +187,7 @@ public class PlmEntitySqlGeneratorTests
     public void Insert_EmptyArrayIsExplicitNoOp()
     {
         string sql = PlmEntitySqlGenerator.GenerateInsertData(Simple, "[]").Sql;
-        Assert.StartsWith("-- No source rows", sql);
+        Assert.StartsWith("SELECT 0 AS InsertedCount, 0 AS UpdatedCount;", sql);
         Assert.DoesNotContain("DELETE", sql);
     }
 
@@ -257,12 +294,12 @@ public class PlmEntitySqlGeneratorTests
             CREATE TABLE #PlmBatchValidation (
                 EntityId NVARCHAR(MAX), EntityCode NVARCHAR(MAX), EntityType INT, IsRelationEntity BIT,
                 EntityMetaData NVARCHAR(MAX), EntityDataCollection NVARCHAR(MAX),
-                QueryCreateTable NVARCHAR(MAX), QueryInsertData NVARCHAR(MAX));
+                QueryCreateTable NVARCHAR(MAX), QueryInsertData NVARCHAR(MAX), ImportToTableName NVARCHAR(128));
             """);
         void Add(string id, string metadata, string? data, string code = "", bool association = false)
         {
             using var command = connection.CreateCommand();
-            command.CommandText = "INSERT INTO #PlmBatchValidation VALUES (@id,@code,@type,@relation,@meta,@data,N'old create',N'old insert')";
+            command.CommandText = "INSERT INTO #PlmBatchValidation VALUES (@id,@code,@type,@relation,@meta,@data,N'old create',N'old insert',NULL)";
             command.Parameters.AddWithValue("@id", id);
             command.Parameters.AddWithValue("@code", code);
             command.Parameters.AddWithValue("@type", association ? 6 : 4);
@@ -412,6 +449,7 @@ public class PlmEntitySqlGeneratorTests
             DictOneToOneFields = new()
             {
                 ["EntityMetaData"] = ParentWithRelations, ["EntityDataCollection"] = "[{\"Id\":1,\"Display\":\"before\"}]",
+                ["ImportToTableName"] = "Plm_Parent",
                 ["QueryCreateTable"] = "", ["QueryInsertData"] = ""
             }
         };

@@ -77,6 +77,11 @@ Conventions and key-metadata warnings appear separately from SQL in that result.
 - Exact `EntityTypeName == "SystemTable"`: `dbo.Plm_` + metadata `TableName`.
 - All other entity types: `dbo.Plm_` + metadata `EntityCode`, retaining only
   ASCII letters, digits, and underscores. Source field names are preserved.
+- The plugin gives saved `ImportToTableName` precedence over these defaults,
+  for both the current entity and referenced association IDs. The current form's
+  nonempty target overrides its saved value. Source metadata is not rewritten.
+  Naming collisions must have distinct saved targets; the tenant repair retains
+  the compatible existing table and uses `__Entity_<EntityId>` for the other entity.
 - Identifiers are bracket quoted, including embedded `]`; identifiers over 128
   UTF-16 characters, control characters, trailing spaces, and duplicate column
   names (case insensitive) are rejected rather than truncated or dropped.
@@ -88,7 +93,10 @@ Conventions and key-metadata warnings appear separately from SQL in that result.
   key order and fitting the 900-byte clustered-index key limit. This extension
   avoids the skill's two-column `NVARCHAR(450)` key exceeding that limit.
 - No key is invented for a normal entity without key flags. Its DDL is generated
-  without a PK and a warning is returned; nonempty upsert generation requires keys.
+  without a PK and a warning is returned. For imports, the plugin can supply a
+  missing key from the actual local table's enabled physical PK. All PK columns
+  must be present in ColumnList. The pure generator requires an explicit
+  `physicalKeys` catalogue to do this; a key is never guessed from a column name.
 - Named primary-key constraints are generated deterministically; long constraint
   names use a hash suffix within SQL Server's identifier limit.
 - Creation checks `OBJECT_ID` before creating the table. An existing table is
@@ -113,6 +121,8 @@ not inferred by splitting the association name or using current endpoint names.
 That relation's `MappingData` supplies its rows; `EntityDataCollection` is
 ignored for an association. An empty mapping creates valid DDL and a no-op data
 script. Missing/ambiguous mapping metadata is an error, not an empty import.
+All generated queries start with executable SQL; empty inputs return
+`SELECT 0 AS InsertedCount, 0 AS UpdatedCount;` without a comment prefix.
 
 Example: entity `Relation_End Use 1_Collection 1` generates
 `dbo.Plm_Relation_EndUse1_Collection1`, with columns `Platform`, `Environment`

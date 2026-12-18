@@ -13,6 +13,7 @@ export const ANGULAR_MASTER_DETAIL_COMMAND_ACTION_TYPE_LIST: TransactionCommandA
   { Id: 38, Display: 'External Method MasterDetail' },
   { Id: 40, Display: 'Call Plugin Web Api' },
   { Id: 42, Display: 'Execute SQL Statement' },
+  { Id: 89, Display: 'Generate Table Upsert SQL From Json Array' },
   { Id: 88, Display: 'Prompt AI LLM' },
   { Id: 87, Display: 'Call Local AI Agent' },
   { Id: 43, Display: 'Execute Data Transfer' },
@@ -61,6 +62,7 @@ export const ANGULAR_LIST_EDIT_COMMAND_ACTION_TYPE_LIST: TransactionCommandActio
 
 /** workflowAutomationEditorCtrl.js — `masterDetailCommandActionTypeList` (workflow automation editor) */
 export const ANGULAR_WORKFLOW_AUTOMATION_COMMAND_ACTION_TYPE_LIST: TransactionCommandActionTypeOption[] = [
+  { Id: 89, Display: 'Generate Table Upsert SQL From Json Array' },
   { Id: 88, Display: 'Prompt AI LLM' },
   { Id: 87, Display: 'Call Local AI Agent' },
   { Id: 42, Display: 'Execute SQL Statement' },
@@ -144,6 +146,7 @@ export const ANGULAR_WORKFLOW_EMBEDDED_COMMAND_ACTION_TYPE_LIST: TransactionComm
   { Id: 38, Display: 'External Method MasterDetail' },
   { Id: 40, Display: 'Call Plugin Web Api' },
   { Id: 42, Display: 'Execute SQL Statement' },
+  { Id: 89, Display: 'Generate Table Upsert SQL From Json Array' },
   { Id: 88, Display: 'Prompt AI LLM' },
   { Id: 87, Display: 'Call Local AI Agent' },
   { Id: 43, Display: 'Execute Data Transfer' },

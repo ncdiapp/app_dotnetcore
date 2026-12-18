@@ -400,6 +400,10 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
             switch (at)
             {
+                case WorkflowContractCatalog.TableUpsertSqlActionType:
+                    var upsertError = attr?.TableUpsertSql?.Validate() ?? (attr?.TableUpsertSql == null ? "Table Upsert SQL settings are required." : null);
+                    if (upsertError != null) issues.Add(Issue("error", "TABLE_UPSERT_SQL_CONFIG", upsertError, owner, id, null));
+                    break;
                 case WorkflowContractCatalog.PromptAiLlmActionType:
                     var llmError = attr?.LlmPrompt == null ? "Prompt AI LLM settings are required." : attr.LlmPrompt.Validate();
                     if (llmError != null) issues.Add(Issue("error", "AI_LLM_CONFIG", llmError, owner, id, null));

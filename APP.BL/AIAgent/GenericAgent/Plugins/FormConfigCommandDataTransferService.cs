@@ -2141,6 +2141,16 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             if (restImportId.HasValue)
                 attr.RestApiDbImportSettingId = restImportId.Value > 0 ? restImportId : null;
 
+            var upsertOptions = jo["tableUpsertSql"] ?? jo["TableUpsertSql"];
+            if (upsertOptions != null)
+            {
+                if (cmd.ActionType != WorkflowContractCatalog.TableUpsertSqlActionType)
+                    return "tableUpsertSql options require Generate Table Upsert SQL From Json Array (89).";
+                var upsertSetting = upsertOptions.ToObject<CommandTableUpsertSqlSettingDto>();
+                var upsertError = upsertSetting?.Validate() ?? (upsertSetting == null ? "tableUpsertSql settings are required." : null);
+                if (upsertError != null) return upsertError;
+                attr.TableUpsertSql = upsertSetting;
+            }
             var llmOptions = jo["llmPrompt"] ?? jo["LlmPrompt"];
             if (llmOptions != null)
             {

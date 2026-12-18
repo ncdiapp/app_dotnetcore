@@ -20,6 +20,7 @@ namespace App.BL.TenantBusiness
         {
             if (destructiveHint == true) return "delete";
             if (readOnlyHint == true) return "read";
+            if (string.Equals(toolName, "generate_table_upsert_sql_from_json_array", StringComparison.OrdinalIgnoreCase)) return "read";
 
             var words = Tokenize(toolName);
             if (words.Any(DeleteWords.Contains)) return "delete";

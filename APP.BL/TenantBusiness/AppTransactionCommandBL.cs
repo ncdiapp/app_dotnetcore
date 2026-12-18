@@ -4744,7 +4744,11 @@ namespace App.BL
             actionDto.ActionAttribute.Arguments = AppProjectWorkFlowDataFormSynchBL.ReplaceSQlParamterWithActualValue(dictOneRowFiedIdValue, actionDto.ActionAttribute.Arguments, null, transactionExDto);
 
 
-            if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.PromptAiLlm)
+            if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.GenerateTableUpsertSqlFromJsonArray)
+            {
+                ExecuteCommand_TableUpsertSql(actionDto, aInputFormData, transactionExDto, toReturn);
+            }
+            else if (actionDto.ActionType.Value == (int)EmAppTransactionCommandType.PromptAiLlm)
             {
                 foreach (var fieldValue in AppTransactionFormulaBL.MergeSiblingUnitValueToRootUnit(aInputFormData, transactionExDto))
                     dictOneRowFiedIdValue[fieldValue.Key] = fieldValue.Value;
@@ -4972,6 +4976,23 @@ namespace App.BL
                         dictOneRowFiedIdValue.Add(kvPair.Key, kvPair.Value);
                     }
                 }
+            }
+        }
+
+        private static void ExecuteCommand_TableUpsertSql(AppProjectWorkFlowActionExDto action,
+            AppMasterDetailDto form, AppTransactionExDto transaction, OperationCallResult<TransactionCommandActionResultDto> result)
+        {
+            try
+            {
+                var generated = App.BL.TenantBusiness.AppTableUpsertSqlCommandBL.Execute(form, transaction, action.ActionAttribute?.TableUpsertSql);
+                form.DictRootAndSiblingFieldValue = AppTransactionFormulaBL.MergeSiblingUnitValueToRootUnit(form, transaction);
+                result.Object.ActionResultScalarValue = generated.Sql;
+                result.ValidationResult.AddMessage(typeof(AppMasterDetailDto), "TableUpsertSql_Generated",
+                    $"Generated SQL for {generated.TableName}: {generated.SourceRowCount} source rows, {generated.Sql.Length} characters. SQL was not executed; save the output field to persist it.");
+            }
+            catch (Exception ex)
+            {
+                result.ValidationResult.AddError(typeof(AppMasterDetailDto), "TableUpsertSql_Error", ex.Message);
             }
         }
 

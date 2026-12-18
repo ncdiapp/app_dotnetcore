@@ -14,6 +14,7 @@ namespace APP.Components.EntityDto
     {
         public CommandAgentSettingDto AiAgent { get; set; }
         public CommandLlmPromptSettingDto LlmPrompt { get; set; }
+        public CommandTableUpsertSqlSettingDto TableUpsertSql { get; set; }
         //public List<int> ChildActionIdList { get; set; }
 
         public List<ChildTransactionCommandDto> ChildActionList { get; set; }

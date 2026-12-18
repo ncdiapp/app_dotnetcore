@@ -1,5 +1,6 @@
 import { CallAiAgentSection } from './CommandEditorPart/CallAiAgentSection';
 import { PromptAiLlmSection } from './CommandEditorPart/PromptAiLlmSection';
+import { TableUpsertSqlSection } from './CommandEditorPart/TableUpsertSqlSection';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTheme } from '../../../redux/hooks/useTheme';
 import { useErrorMessage } from '../../../redux/hooks/useErrorMessage';
@@ -261,6 +262,12 @@ export function CommandEditor(props: {
                 onMarkChange={onMarkChange}
               />
             </CollapsibleSection>
+
+            {Number(currentEditAction.ActionType) === 89 ? (
+              <CollapsibleSection sectionId="tableUpsertSql" title="Generate Table Upsert SQL From Json Array" collapsed={!!collapsedBySectionId['tableUpsertSql']} onToggle={toggleSection}>
+                <TableUpsertSqlSection action={currentEditAction} fields={rootLevelTransFieldLookUpList} onMarkChange={onMarkChange} />
+              </CollapsibleSection>
+            ) : null}
 
             {Number(currentEditAction.ActionType) === 88 ? (
               <CollapsibleSection sectionId="promptAiLlm" title="Prompt AI LLM" collapsed={!!collapsedBySectionId['promptAiLlm']} onToggle={toggleSection}>

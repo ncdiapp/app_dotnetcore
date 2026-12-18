@@ -205,6 +205,7 @@ namespace APP.Components.Dto
 
         CallAiAgent = 87,
         PromptAiLlm = 88,
+        GenerateTableUpsertSqlFromJsonArray = 89,
 
         //CreateWindowsSchedulerTask = 91,
 

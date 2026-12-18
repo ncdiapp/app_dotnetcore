@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace APP.TechPack.Services;
@@ -14,28 +15,95 @@ namespace APP.TechPack.Services;
 public static class PlmEntitySqlGenerator
 {
     public sealed record Result(string Sql, IReadOnlyList<string> Warnings);
+    public sealed record ImportPart(string TableName, string MetadataJson, string DataJson,
+        IReadOnlyList<string> Columns, IReadOnlyList<string> KeyColumns, string CreateTableSql);
     private sealed record Column(string Name, bool IsKey);
     private sealed record Definition(string TableName, List<Column> Columns, JsonElement? Relation);
 
     /// <summary>Generates the current entity and every immediate Relations entry.</summary>
-    public static Result GenerateCreateTable(string metadataJson, IReadOnlyDictionary<string, string>? associationEntityCodes = null)
+    public static Result GenerateCreateTable(string metadataJson, IReadOnlyDictionary<string, string>? associationEntityCodes = null,
+        IReadOnlyDictionary<string, string>? targetTableNames = null)
     {
-        var parts = ExpandMetadata(metadataJson, associationEntityCodes);
+        var parts = ExpandMetadata(metadataJson, associationEntityCodes, targetTableNames);
         return Combine(parts.Select(GenerateSingleCreateTable).ToList(), scoped: false);
     }
 
     /// <summary>Generates one atomic upsert script for the current entity and all its relations.</summary>
     public static Result GenerateInsertData(string metadataJson, string? dataJson,
-        IReadOnlyDictionary<string, string>? associationEntityCodes = null)
+        IReadOnlyDictionary<string, string>? associationEntityCodes = null,
+        IReadOnlyDictionary<string, string>? targetTableNames = null,
+        IReadOnlyDictionary<string, string[]>? physicalKeys = null)
     {
-        var parts = ExpandMetadata(metadataJson, associationEntityCodes);
-        return Combine(parts.Select(part => GenerateSingleInsertData(part, dataJson)).ToList(), scoped: true);
+        var parts = ExpandMetadata(metadataJson, associationEntityCodes, targetTableNames);
+        return Combine(parts.Select(part => GenerateSingleInsertData(ApplyPhysicalKeys(part, physicalKeys), dataJson)).ToList(), scoped: true);
+    }
+
+    /// <summary>Resolves PLM-specific data sources without executing SQL or changing the source JSON.</summary>
+    public static IReadOnlyList<ImportPart> GetImportParts(string metadataJson, string? dataJson,
+        IReadOnlyDictionary<string, string>? associationEntityCodes = null,
+        IReadOnlyDictionary<string, string>? targetTableNames = null,
+        IReadOnlyDictionary<string, string[]>? physicalKeys = null)
+    {
+        return ExpandMetadata(metadataJson, associationEntityCodes, targetTableNames).Select(rawPart =>
+        {
+            string part = ApplyPhysicalKeys(rawPart, physicalKeys);
+            using var doc = Parse(part, "EntityMetaData", JsonValueKind.Object);
+            var definition = ReadDefinition(doc.RootElement, new List<string>());
+            string data;
+            if (definition.Relation is JsonElement relation)
+            {
+                if (!relation.TryGetProperty("MappingData", out var mappings) || mappings.ValueKind != JsonValueKind.Array)
+                    throw Invalid("The matching relation must contain a MappingData array.");
+                data = mappings.GetRawText();
+            }
+            else
+            {
+                using var rows = Parse(dataJson, "EntityDataCollection", JsonValueKind.Array);
+                data = rows.RootElement.GetRawText();
+            }
+            return new ImportPart(definition.TableName, part, data,
+                definition.Columns.Select(c => c.Name).ToArray(),
+                definition.Columns.Where(c => c.IsKey).Select(c => c.Name).ToArray(), GenerateSingleCreateTable(part).Sql);
+        }).ToArray();
+    }
+
+    // Some system aliases omit key flags while sharing a real local table. Only that table's
+    // physical PK can supply the missing flags; never infer a key from a column's name.
+    private static string ApplyPhysicalKeys(string metadata, IReadOnlyDictionary<string, string[]>? physicalKeys)
+    {
+        if (physicalKeys == null) return metadata;
+        using var doc = Parse(metadata, "EntityMetaData", JsonValueKind.Object);
+        var definition = ReadDefinition(doc.RootElement, new List<string>());
+        if (definition.Relation != null || definition.Columns.Any(c => c.IsKey)
+            || !physicalKeys.TryGetValue(definition.TableName, out var keys) || keys.Length == 0) return metadata;
+        if (keys.Any(key => !definition.Columns.Any(c => c.Name.Equals(key, StringComparison.OrdinalIgnoreCase))))
+            throw Invalid("The physical primary key is not included in this entity's ColumnList: " + definition.TableName);
+        var node = JsonNode.Parse(metadata)!.AsObject();
+        foreach (var column in node["ColumnList"]!.AsArray())
+            column!["IsKeyColumn"] = keys.Contains(column["Name"]!.GetValue<string>(), StringComparer.OrdinalIgnoreCase);
+        return node.ToJsonString();
     }
 
     // User-defined relation keys can contain historical display names. The catalogue supplies
     // the current association EntityCode; system relations without an entity ID use their key.
-    private static List<string> ExpandMetadata(string metadataJson, IReadOnlyDictionary<string, string>? catalogue)
+    private static List<string> ExpandMetadata(string metadataJson, IReadOnlyDictionary<string, string>? catalogue,
+        IReadOnlyDictionary<string, string>? targets)
     {
+        string ApplyTarget(string json)
+        {
+            using var validated = Parse(json, "EntityMetaData", JsonValueKind.Object);
+            var node = JsonNode.Parse(json)!.AsObject();
+            string? id = node["EntityId"]?.ToString();
+            // Only trusted local catalogue entries can override the source naming convention.
+            node.Remove("_ImportTarget");
+            if (id != null && targets != null && targets.TryGetValue(id, out string? target))
+            {
+                ValidateIdentifier(target);
+                node["_ImportTarget"] = target;
+            }
+            return node.ToJsonString();
+        }
+        metadataJson = ApplyTarget(metadataJson);
         using var doc = Parse(metadataJson, "EntityMetaData", JsonValueKind.Object);
         var metadata = doc.RootElement;
         var parts = new List<string> { metadataJson };
@@ -59,7 +127,7 @@ public static class PlmEntitySqlGenerator
             property.Value.TryGetProperty("MappingData", out var data);
             string syntheticId = id ?? property.Name;
             // Reuse the same definition/row validation for standalone and embedded relations.
-            string part = JsonSerializer.Serialize(new
+            string part = ApplyTarget(JsonSerializer.Serialize(new
             {
                 EntityId = syntheticId, EntityTypeName = "Association", EntityCode = code,
                 ColumnList = Array.Empty<object>(),
@@ -71,7 +139,7 @@ public static class PlmEntitySqlGenerator
                         MappingData = data.ValueKind == JsonValueKind.Undefined ? (object?)null : data
                     }
                 }
-            });
+            }));
             using var partDoc = JsonDocument.Parse(part);
             string table = ReadDefinition(partDoc.RootElement, new List<string>()).TableName;
             if (!tableNames.Add(table))
@@ -154,7 +222,7 @@ public static class PlmEntitySqlGenerator
             }
 
             if (data.GetArrayLength() == 0)
-                return new Result("-- No source rows; existing target data is unchanged.\n", warnings);
+                return new Result("SELECT 0 AS InsertedCount, 0 AS UpdatedCount;\n", warnings);
 
             var keys = definition.Columns.Where(c => c.IsKey).ToList();
             if (keys.Count == 0)
@@ -214,6 +282,7 @@ public static class PlmEntitySqlGenerator
         string table = type == "SystemTable"
             ? "Plm_" + RequiredString(metadata, "TableName")
             : "Plm_" + Regex.Replace(code, "[^A-Za-z0-9_]", "");
+        if (metadata.TryGetProperty("_ImportTarget", out var target)) table = target.GetString()!;
         if (table == "Plm_") throw Invalid("EntityCode has no ASCII letters, digits or underscores after sanitizing.");
         ValidateIdentifier(table);
         if (!metadata.TryGetProperty("ColumnList", out var list) || list.ValueKind != JsonValueKind.Array)

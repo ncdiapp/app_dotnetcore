@@ -57,6 +57,8 @@ export function buildCommandFieldLookups(
       DataType: field.DataType,
       IsPrimaryKey: field.IsPrimaryKey,
       IsLinkToParentPrimaryKey: field.IsLinkToParentPrimaryKey,
+      IsReadonly: field.IsReadonly,
+      DataRetrieveType: field.DataRetrieveType,
       EntityId: field.EntityId ?? null,
       UnitId: aUnit.Id,
     };

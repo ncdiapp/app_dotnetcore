@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Data.SqlClient;
 using System.Data;
+using System.Text.Json;
 using APP.Components.EntityDto;
 using APP.Framework.Communication;
 
@@ -52,13 +53,19 @@ internal static class PlmEntitySqlCommandService
 
     // Both One and All use this core, including relation expansion and validation.
     private static PlmEntitySqlGenerator.Result GenerateQuery(Dictionary<string, object> fields, bool createTable,
-        IReadOnlyDictionary<string, string>? catalogue)
+        Catalogue? catalogue)
     {
         string metadata = fields["EntityMetaData"]?.ToString() ?? string.Empty;
         fields.TryGetValue("EntityDataCollection", out var data);
+        var targets = catalogue == null ? new Dictionary<string, string>() : new Dictionary<string, string>(catalogue.Targets);
+        if (fields.TryGetValue("ImportToTableName", out var currentTarget) && !string.IsNullOrWhiteSpace(currentTarget?.ToString()))
+        {
+            using var document = JsonDocument.Parse(metadata);
+            if (document.RootElement.TryGetProperty("EntityId", out var id)) targets[id.ToString()] = currentTarget.ToString()!;
+        }
         return createTable
-            ? PlmEntitySqlGenerator.GenerateCreateTable(metadata, catalogue)
-            : PlmEntitySqlGenerator.GenerateInsertData(metadata, data?.ToString(), catalogue);
+            ? PlmEntitySqlGenerator.GenerateCreateTable(metadata, catalogue?.Codes, targets)
+            : PlmEntitySqlGenerator.GenerateInsertData(metadata, data?.ToString(), catalogue?.Codes, targets, catalogue?.Keys);
     }
 
     internal static OperationCallResult<AppMasterDetailDto> GenerateAll(AppMasterDetailDto formData, bool createTable,
@@ -175,7 +182,10 @@ internal static class PlmEntitySqlCommandService
                 fields[output] = sql; // Already saved: do not mark the form dirty.
     }
 
-    private static IReadOnlyDictionary<string, string>? ReadAssociationCodes(string connectionString)
+    private sealed record Catalogue(IReadOnlyDictionary<string, string> Codes, IReadOnlyDictionary<string, string> Targets,
+        IReadOnlyDictionary<string, string[]> Keys);
+
+    private static Catalogue? ReadAssociationCodes(string connectionString)
     {
         if (string.IsNullOrWhiteSpace(connectionString)) return null;
         using var connection = new SqlConnection(connectionString);
@@ -183,21 +193,38 @@ internal static class PlmEntitySqlCommandService
         return ReadAssociationCodes(connection, SourceTable);
     }
 
-    private static IReadOnlyDictionary<string, string> ReadAssociationCodes(SqlConnection connection, string table)
+    private static Catalogue ReadAssociationCodes(SqlConnection connection, string table)
     {
         var codes = new Dictionary<string, string>(StringComparer.Ordinal);
+        var targets = new Dictionary<string, string>(StringComparer.Ordinal);
         using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT EntityId, EntityCode FROM {table} WHERE EntityType = 6 OR IsRelationEntity = 1";
+        command.CommandText = $"SELECT EntityId, EntityCode, ImportToTableName, EntityType, IsRelationEntity FROM {table}";
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
             if (reader.IsDBNull(0) || reader.IsDBNull(1))
-                throw new ArgumentException("Association catalogue entries require EntityId and EntityCode.");
+                throw new ArgumentException("Entity catalogue entries require EntityId and EntityCode.");
             string id = reader.GetString(0);
             string code = reader.GetString(1);
-            if (!codes.TryAdd(id, code))
+            if (!reader.IsDBNull(2) && !string.IsNullOrWhiteSpace(reader.GetString(2)))
+                targets.Add(id, reader.GetString(2));
+            bool association = (!reader.IsDBNull(3) && Convert.ToInt32(reader.GetValue(3)) == 6)
+                || (!reader.IsDBNull(4) && reader.GetBoolean(4));
+            if (association && !codes.TryAdd(id, code))
                 throw new ArgumentException($"Association EntityId {id} is duplicated in the catalogue.");
         }
-        return codes;
+        reader.Close();
+        command.CommandText = "SELECT t.name,c.name FROM sys.tables t JOIN sys.indexes i ON i.object_id=t.object_id AND i.is_primary_key=1 AND i.is_disabled=0 " +
+            "JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id " +
+            "JOIN sys.columns c ON c.object_id=ic.object_id AND c.column_id=ic.column_id WHERE SCHEMA_NAME(t.schema_id)=N'dbo' ORDER BY t.name,ic.key_ordinal";
+        var keys = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        using var keyReader = command.ExecuteReader();
+        while (keyReader.Read())
+        {
+            string name = keyReader.GetString(0);
+            if (!keys.TryGetValue(name, out var columns)) keys[name] = columns = new List<string>();
+            columns.Add(keyReader.GetString(1));
+        }
+        return new Catalogue(codes, targets, keys.ToDictionary(p => p.Key, p => p.Value.ToArray(), StringComparer.OrdinalIgnoreCase));
     }
 }

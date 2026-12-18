@@ -1,0 +1,280 @@
+{
+  "Database": "TenantDB_WORKFLOW10",
+  "AtUtc": "2026-12-18T22:06:27.4270988+00:00",
+  "Applied": true,
+  "Entities": 443,
+  "UniqueTargetTables": 437,
+  "QueriesGenerated": 443,
+  "ImportScriptsValidated": 443,
+  "ValidatedSourceRowsIncludingRelationCopies": 42276,
+  "ImportDataChangesRolledBack": true,
+  "Changes": [
+    {
+      "Kind": "TargetRename",
+      "EntityId": "3804",
+      "From": "Plm_Brand",
+      "To": "Plm_Brand__Entity_3804"
+    },
+    {
+      "Kind": "TargetRename",
+      "EntityId": "3806",
+      "From": "Plm_ComponentType",
+      "To": "Plm_ComponentType__Entity_3806"
+    },
+    {
+      "Kind": "CreateTable",
+      "Table": "Plm_Relation_CompanyDivision_ProductClass",
+      "Keys": [
+        "CompanyDivision",
+        "ProductClass"
+      ]
+    },
+    {
+      "Kind": "CreateTable",
+      "Table": "Plm_Relation_ProductClass_ProductType",
+      "Keys": [
+        "ProductClass",
+        "ProductType"
+      ]
+    },
+    {
+      "Kind": "CreateTable",
+      "Table": "Plm_Relation_ProductClass_ProductClassGroup",
+      "Keys": [
+        "ProductClass",
+        "ProductClassGroup"
+      ]
+    },
+    {
+      "Kind": "CreateTable",
+      "Table": "Plm_Relation_StyleClassification_StyleType",
+      "Keys": [
+        "Style Classification",
+        "Style Type"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_MyCountries_City",
+      "ExistingRows": 3,
+      "KeyLength": 225,
+      "Keys": [
+        "My Countries",
+        "City"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_Source_TestMethods",
+      "ExistingRows": 516,
+      "KeyLength": 225,
+      "Keys": [
+        "Source",
+        "Test Methods"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_EndUse1_Collection1",
+      "ExistingRows": 15,
+      "KeyLength": 225,
+      "Keys": [
+        "Platform",
+        "Environment"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_ProductType_EndUse1",
+      "ExistingRows": 36,
+      "KeyLength": 225,
+      "Keys": [
+        "ProductType",
+        "Platform"
+      ]
+    },
+    {
+      "Kind": "CreateTable",
+      "Table": "Plm_Relation_SellingPeriod_Collection_Group",
+      "Keys": [
+        "SellingPeriod",
+        "Collection",
+        "Group"
+      ]
+    },
+    {
+      "Kind": "CreateTable",
+      "Table": "Plm_Relation_SellingPeriod_Collection",
+      "Keys": [
+        "SellingPeriod",
+        "Collection"
+      ]
+    },
+    {
+      "Kind": "CreateTable",
+      "Table": "Plm_Relation_Dimension_DimentionDetail",
+      "Keys": [
+        "Dimension",
+        "DimentionDetail"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_DODRolesbyService_PDMUser",
+      "ExistingRows": 138,
+      "KeyLength": 225,
+      "Keys": [
+        "DOD Roles by Service",
+        "PDMUser"
+      ]
+    },
+    {
+      "Kind": "CreateTable",
+      "Table": "Plm_Relation_PDMSecurityGroup_PDMUser",
+      "Keys": [
+        "PDMSecurityGroup",
+        "PDMUser"
+      ]
+    },
+    {
+      "Kind": "CreateTable",
+      "Table": "Plm_Relation_SizeRun_SizeRunDetail",
+      "Keys": [
+        "SizeRun",
+        "SizeRunDetail"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_ProductClassGroup_ProductType",
+      "ExistingRows": 22,
+      "KeyLength": 225,
+      "Keys": [
+        "ProductClassGroup",
+        "ProductType"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_ProductType_Type",
+      "ExistingRows": 47,
+      "KeyLength": 225,
+      "Keys": [
+        "ProductType",
+        "Item"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_ProductType_ComponentType",
+      "ExistingRows": 24,
+      "KeyLength": 225,
+      "Keys": [
+        "ProductType",
+        "Component Type"
+      ]
+    },
+    {
+      "Kind": "CreateTable",
+      "Table": "Plm_Relation_ProductType_ComponentTypesTest",
+      "Keys": [
+        "ProductType",
+        "Component Types - Test"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_SachinDDLTest_SachinDDLTest2",
+      "ExistingRows": 12,
+      "KeyLength": 225,
+      "Keys": [
+        "Sachin DDL Test",
+        "Sachin DDL Test 2"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_Division_Department1",
+      "ExistingRows": 6,
+      "KeyLength": 225,
+      "Keys": [
+        "Division",
+        "Department1"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_EmPriceByType_Pricesubtype",
+      "ExistingRows": 4,
+      "KeyLength": 225,
+      "Keys": [
+        "EmPriceByType",
+        "Price sub-type"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_GSCIDTab_GSCIDCategory",
+      "ExistingRows": 3,
+      "KeyLength": 225,
+      "Keys": [
+        "GS CID Tab",
+        "GS CID Category"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_ComponentTypeSpecific_ComponentTypesTest",
+      "ExistingRows": 18,
+      "KeyLength": 225,
+      "Keys": [
+        "Component Type - Specific",
+        "Component Types - Test"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_PackagingType_PackagingSubType",
+      "ExistingRows": 3,
+      "KeyLength": 225,
+      "Keys": [
+        "Packaging Type",
+        "Packaging Sub-Type"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_TestSachinStatus_NewKimDDL",
+      "ExistingRows": 7,
+      "KeyLength": 225,
+      "Keys": [
+        "Test Sachin Status",
+        "New Kim DDL"
+      ]
+    },
+    {
+      "Kind": "AddRelationPrimaryKey",
+      "Table": "Plm_Relation_Fabric_Type_MILDTL",
+      "ExistingRows": 5,
+      "KeyLength": 225,
+      "Keys": [
+        "Fabric_Type",
+        "Defect Type"
+      ]
+    },
+    {
+      "Kind": "CreateTable",
+      "Table": "Plm_Brand__Entity_3804",
+      "Keys": [
+        "Id"
+      ]
+    },
+    {
+      "Kind": "CreateTable",
+      "Table": "Plm_ComponentType__Entity_3806",
+      "Keys": [
+        "Id"
+      ]
+    }
+  ]
+}

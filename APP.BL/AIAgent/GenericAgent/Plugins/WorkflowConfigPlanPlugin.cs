@@ -383,6 +383,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "Also supports single-target: iteration{} on Loop, or batchLoopKeyMapToFieldId on peer commandId. " +
             "Other options: dataTransferSettingId (43/59), restApiDbImportSettingId (71), " +
             "jsonImportSettingId / excelImportSettingId / filePath / ftpUserName / ftpPassword (66/67/76/77 Import file tasks), " +
+            "tableUpsertSql:{tableNameInput:{source:'constant',value:'dbo.Table'},jsonArrayInput:{source:'field',fieldId:123},resultFieldId:456} (89 Generate Table Upsert SQL From Json Array; source can also be iterationKey). " +
             "llmPrompt:{promptTemplate,resultFieldId,timeoutSeconds,skills:[{dataSourceId,skillId,name?}]} (88 Prompt AI LLM, single tool-free request), aiAgent (87 Call Local AI Agent), messaging, Navigate Search, formulas, UI flags. " +
             "Import task bind (jsonImportSettingId / excelImportSettingId / restApiDbImportSettingId / filePath / ftp*) " +
             "auto-applies after the user already picked source/path — no Apply card. " +
@@ -2055,6 +2056,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             if (nt.ActionType == WorkflowContractCatalog.ExecuteSqlActionType) cmd.NotificationMessage = nt.Sql ?? "";
             if (nt.ActionType == WorkflowContractCatalog.PromptAiLlmActionType)
                 cmd.ActionAttribute.LlmPrompt = nt.LlmPrompt;
+            if (nt.ActionType == WorkflowContractCatalog.TableUpsertSqlActionType)
+                cmd.ActionAttribute.TableUpsertSql = nt.TableUpsertSql;
             if (nt.ActionType == WorkflowContractCatalog.CallAiAgentActionType)
             {
                 cmd.ActionAttribute ??= new AppActionAttributeDto();

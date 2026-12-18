@@ -46,6 +46,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         /// <summary>add_task type 87: invocation-local entry agent, prompt and execution settings.</summary>
         [JsonProperty("aiAgent", NullValueHandling = NullValueHandling.Ignore)] public CommandAgentSettingDto AiAgent { get; set; }
         [JsonProperty("llmPrompt", NullValueHandling = NullValueHandling.Ignore)] public CommandLlmPromptSettingDto LlmPrompt { get; set; }
+        [JsonProperty("tableUpsertSql", NullValueHandling = NullValueHandling.Ignore)] public CommandTableUpsertSqlSettingDto TableUpsertSql { get; set; }
         /// <summary>add_task (types 43 / 59) and set_binding: the Data Transfer setting the command executes.</summary>
         [JsonProperty("dataTransferSettingId", NullValueHandling = NullValueHandling.Ignore)] public int? DataTransferSettingId { get; set; }
         /// <summary>add_task type 71: ApiTableImportSetting SettingParameterId (RestApiDbImportSettingId).</summary>
@@ -130,6 +131,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             public string Description { get; set; }
             public CommandAgentSettingDto AiAgent { get; set; }
             public CommandLlmPromptSettingDto LlmPrompt { get; set; }
+            public CommandTableUpsertSqlSettingDto TableUpsertSql { get; set; }
             public string Sql { get; set; }
             public int? DataTransferSettingId { get; set; }
             public int? RestApiDbImportSettingId { get; set; }
@@ -157,6 +159,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public static readonly int[] CreatableActionTypes =
         {
             WorkflowContractCatalog.CompositionActionType, WorkflowContractCatalog.ExecuteSqlActionType, WorkflowContractCatalog.CallAiAgentActionType, WorkflowContractCatalog.PromptAiLlmActionType,
+            WorkflowContractCatalog.TableUpsertSqlActionType,
             // no configuration of their own (they act on the Workflow's own data / model settings)
             49, 50, 205, 44, 45,
             // need a Data Transfer setting (dataTransferSettingId)
@@ -369,6 +372,12 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 if (llmError != null) return llmError;
             }
             else if (op.LlmPrompt != null) return "llmPrompt options require Prompt AI LLM (88).";
+            if (op.ActionType == WorkflowContractCatalog.TableUpsertSqlActionType)
+            {
+                var upsertError = op.TableUpsertSql?.Validate() ?? (op.TableUpsertSql == null ? "tableUpsertSql settings are required." : null);
+                if (upsertError != null) return upsertError;
+            }
+            else if (op.TableUpsertSql != null) return "tableUpsertSql options require ActionType 89.";
             var isBinding = BindingActionTypes.Contains(op.ActionType.Value);
             var isRestImport = op.ActionType.Value == WorkflowContractCatalog.RestApiImportActionType;
             var isJsonImport = op.ActionType.Value == WorkflowContractCatalog.JsonImportActionType
@@ -443,6 +452,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (op.ActionType == WorkflowContractCatalog.ExecuteSqlActionType) cmd.NotificationMessage = op.Sql ?? "";
             if (isBinding) cmd.DataTransferSettingId = op.DataTransferSettingId;
             cmd.ActionAttribute ??= new AppActionAttributeDto();
+            if (op.ActionType == WorkflowContractCatalog.TableUpsertSqlActionType)
+                cmd.ActionAttribute.TableUpsertSql = JsonConvert.DeserializeObject<CommandTableUpsertSqlSettingDto>(JsonConvert.SerializeObject(op.TableUpsertSql));
             if (op.ActionType == WorkflowContractCatalog.CallAiAgentActionType)
                 cmd.ActionAttribute.AiAgent = JsonConvert.DeserializeObject<CommandAgentSettingDto>(JsonConvert.SerializeObject(op.AiAgent));
             if (op.ActionType == WorkflowContractCatalog.PromptAiLlmActionType)
@@ -468,6 +479,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 Key = op.Key, TempId = cid, Name = cmd.Name, ActionType = op.ActionType.Value, Description = op.Description, Sql = op.Sql,
                 AiAgent = cmd.ActionAttribute.AiAgent,
                 LlmPrompt = cmd.ActionAttribute.LlmPrompt,
+                TableUpsertSql = cmd.ActionAttribute.TableUpsertSql,
                 DataTransferSettingId = isBinding ? op.DataTransferSettingId : null,
                 RestApiDbImportSettingId = isRestImport ? op.RestApiDbImportSettingId : null,
                 QueryParamMappingsJson = isRestImport ? op.QueryParamMappingsJson : null,
