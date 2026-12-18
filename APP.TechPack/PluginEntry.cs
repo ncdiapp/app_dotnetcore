@@ -19,6 +19,8 @@ namespace APP.TechPack;
 ///   TypeName     = APP.TechPack.PluginEntry
 ///   MethodName   = ApplyGradeRuleSet | GetGradeRuleCoverage
 ///                  | ConvertGradingSizeDeltaToSizeValues | ConvertGradingSizeValuesToSizeDelta
+///                  | GenerateOnePlmEntityCreateTableQuery | GenerateOnePlmEntityInsertDataQuery
+///                  | GenerateAllPlmEntityCreateTableQuery | GenerateAllPlmEntityInsertDataQuery
 /// </summary>
 public sealed class PluginEntry : IAppPlugin
 {
@@ -34,12 +36,30 @@ public sealed class PluginEntry : IAppPlugin
             nameof(GetGradeRuleCoverage) => GetGradeRuleCoverage(formData, context.ConnectionString),
             nameof(ConvertGradingSizeDeltaToSizeValues) => ConvertGradingSizeDeltaToSizeValues(formData),
             nameof(ConvertGradingSizeValuesToSizeDelta) => ConvertGradingSizeValuesToSizeDelta(formData),
+            nameof(GenerateOnePlmEntityCreateTableQuery) => GenerateOnePlmEntityCreateTableQuery(formData, context.ConnectionString),
+            nameof(GenerateOnePlmEntityInsertDataQuery) => GenerateOnePlmEntityInsertDataQuery(formData, context.ConnectionString),
+            nameof(GenerateAllPlmEntityCreateTableQuery) => GenerateAllPlmEntityCreateTableQuery(formData, context.ConnectionString),
+            nameof(GenerateAllPlmEntityInsertDataQuery) => GenerateAllPlmEntityInsertDataQuery(formData, context.ConnectionString),
             _ => throw new InvalidOperationException(
                 $"APP.TechPack.PluginEntry: unknown method '{context.MethodName}'. " +
                 $"Valid values: {nameof(ApplyGradeRuleSet)}, {nameof(GetGradeRuleCoverage)}, " +
-                $"{nameof(ConvertGradingSizeDeltaToSizeValues)}, {nameof(ConvertGradingSizeValuesToSizeDelta)}.")
+                $"{nameof(ConvertGradingSizeDeltaToSizeValues)}, {nameof(ConvertGradingSizeValuesToSizeDelta)}, " +
+                $"{nameof(GenerateOnePlmEntityCreateTableQuery)}, {nameof(GenerateOnePlmEntityInsertDataQuery)}, " +
+                $"{nameof(GenerateAllPlmEntityCreateTableQuery)}, {nameof(GenerateAllPlmEntityInsertDataQuery)}.")
         };
     }
+
+    private static OperationCallResult<AppMasterDetailDto> GenerateOnePlmEntityCreateTableQuery(AppMasterDetailDto formData, string connectionString)
+        => PlmEntitySqlCommandService.Generate(formData, createTable: true, connectionString);
+
+    private static OperationCallResult<AppMasterDetailDto> GenerateOnePlmEntityInsertDataQuery(AppMasterDetailDto formData, string connectionString)
+        => PlmEntitySqlCommandService.Generate(formData, createTable: false, connectionString);
+
+    private static OperationCallResult<AppMasterDetailDto> GenerateAllPlmEntityCreateTableQuery(AppMasterDetailDto formData, string connectionString)
+        => PlmEntitySqlCommandService.GenerateAll(formData, createTable: true, connectionString);
+
+    private static OperationCallResult<AppMasterDetailDto> GenerateAllPlmEntityInsertDataQuery(AppMasterDetailDto formData, string connectionString)
+        => PlmEntitySqlCommandService.GenerateAll(formData, createTable: false, connectionString);
 
     private static OperationCallResult<AppMasterDetailDto> ApplyGradeRuleSet(
         AppMasterDetailDto formData, string connectionString)
