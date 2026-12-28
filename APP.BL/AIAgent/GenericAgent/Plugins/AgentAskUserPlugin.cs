@@ -54,6 +54,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return JsonConvert.SerializeObject(new { ok = false, error = promptError });
             }
 
+            // A plain choice only returns text to the model; it cannot open a specialist.
+            // Emit the existing actionable card, whose Hand off button creates the target
+            // session and navigates to it. All normal specialist/shell gates still apply.
+            var handoff = await SpecialistHandoffChoiceBL.TryRouteAsync(prompt, mode, optionsJson, fieldsJson,
+                contextKey, context, (target, reason, goal, caller) =>
+                    SpecialistHandoffPlugin.ProposeSpecialistHandoff(target, reason, seedGoal: goal, context: caller))
+                .ConfigureAwait(false);
+            if (handoff != null) return handoff;
+
             if (context?.UserId > 0 && !string.IsNullOrWhiteSpace(context.ChatSessionKey)
                 && (string.Equals(context.SkillKey, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
                     || string.Equals(context.SkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)

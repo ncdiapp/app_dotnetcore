@@ -1528,15 +1528,41 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         /// Single: HostContext transactionId wins; client id must match if provided.
         /// Workflow surface: an explicit client transactionId may target another Data Model
         /// (Data Transfer destination / external command owner) when that Transaction exists.
+        /// Unbound App Builder: an explicit existing business transaction is required.
         /// </summary>
-        static bool TryResolveTransactionId(
+        internal static bool TryResolveTransactionId(
             AgentToolContext context, int? clientTxnId, out int txnId, out string error,
-            int? fieldId = null)
+            int? fieldId = null, Func<int, AppTransactionExDto> loadUnboundBuilderTarget = null)
         {
             txnId = 0;
             error = null;
             if (!TryResolveHostTransactions(context, out var hosts, out error))
+            {
+                // App Builder creates transactions before an editor exists. An explicit business
+                // target is sufficient there; bound Form/Search scopes still use the checks below.
+                if (string.Equals(context?.SkillKey, AppBuilderEditorConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+                    && clientTxnId > 0)
+                {
+                    try
+                    {
+                        var hostJson = FormHostContextStore.Get(context.ChatSessionKey);
+                        if (!string.IsNullOrWhiteSpace(hostJson)) JObject.Parse(hostJson); // Invalid hosts fail closed.
+                        var target = (loadUnboundBuilderTarget ?? (id => AppTransactionBL.GetHierarchyTranscationFromDatabase(id)))(clientTxnId.Value);
+                        if (target?.Id == null || Convert.ToInt32(target.Id) != clientTxnId.Value)
+                            error = "The explicit business transaction was not found.";
+                        else if (target.BusinessScopeId == (int)EmAppTransactionScopeUsage.WorkflowAutomation)
+                            error = "An unbound App Builder command must target a business transaction, not a Workflow.";
+                        else
+                        {
+                            txnId = clientTxnId.Value;
+                            error = null;
+                            return true;
+                        }
+                    }
+                    catch (Exception ex) { error = "Cannot resolve the explicit App Builder transaction: " + ex.Message; }
+                }
                 return false;
+            }
 
             if (hosts.Count > 1)
             {

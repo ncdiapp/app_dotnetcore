@@ -46,6 +46,7 @@ If a required API/Import capability is genuinely absent from THIS turn's tools, 
         internal const string CapabilityRecoveryInstructions = @"
 
 ## Missing capability recovery (applies to every interactive specialist)
+For a Specialist-owned Current step in the approved Workflow plan, use normal propose_specialist_handoff(targetSkillKey=the current owner, reason=..., seedGoal=...). Omit requiredToolName: a planned branch is not missing-capability recovery, even when another phase or library registers similar tools.
 Use the actual registered tools as the capability inventory. If the next required operation has no tool here, do not simulate it, guess IDs, repeat unrelated tools, give manual instructions as the only fallback, or silently stop.
 Call propose_specialist_handoff(requiredToolName=the exact missing tool, targetSkillKey=the specialist that owns it), carrying the original goal, blocked prerequisite, completed outcomes, relevant IDs and remaining steps in reason/seedGoal. The platform verifies that the tool is absent here and registered on the target. For this related prerequisite, a leaf MAY open a nested specialist before its own branch is complete; return to the leaf afterward and resume. Rules against unrelated/new branches do not forbid this prerequisite recovery.
 Keep hand-off confirmation and shell-first/order gates. When the needed specialist does not exist or a user decision is pending, explain the concrete blocker and wait; never invent a specialist or bypass an approval.
@@ -84,6 +85,20 @@ Use returnToCaller=true only for a completed branch; never report a blocked/unfi
             return null;
         }
 
+        internal static bool IsPlannedWorkflowHandoff(AgentPlan plan, string targetSkillKey) =>
+            AgentPlanBL.IsWorkflowTrunkPlan(plan) && !AgentPlanBL.IsCurrentStepScaffold(plan)
+            && AgentPlanBL.TryGetOutgoingSpecialist(plan, out var owner, out _)
+            && string.Equals(owner, targetSkillKey?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>MCP tools must follow the same phase gate as registered BuiltIn tools.</summary>
+        internal static KernelPlugin FilterPluginForWorkflowPhase(KernelPlugin plugin, AgentPlan plan, bool scaffoldOnly)
+        {
+            if (!scaffoldOnly && plan == null) return plugin;
+            return KernelPluginFactory.CreateFromFunctions(plugin.Name, plugin.Description,
+                plugin.Where(f => scaffoldOnly ? AgentPlanBL.IsScaffoldPhaseToolAllowed(f.Name)
+                    : AgentPlanBL.IsFillPhaseToolAllowed(f.Name, plan)));
+        }
+
         /// <summary>A missing library subscription must not also remove the recovery mechanism.</summary>
         internal static bool EnsureInteractiveHandoffTool(Kernel kernel, AgentToolContext context, bool scaffoldOnly)
         {
@@ -97,7 +112,7 @@ Use returnToCaller=true only for a completed branch; never report a blocked/unfi
                     (string targetSkillKey = null, string reason = null, string seedGoal = null, bool returnToCaller = false, string requiredToolName = null) =>
                         SpecialistHandoffPlugin.ProposeSpecialistHandoff(targetSkillKey, reason, seedGoal, returnToCaller, context, requiredToolName),
                     "propose_specialist_handoff",
-                    "Propose a confirmed hand-off for a required capability missing here, including a related prerequisite of an unfinished branch. Carry goal, missing capability, IDs and remaining work. returnToCaller=true only after branch completion.")
+                    "Propose a confirmed hand-off to the current planned specialist, or for a required capability missing here. Omit requiredToolName for a planned branch; supply it only for a missing capability. Carry goal, IDs and remaining work. returnToCaller=true only after branch completion.")
             });
             return true;
         }

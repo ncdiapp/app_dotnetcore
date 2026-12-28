@@ -57,6 +57,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (context == null || context.UserId <= 0) return ApiIntegrationConfigBL.Fail("No authenticated user in this chat; cannot build a plan.");
                 var ops = WorkflowChangeApplier.ParseOps(changesJson, out var parseErr);
                 if (ops == null) return ApiIntegrationConfigBL.Fail(parseErr);
+                var ownerError = WorkflowPeerTransactionPlan.RejectOwnedCommand(WorkflowBuildApproval.Load(context), ops);
+                if (ownerError != null) return ApiIntegrationConfigBL.Fail(ownerError);
 
                 int tid;
                 string workflowName;
@@ -1474,6 +1476,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 var ops = WorkflowChangeApplier.ParseOps(row.PlanJson, out var opsErr);
                 if (ops == null) return ApiIntegrationConfigBL.Fail("Stored plan is unreadable: " + opsErr);
+                var ownerError = WorkflowPeerTransactionPlan.RejectOwnedCommand(WorkflowBuildApproval.Load(context), ops);
+                if (ownerError != null) return ApiIntegrationConfigBL.Fail(ownerError);
                 var created = ParseCreated(row.CreatedIdsJson);
 
                 var creating = IsCreating(ops);
@@ -1767,12 +1771,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     try
                     {
                         var onStep = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnStep;
-                        if (onStep != null) await onStep(new AgentStepEvent
+                        if (onStep != null)
                         {
-                            Type = "workflow_scaffold_ready", ToolName = "workflow_apply_configuration_plan",
-                            Description = "Task skeleton saved. Continue configuring the remaining tasks.",
-                            Details = tid.ToString(), IsSuccess = true
-                        }).ConfigureAwait(false);
+                            await onStep(new AgentStepEvent
+                            {
+                                Type = "workflow_scaffold_ready", ToolName = "workflow_apply_configuration_plan",
+                                Description = "Task skeleton saved. Continue configuring the remaining tasks.",
+                                Details = tid.ToString(), IsSuccess = true
+                            }).ConfigureAwait(false);
+                            // The client queues the fill turn with the full tool inventory.
+                            if (BackgroundAgentExecution.Current == null) AgentHitlBridge.RequestEndTurn(context.ChatSessionKey);
+                        }
                     }
                     catch { /* A host notification must not undo an applied plan. */ }
                 }
@@ -1789,10 +1798,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         // ── helpers ────────────────────────────────────────────────────────────
 
         internal static bool ShouldContinueWorkflowAfterScaffold(JObject continuation, IReadOnlyList<AppProjectWorkFlowActionExDto> commands)
-            => continuation?.Value<bool?>("workflowOwnedNext") == true
-                && continuation.Value<bool?>("agentPlanFinished") != true
-                && commands != null && (commands.Any(c => c.ActionType == 59 || c.ActionType == 88 || c.ActionType == 42)
-                    || commands.Any(c => c.ActionAttribute?.ChildActionList?.Any(e => e.ExternalTransactionId > 0 && e.IsSkip != true) == true));
+            => continuation != null && (continuation.Value<bool?>("workflowOwnedNext") == true
+                    || string.Equals(continuation.Value<string>("nextAction"), "HandoffSpecialist", StringComparison.OrdinalIgnoreCase)
+                    || (string.Equals(continuation.Value<string>("nextAction"), "EvaluateCurrent", StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(continuation.Value<string>("nextSkillKey"))))
+                && continuation.Value<bool?>("agentPlanFinished") != true && continuation.Value<bool?>("specialistHandoffProposed") != true
+                && commands != null && commands.Count > 1;
 
         internal static string ValidateRootDetailOptions(AppProjectWorkFlowActionExDto command, bool attachedExternal,
             string notificationMessage, JObject options)

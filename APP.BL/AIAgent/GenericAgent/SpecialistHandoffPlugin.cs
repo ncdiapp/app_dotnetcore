@@ -91,6 +91,12 @@ namespace App.BL.AIAgent.GenericAgent
                     if (gate != null) return gate;
                 }
 
+                var builderMessages = BuilderCommandCapabilities.Applies(callerSkill)
+                    ? AppGenericAgentSessionBL.LoadBySessionKey(context.ChatSessionKey, callerSkill, context.UserId, context.DataSourceId)?.Messages
+                    : null;
+                var builderCheck = BuilderCommandCompletion.Check(callerSkill, builderMessages);
+                if (builderCheck.Error != null) return ApiJsonFail(builderCheck.Error);
+
                 return await EmitReturnProposalAsync(
                     sourceSkillKey,
                     sourceSessionKey,
@@ -116,7 +122,18 @@ namespace App.BL.AIAgent.GenericAgent
 
             // A genuine missing prerequisite is different from opening an unrelated later branch.
             // Verify both inventories before relaxing completion/bind gates; approvals and shell-first remain.
-            var prerequisiteRecovery = !string.IsNullOrWhiteSpace(requiredToolName);
+            var standaloneTransactionHandoff = StandaloneTransactionRequest.IsBuilderHandoff(context, targetSkillKey);
+            var prerequisiteRecovery = !standaloneTransactionHandoff && !string.IsNullOrWhiteSpace(requiredToolName);
+            if (prerequisiteRecovery && context?.UserId > 0 && !string.IsNullOrWhiteSpace(context.ChatSessionKey)
+                && string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+            {
+                var plan = AgentPlanBL.TryFindLatest(AppGenericAgentSessionBL.LoadBySessionKey(
+                    context.ChatSessionKey, callerSkill, context.UserId, context.DataSourceId)?.Messages);
+                // Extra LLM arguments must not turn an already-planned branch into a capability
+                // exception. Normal handoff gates still apply; none are relaxed on this path.
+                if (AgentCapabilityRoutingBL.IsPlannedWorkflowHandoff(plan, targetSkillKey))
+                    prerequisiteRecovery = false;
+            }
             if (prerequisiteRecovery)
             {
                 var targetTools = context?.DataSourceId > 0
@@ -130,7 +147,7 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             // Shell-first: no leaf Specialist (API / Import / Forms / Search) until scaffold is done.
-            if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
+            if (!standaloneTransactionHandoff && string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
             {
                 var shellGate = TryRefuseWorkflowToSpecialistBeforeShell(context, targetSkillKey);
                 if (shellGate != null) return shellGate;
@@ -160,7 +177,7 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             // Live-import: bind setting + FilePath (+ Iteration/detail) before UI leaves.
-            if (!prerequisiteRecovery && string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+            if (!standaloneTransactionHandoff && !prerequisiteRecovery && string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
                 && (string.Equals(targetSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(targetSkillKey, "app-search-view-config", StringComparison.OrdinalIgnoreCase)))
             {
@@ -169,7 +186,7 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             // Any Workflow → Specialist: refuse empty re-handoff when that branch already completed on the plan.
-            if (!prerequisiteRecovery && string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+            if (!standaloneTransactionHandoff && !prerequisiteRecovery && string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(targetSkillKey)
                 && !string.Equals(targetSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
             {

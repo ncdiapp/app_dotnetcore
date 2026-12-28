@@ -7,6 +7,61 @@ namespace APP.BL.Tests.AIAgent;
 
 public class WorkflowCapabilityRoutingTests
 {
+    private static AgentPlan PeerPlan() => new()
+    {
+        TemplateKey = AgentPlanBL.TemplateWorkflowLedConstruction, FromPlanner = true,
+        ScaffoldWorkflowTransactionId = 2255, CurrentStepIndex = 1,
+        Steps = new()
+        {
+            new() { Title = "Create Automation + placeholder tasks", Kind = "trunk", OwnerSkillKey = AgentPlanBL.WorkflowSkillKey },
+            new() { Title = "Create the requested Master-Detail transaction", Kind = "specialist", OwnerSkillKey = "app-builder" },
+            new() { Title = "Configure the peer command", Kind = "trunk", OwnerSkillKey = AgentPlanBL.WorkflowSkillKey },
+            new() { Title = "Done", Kind = "finish" }
+        }
+    };
+
+    [Fact]
+    public void Planned_branch_is_not_a_missing_capability_exception_and_cannot_open_an_unrelated_branch()
+    {
+        var plan = PeerPlan();
+        Assert.True(AgentPlanBL.IsWorkflowTrunkPlan(plan));
+        Assert.True(AgentCapabilityRoutingBL.IsPlannedWorkflowHandoff(plan, "APP-BUILDER"));
+        Assert.False(AgentCapabilityRoutingBL.IsPlannedWorkflowHandoff(plan, "app-search-view-config"));
+        plan.CurrentStepIndex = 0;
+        Assert.False(AgentCapabilityRoutingBL.IsPlannedWorkflowHandoff(plan, "app-builder"));
+        plan.CurrentStepIndex = 2;
+        Assert.False(AgentCapabilityRoutingBL.IsPlannedWorkflowHandoff(plan, "app-builder"));
+        plan.CurrentStepIndex = 3;
+        Assert.False(AgentCapabilityRoutingBL.IsPlannedWorkflowHandoff(plan, "app-builder"));
+    }
+
+    [Fact]
+    public void Mcp_inventory_obeys_the_same_plan_phase_as_registered_tools()
+    {
+        var plugin = KernelPluginFactory.CreateFromFunctions("mcp", new[]
+        {
+            KernelFunctionFactory.CreateFromMethod(() => "", "create_hierarchy_from_tables"),
+            KernelFunctionFactory.CreateFromMethod(() => "", "workflow_get_tasks_hierarchy"),
+            KernelFunctionFactory.CreateFromMethod(() => "", "upsert_command"),
+            KernelFunctionFactory.CreateFromMethod(() => "", "propose_specialist_handoff")
+        });
+        var plan = PeerPlan();
+        var branchTools = AgentCapabilityRoutingBL.FilterPluginForWorkflowPhase(plugin, plan, false).Select(f => f.Name).ToArray();
+        Assert.Equal(new[] { "propose_specialist_handoff" }, branchTools);
+        Assert.Null(AgentCapabilityRoutingBL.ValidateMissingCapability("create_hierarchy_from_tables", branchTools,
+            new[] { "create_hierarchy_from_tables" }));
+        plan.CurrentStepIndex = 2;
+        var trunkTools = AgentCapabilityRoutingBL.FilterPluginForWorkflowPhase(plugin, plan, false).Select(f => f.Name).ToArray();
+        Assert.DoesNotContain("create_hierarchy_from_tables", trunkTools);
+        Assert.Contains("workflow_get_tasks_hierarchy", trunkTools);
+        Assert.Contains("upsert_command", trunkTools);
+        var shellTools = AgentCapabilityRoutingBL.FilterPluginForWorkflowPhase(plugin, plan, true).Select(f => f.Name).ToArray();
+        Assert.DoesNotContain("create_hierarchy_from_tables", shellTools);
+        Assert.DoesNotContain("propose_specialist_handoff", shellTools);
+        Assert.Contains("workflow_get_tasks_hierarchy", shellTools);
+        Assert.Same(plugin, AgentCapabilityRoutingBL.FilterPluginForWorkflowPhase(plugin, null!, false));
+    }
+
     [Fact]
     public void Workflow_fills_integration_locally_but_keeps_forms_handoff()
     {

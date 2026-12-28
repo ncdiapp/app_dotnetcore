@@ -548,6 +548,25 @@ A render button click arrives as a user message. If the user picked a row or a f
                 }
 
                 var isWorkflowSkill = string.Equals(skillKey, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase);
+                if (BackgroundAgentExecution.Current == null)
+                {
+                    var transactionHandoff = await StandaloneTransactionRequest.TryRouteAsync(userMessage, chatHistory, context,
+                        goal => SpecialistHandoffPlugin.ProposeSpecialistHandoff(AppBuilderEditorConstants.SkillKey,
+                            "The current request creates a business transaction and its command; App Builder owns this standalone work.",
+                            seedGoal: goal, context: context)).ConfigureAwait(false);
+                    if (transactionHandoff != null)
+                    {
+                        var result = JObject.Parse(transactionHandoff);
+                        var reply = result.Value<bool?>("ok") == true && result.Value<bool?>("proposed") == true
+                            ? "" : "Transaction handoff could not be opened: " + result.Value<string>("error");
+                        runSw.Stop();
+                        AgentLoopLog.Write("RUN_DONE", "ms=" + runSw.ElapsedMilliseconds + " reason=standalone-transaction-handoff");
+                        await Safe(callbacks?.OnDone, reply).ConfigureAwait(false);
+                        return;
+                    }
+                }
+                if (string.Equals(skillKey, AppBuilderEditorConstants.SkillKey, StringComparison.OrdinalIgnoreCase))
+                    systemPrompt += StandaloneTransactionRequest.BuilderInstructions;
                 if (isWorkflowSkill) systemPrompt += WorkflowPipelineAgentRules.Instructions;
                 // Chat-plan recovery and UI handoff cards do not drive a background command.
                 if (BackgroundAgentExecution.Current == null)
@@ -1032,6 +1051,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                 var scaffoldPhase = BackgroundAgentExecution.Current == null && isWorkflowSkill
                     && AgentPlanBL.SessionCurrentIsScaffold(
                         resolvedChatKey, skillKey, userId, dsId);
+                AgentPlan toolGatePlan = null;
                 if (scaffoldPhase)
                 {
                     callableTools = callableTools
@@ -1050,6 +1070,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                     var fillPlan = AgentPlanBL.TryFindLatest(
                         AppGenericAgentSessionBL.LoadBySessionKey(
                             resolvedChatKey, skillKey, userId, dsId)?.Messages);
+                    toolGatePlan = fillPlan;
                     callableTools = callableTools
                         .Where(r => r != null && AgentPlanBL.IsFillPhaseToolAllowed(r.ToolName, fillPlan))
                         .ToList();
@@ -1133,11 +1154,15 @@ A render button click arrives as a user message. If the user picked a row or a f
                         }
                         var (client, plugin) = await CreateMcpPluginAsync(srv, skillSet.MaxToolResultChars, excludedMcp, context, ct, allowedMcp).ConfigureAwait(false);
                         mcpClients.Add(client);
-                        kernel.Plugins.Add(plugin);
+                        var allowedPlugin = isWorkflowSkill && BackgroundAgentExecution.Current == null
+                            ? AgentCapabilityRoutingBL.FilterPluginForWorkflowPhase(plugin, toolGatePlan, scaffoldPhase)
+                            : plugin;
+                        if (allowedPlugin.Any()) kernel.Plugins.Add(allowedPlugin);
                     }
                     catch (Exception ex) { log.Warn(ex, $"MCP server {srv.ServerUrl} skipped"); }
                 }
 
+                context.AvailableToolNames.Clear();
                 context.AvailableToolNames.UnionWith(kernel.Plugins.SelectMany(p => p).Select(f => f.Name));
 
                 try
@@ -1216,8 +1241,9 @@ A render button click arrives as a user message. If the user picked a row or a f
                             }).ConfigureAwait(false);
                         }
                     };
-                    for (var retry = 0; retry < 2; retry++)
+                    for (var retry = 0; retry <= WorkflowConfig.WorkflowTurnRecovery.MaxProgressContinuations; retry++)
                     {
+                        var writesBefore = invocationFilter.CompletedConfigurationWrites;
                         await foreach (var chunk in agent.InvokeStreamingAsync(thread, invokeOptions, cancellationToken: ct).ConfigureAwait(false))
                         {
                             var text = chunk.Message.Content ?? "";
@@ -1229,22 +1255,55 @@ A render button click arrives as a user message. If the user picked a row or a f
                         }
                         var unfinishedPlan = isWorkflowSkill
                             ? WorkflowConfig.WorkflowBuildApproval.Load(context) : null;
-                        if (!WorkflowConfig.WorkflowTurnRecovery.ShouldRetry(unfinishedPlan, fullResponse.ToString(),
-                            invocationFilter.StoppedForUserInteraction, BackgroundAgentExecution.Current != null, retry))
+                        var madeProgress = invocationFilter.CompletedConfigurationWrites > writesBefore;
+                        var builderCheck = BuilderCommandCompletion.Check(skillKey,
+                            (chatHistory ?? new List<JObject>()).Concat(new[] { new JObject { ["role"] = "user", ["content"] = userMessage } }));
+                        if (builderCheck.Error != null && !invocationFilter.StoppedForUserInteraction
+                            && BackgroundAgentExecution.Current == null
+                            && retry < WorkflowConfig.WorkflowTurnRecovery.MaxProgressContinuations)
                         {
-                            if (retry > 0 && string.IsNullOrWhiteSpace(fullResponse.ToString())
-                                && !invocationFilter.StoppedForUserInteraction && unfinishedPlan != null)
+                            fullResponse.Clear();
+                            thread.ChatHistory.AddUserMessage("[platform_continue] Transaction branch is incomplete: " + builderCheck.Error);
+                            continue;
+                        }
+                        if (!WorkflowConfig.WorkflowTurnRecovery.ShouldRetry(unfinishedPlan, fullResponse.ToString(),
+                            invocationFilter.StoppedForUserInteraction, BackgroundAgentExecution.Current != null, retry, madeProgress))
+                        {
+                            if (retry > 0 && (string.IsNullOrWhiteSpace(fullResponse.ToString())
+                                    || (madeProgress && retry == WorkflowConfig.WorkflowTurnRecovery.MaxProgressContinuations))
+                                && !invocationFilter.StoppedForUserInteraction
+                                && WorkflowConfig.WorkflowBuildApproval.Covers(unfinishedPlan, unfinishedPlan?.ScaffoldWorkflowTransactionId ?? 0))
                             {
                                 var incomplete = "Workflow " + unfinishedPlan.ScaffoldWorkflowTransactionId
-                                    + " configuration remains incomplete: the model returned an empty response after one automatic retry. Current step: "
+                                    + " configuration remains incomplete after bounded automatic continuation. Current step: "
                                     + AgentPlanBL.GetCurrentStep(unfinishedPlan)?.Title + ".";
+                                fullResponse.Clear();
                                 fullResponse.Append(incomplete);
                                 await Safe(callbacks?.OnToken, incomplete).ConfigureAwait(false);
                             }
                             break;
                         }
-                        AgentLoopLog.Write("RUN_CONTINUE", "reason=empty-workflow-reply retry=1");
+                        AgentLoopLog.Write("RUN_CONTINUE", "reason=unfinished-workflow retry=" + (retry + 1));
+                        fullResponse.Clear();
                         thread.ChatHistory.AddUserMessage(WorkflowConfig.WorkflowTurnRecovery.Instruction(unfinishedPlan));
+                    }
+
+                    var completedBuilder = BuilderCommandCompletion.Check(skillKey,
+                        (chatHistory ?? new List<JObject>()).Concat(new[] { new JObject { ["role"] = "user", ["content"] = userMessage } }));
+                    if (completedBuilder.Request != null && completedBuilder.Error == null && completedBuilder.Transaction != null)
+                        await Safe(callbacks?.OnStep, new AgentStepEvent
+                        {
+                            Type = "builder_transaction_ready", IsSuccess = true,
+                            Details = JObject.FromObject(new {
+                                transactionId = completedBuilder.Transaction.Id,
+                                name = completedBuilder.Transaction.TransactionName,
+                                commandName = completedBuilder.Request.CommandName
+                            }).ToString()
+                        }).ConfigureAwait(false);
+                    else if (completedBuilder.Error != null && !invocationFilter.StoppedForUserInteraction)
+                    {
+                        fullResponse.Clear();
+                        fullResponse.Append("Transaction/command configuration remains incomplete: " + completedBuilder.Error);
                     }
 
                     runSw.Stop();
@@ -3071,6 +3130,7 @@ Scaffold is done. Available tools depend on agent-plan Current:
             private readonly int _maxIterations;
             private readonly string _chatSessionKey;
             public bool StoppedForUserInteraction { get; private set; }
+            public int CompletedConfigurationWrites { get; private set; }
 
             public GenericAgentPruneFilter(int maxIterations, int tokenBudget = 0, string chatSessionKey = null)
             {
@@ -3093,6 +3153,9 @@ Scaffold is done. Available tools depend on agent-plan Current:
                     "next=TOOL name=" + toolName
                     + " args=" + ToolIoFormatter.ArgsAsOneLine(ctx.Arguments));
                 await next(ctx).ConfigureAwait(false);
+                string resultText = null;
+                try { resultText = ctx.Result?.GetValue<string>(); } catch { /* Non-text tool result. */ }
+                if (WorkflowConfig.WorkflowTurnRecovery.IsConfigurationWrite(toolName, resultText)) CompletedConfigurationWrites++;
 
                 // Hand-off / Return card (or bind that already proposed one): stop the loop —
                 // otherwise the LLM may keep "Reasoning…" forever after the card is on screen.
@@ -3106,31 +3169,13 @@ Scaffold is done. Available tools depend on agent-plan Current:
 
             static bool LooksLikeStopAfterTool(string toolName, FunctionResult result)
             {
-                var name = (toolName ?? "").Trim();
-                if (string.Equals(name, "propose_specialist_handoff", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(name, "ProposeSpecialistHandoff", StringComparison.OrdinalIgnoreCase))
-                    return true;
-
                 string text = null;
                 try { text = result?.GetValue<string>(); } catch { /* ignore */ }
                 if (string.IsNullOrWhiteSpace(text))
                 {
                     try { text = result?.ToString(); } catch { /* ignore */ }
                 }
-                if (string.IsNullOrWhiteSpace(text)) return false;
-
-                if (text.IndexOf("\"specialistHandoffProposed\":true", StringComparison.OrdinalIgnoreCase) >= 0)
-                    return true;
-                if (text.IndexOf("\"alreadyReturned\":true", StringComparison.OrdinalIgnoreCase) >= 0)
-                    return true;
-                if (text.IndexOf("\"proposed\":true", StringComparison.OrdinalIgnoreCase) >= 0
-                    && (text.IndexOf("Hand-off card", StringComparison.OrdinalIgnoreCase) >= 0
-                        || text.IndexOf("Return-to-caller", StringComparison.OrdinalIgnoreCase) >= 0
-                        || text.IndexOf("STOP this turn", StringComparison.OrdinalIgnoreCase) >= 0))
-                    return true;
-                if (text.IndexOf("REQUIRED: Hand-off card", StringComparison.OrdinalIgnoreCase) >= 0)
-                    return true;
-                return false;
+                return AgentToolTurnBoundary.ShouldStop(toolName, text);
             }
 
             private static void PruneHistory(ChatHistory? history, int tokenBudget)

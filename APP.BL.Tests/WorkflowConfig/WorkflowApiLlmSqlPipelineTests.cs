@@ -185,7 +185,7 @@ public class WorkflowApiLlmSqlPipelineTests
             JObject.Parse("{workflowOwnedNext:true,agentPlanFinished:true}"), commands));
         Assert.False(WorkflowConfigPlanPlugin.ShouldContinueWorkflowAfterScaffold(
             JObject.Parse("{specialistHandoffProposed:true}"), commands));
-        Assert.False(WorkflowConfigPlanPlugin.ShouldContinueWorkflowAfterScaffold(
+        Assert.True(WorkflowConfigPlanPlugin.ShouldContinueWorkflowAfterScaffold(
             JObject.Parse("{workflowOwnedNext:true}"), new[] { Command(1, 200), Command(2, 71) }));
     }
 }

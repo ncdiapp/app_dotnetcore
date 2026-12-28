@@ -174,6 +174,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 var commands = (dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
                 var issues = WorkflowValidator.Validate(commands, ResolveExternalCommands);
+                var activePlan = WorkflowBuildApproval.Load(context);
+                if (activePlan?.ScaffoldWorkflowTransactionId == tid)
+                    issues.AddRange(WorkflowPeerTransactionPlan.Validate(activePlan, commands, ResolveExternalCommands));
                 if (expectedChildWorkflowTransactionId.HasValue || expectedChildInputFieldId.HasValue || expectedLoopKeyField != null)
                 {
                     var intentErrors = WorkflowLoopChildContract.Verify(commands, expectedChildWorkflowTransactionId ?? 0,

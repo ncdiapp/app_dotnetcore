@@ -140,6 +140,15 @@ namespace App.BL.AIAgent.GenericAgent
                 var detail = AppGenericAgentSessionBL.LoadBySessionKey(
                     context.ChatSessionKey.Trim(), skill, context.UserId, context.DataSourceId);
                 var plan = AgentPlanBL.TryFindLatest(detail?.Messages);
+                var repairedPeerPlan = isWorkflow
+                    ? WorkflowConfig.WorkflowPeerTransactionPlan.RepairMissingTransactionStep(plan, detail?.Messages) : null;
+                if (repairedPeerPlan != null)
+                {
+                    plan = repairedPeerPlan;
+                    await EmitAndPersistAsync(context, skill, plan,
+                        "Restored the requested Master-Detail transaction prerequisite. Continue on the same parent Workflow; its existing shell is preserved.")
+                        .ConfigureAwait(false);
+                }
                 if (isWorkflow && AgentCapabilityRoutingBL.NormalizeWorkflowIntegrationSteps(plan))
                     await EmitAndPersistAsync(context, skill, plan,
                         "Workflow performs API/Import configuration in this chat; other specialist branches remain available.")

@@ -1403,13 +1403,13 @@ namespace App.BL.AIAgent.GenericAgent
             if (evidence == null) return "";
             var lines = new List<string>();
             if (!string.IsNullOrWhiteSpace(evidence.GoalVerbatim))
-                lines.Add("- " + TrimTo(OneLine(evidence.GoalVerbatim), 600));
+                lines.Add("- " + evidence.GoalVerbatim.Trim());
             if (evidence.UserRequestLines != null)
             {
                 foreach (var req in evidence.UserRequestLines)
                 {
                     if (string.IsNullOrWhiteSpace(req)) continue;
-                    var bullet = "- " + TrimTo(OneLine(req), 500);
+                    var bullet = "- " + req.Trim();
                     if (lines.Any(x => string.Equals(x, bullet, StringComparison.OrdinalIgnoreCase)))
                         continue;
                     lines.Add(bullet);
@@ -1417,7 +1417,7 @@ namespace App.BL.AIAgent.GenericAgent
                 }
             }
             if (lines.Count == 0 && !string.IsNullOrWhiteSpace(evidence.Goal))
-                lines.Add("- " + TrimTo(OneLine(evidence.Goal), 500));
+                lines.Add("- " + evidence.Goal.Trim());
             if (lines.Count == 0) return "";
 
             var sb = new StringBuilder();
@@ -1452,7 +1452,7 @@ namespace App.BL.AIAgent.GenericAgent
 
             var sb = new StringBuilder();
             sb.AppendLine("Goal:");
-            sb.AppendLine("- " + TrimTo(OneLine(userGoal), 500));
+            sb.AppendLine("- " + userGoal.Trim());
             if (evidence.UserRequestLines != null)
             {
                 foreach (var req in evidence.UserRequestLines.Skip(1).Take(3))
@@ -1576,7 +1576,7 @@ namespace App.BL.AIAgent.GenericAgent
         private static void AddUserRequestLine(ChatEvidence ev, string trimmedUser)
         {
             if (ev == null || string.IsNullOrWhiteSpace(trimmedUser)) return;
-            var line = TrimTo(OneLine(trimmedUser), 450);
+            var line = trimmedUser.Trim();
             if (ev.UserRequestLines.Any(x => string.Equals(x, line, StringComparison.OrdinalIgnoreCase)))
                 return;
             ev.UserRequestLines.Add(line);

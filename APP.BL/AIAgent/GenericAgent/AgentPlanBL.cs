@@ -232,7 +232,10 @@ namespace App.BL.AIAgent.GenericAgent
                 && (hay.IndexOf("based on", StringComparison.Ordinal) >= 0
                     || hay.IndexOf("created on", StringComparison.Ordinal) >= 0
                     || hay.IndexOf("built on", StringComparison.Ordinal) >= 0);
-            return mentionsMasterDetail && mentionsTxOnTable;
+            // Also covers "create a master detail transaction ... use table X as root unit".
+            return mentionsMasterDetail && (mentionsTxOnTable
+                || (hay.IndexOf("transaction", StringComparison.Ordinal) >= 0
+                    && hay.IndexOf("table", StringComparison.Ordinal) >= 0));
         }
 
         /// <summary>
@@ -1014,8 +1017,7 @@ namespace App.BL.AIAgent.GenericAgent
                     chatSessionKey.Trim(), sk, userId, dataSourceId);
                 var plan = TryFindLatest(detail?.Messages);
                 if (plan == null) return false;
-                return string.Equals(plan.TemplateKey, TemplateWorkflowOwnedLiveImport, StringComparison.OrdinalIgnoreCase)
-                       || string.Equals(plan.TemplateKey, TemplateWorkflowApiListLoopDetail, StringComparison.OrdinalIgnoreCase);
+                return IsWorkflowTrunkPlan(plan);
             }
             catch
             {
@@ -1347,6 +1349,10 @@ namespace App.BL.AIAgent.GenericAgent
         public static bool IsScaffoldStep(AgentPlanStep s)
         {
             if (s == null) return false;
+            // Fill/repair instructions may mention placeholders without creating a new shell.
+            var title = (s.Title ?? "").Trim().ToLowerInvariant();
+            if (Regex.IsMatch(title, @"^(configure|fill|bind|validate|publish|repair|attach)\b")
+                && !Regex.IsMatch(title, @"\b(scaffold|shell)\b")) return false;
             var hay = ((s.Title ?? "") + " " + (s.Detail ?? "") + " " + (s.DoneWhen ?? "")).ToLowerInvariant();
             // "Bind settings on scaffolded tasks" is fill work, not a request to create the shell.
             return Regex.IsMatch(hay, @"\bscaffold\b")
@@ -2041,14 +2047,11 @@ namespace App.BL.AIAgent.GenericAgent
             var hasChildCall =
                 hay.IndexOf("child workflow", StringComparison.Ordinal) >= 0
                 || hay.IndexOf("call child", StringComparison.Ordinal) >= 0
-                || hay.IndexOf("attach_external", StringComparison.Ordinal) >= 0
-                || hay.IndexOf("attach external", StringComparison.Ordinal) >= 0
                 || hay.IndexOf("external workflow", StringComparison.Ordinal) >= 0
-                || (hay.IndexOf("call", StringComparison.Ordinal) >= 0
-                    && hay.IndexOf("workflow", StringComparison.Ordinal) >= 0
-                    && (hay.IndexOf("existing", StringComparison.Ordinal) >= 0
-                        || Regex.IsMatch(hay, @"\bworkflow\s+\d{2,}\b")
-                        || Regex.IsMatch(hay, @"\b\d{3,}\b")));
+                // attach_external also calls ordinary transaction commands. A Workflow
+                // elsewhere in the request does not make that command a child Workflow.
+                || Regex.IsMatch(hay,
+                    @"\b(?:call|invoke|run|attach_external|attach\s+external)\s+(?:(?:the|an?|existing)\s+)*(?:workflow|automation)\b");
 
             if (!hasLoop || !hasChildCall) return false;
 

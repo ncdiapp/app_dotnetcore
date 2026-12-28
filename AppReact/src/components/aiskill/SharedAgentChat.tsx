@@ -1003,6 +1003,7 @@ const SharedAgentChat: React.FC<Props> = ({
     const pendingPlanRef = useRef<PlanEvent | null>(null);
     const pendingSchemaRef = useRef<SchemaConfirmEventDto | null>(null);
     const pendingScaffoldFillRef = useRef<string | null>(null);
+    const pendingBuilderTransactionRef = useRef<{ transactionId: number; name: string } | null>(null);
     const mountedRef = useRef(true);
     const turnActivitiesRef = useRef<TurnActivity[]>([]);
     const skillKeyRef = useRef(skillKey);
@@ -1395,6 +1396,13 @@ const SharedAgentChat: React.FC<Props> = ({
                     }];
                 });
             };
+            if (s.Type === 'builder_transaction_ready' && skillKeyRef.current === 'app-builder' && s.IsSuccess) {
+                try {
+                    const target = JSON.parse(s.Details || '{}');
+                    if (Number(target.transactionId) > 0) pendingBuilderTransactionRef.current = target;
+                } catch { /* invalid completion event must not navigate */ }
+                return;
+            }
             if (s.Type === 'workflow_scaffold_ready') {
                 pendingScaffoldFillRef.current = String(s.Details || '').trim();
                 return;
@@ -2096,6 +2104,20 @@ const SharedAgentChat: React.FC<Props> = ({
             isRunningRef.current = false;
             onConversationChangedRef.current?.();
             try { onRunCompleteRef.current?.(); } catch { /* ignore */ }
+            const completedTransaction = pendingBuilderTransactionRef.current;
+            pendingBuilderTransactionRef.current = null;
+            if (!stopped && completedTransaction) {
+                window.setTimeout(() => {
+                    if (!mountedRef.current) return;
+                    addTabAndNavigate('application-form-builder', completedTransaction.name, {
+                        id: null,
+                        defaultSectionCode: 'TransactionCommandActionSetting',
+                        isCreateNewItem: false,
+                        transactionId: Number(completedTransaction.transactionId),
+                        modelName: completedTransaction.name,
+                    }, true);
+                }, 0);
+            }
             const scaffoldWorkflowId = pendingScaffoldFillRef.current;
             pendingScaffoldFillRef.current = null;
             if (!stopped && scaffoldWorkflowId && skillKeyRef.current === 'app-workflow-configurator') {
@@ -2109,6 +2131,7 @@ const SharedAgentChat: React.FC<Props> = ({
             }
         },
         onError: (m: string) => {
+            pendingBuilderTransactionRef.current = null;
             pendingScaffoldFillRef.current = null;
             isRunningRef.current = false;
             pendingAskUserRef.current = null;
@@ -2579,7 +2602,10 @@ const SharedAgentChat: React.FC<Props> = ({
                         // as UserMessage. Re-sending the multi-KB Returned-from blob as the active
                         // turn (plus conflicting FilePath rules) often stalls forever on Reasoning.
                         const historyBase = dedupedMsgs.slice(0, handoffSeedIdx + 1);
-                        const userMessage = PLATFORM_TRUNK_RESUME_MESSAGE;
+                        const userMessage = skillKeyRef.current === WORKFLOW_CONFIG_SKILL_KEY
+                            ? PLATFORM_TRUNK_RESUME_MESSAGE
+                            : '[platform_continue] Continue this specialist branch using the complete original request and known outcomes in this chat. '
+                                + 'Finish and verify every requested configuration. Return to the caller only after the branch is complete.';
                         queueMicrotask(() => {
                             if (cancelled) return;
                             autoRunPendingUserRef.current = false;

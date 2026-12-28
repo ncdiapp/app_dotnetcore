@@ -90,6 +90,9 @@ namespace App.BL.AIAgent.GenericAgent
             Kernel kernel,
             CancellationToken ct)
         {
+            if (WorkflowConfig.WorkflowPeerTransactionPlan.Matches(userMessage, chatHistory)
+                && !LooksExplicitMultiWorkflow(userMessage, chatHistory))
+                return WorkflowConfig.WorkflowPeerTransactionPlan.Build(userMessage + "\n" + RecentPlain(chatHistory, 6));
             var forms = HasFormsSignal(userMessage, chatHistory);
             var listLoop = AgentPlanBL.LooksApiListLoopDetail(userMessage, chatHistory);
             var loopChild = AgentPlanBL.LooksLoopCallChildWorkflow(userMessage, chatHistory);

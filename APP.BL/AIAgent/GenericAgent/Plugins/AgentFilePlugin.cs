@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using APP.Components.EntityDto;
 using APP.Framework.Plugin;
 using Newtonsoft.Json;
 
@@ -99,7 +100,18 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         }));
                     }
 
-                    var kb = GenericAgentFileBL.ReadText(context.ChatSessionKey, path, context.CompanyId, context.SkillKey);
+                    GenericAgentFileContentDto kb;
+                    try
+                    {
+                        kb = GenericAgentFileBL.ReadText(context.ChatSessionKey, path, context.CompanyId, context.SkillKey);
+                    }
+                    catch (Exception ex) when (BuilderCommandCapabilities.Applies(context.SkillKey)
+                        && (ex is FileNotFoundException || ex is DirectoryNotFoundException))
+                    {
+                        // App Builder uses the same operation rules; its own starter need not duplicate this KB.
+                        kb = GenericAgentFileBL.ReadDefaultSourceText(AgentCommandsKbSessionStore.SharedConfiguratorSkillKey,
+                            AgentCommandsKbSessionStore.KbFileName, context.CompanyId);
+                    }
                     if (AgentCommandsKbSessionStore.IsUsableKbContent(kb?.Content))
                         AgentCommandsKbSessionStore.MarkLoaded(context.ChatSessionKey);
                     return Task.FromResult(JsonConvert.SerializeObject(kb));

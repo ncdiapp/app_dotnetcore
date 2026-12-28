@@ -11,6 +11,34 @@ namespace APP.BL.Tests.WorkflowConfig;
 
 public class TableUpsertSqlFromJsonArrayTests
 {
+    [Fact]
+    public void Transaction_command_type_gate_accepts_upsert_and_options_preserve_field_bindings()
+    {
+        // UpsertCommand checks this gate before parsing options, including in dry-run mode.
+        var allowed = (HashSet<int>)typeof(FormConfigCommandDataTransferService)
+            .GetField("AllowedCommandActionTypes", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .GetValue(null)!;
+        Assert.Contains(89, allowed);
+        Assert.DoesNotContain(1, allowed);
+        Assert.DoesNotContain(90, allowed);
+        var command = new AppProjectWorkFlowActionExDto { CommandTransactionId = 2257, ActionType = 89 };
+        var options = JObject.Parse("""
+            {"tableUpsertSql":{"tableNameInput":{"source":"field","fieldId":207},
+              "jsonArrayInput":{"source":"field","fieldId":206},"resultFieldId":198}}
+            """);
+        Assert.Null(FormConfigCommandDataTransferService.ApplyCommandOptions(command, options));
+        var saved = JsonConvert.DeserializeObject<AppProjectWorkFlowActionExDto>(JsonConvert.SerializeObject(command))!;
+        Assert.Equal(2257, saved.CommandTransactionId);
+        Assert.Equal(89, saved.ActionType);
+        Assert.Equal("field", saved.ActionAttribute.TableUpsertSql.TableNameInput.Source);
+        Assert.Equal(207, saved.ActionAttribute.TableUpsertSql.TableNameInput.FieldId);
+        Assert.Equal("field", saved.ActionAttribute.TableUpsertSql.JsonArrayInput.Source);
+        Assert.Equal(206, saved.ActionAttribute.TableUpsertSql.JsonArrayInput.FieldId);
+        Assert.Equal(198, saved.ActionAttribute.TableUpsertSql.ResultFieldId);
+        command.ActionType = 88;
+        Assert.Contains("require", FormConfigCommandDataTransferService.ApplyCommandOptions(command, options));
+    }
+
     private static TableUpsertColumn Column(string name, string type = "nvarchar", bool key = false, bool nullable = true,
         int length = -1, int precision = 38, int scale = 8, bool identity = false, bool readOnly = false)
         => new(name, type, length, precision, scale, nullable, identity, readOnly, key ? 1 : 0, false, null);

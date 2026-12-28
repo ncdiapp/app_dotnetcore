@@ -121,6 +121,11 @@ ORDER BY IsLibraryTool, ToolRegisterId",
             // Agent-owned tools come first (IsLibraryTool=0); dedup by ToolName — agent wins on collision.
             var rows = MapAll(dt);
 
+            // Built-in App Builder owns transaction operations as well as the initial hierarchy.
+            // Resolve from active library registrations so execution and handoff inventory agree.
+            if (App.BL.AIAgent.GenericAgent.BuilderCommandCapabilities.Applies(skillKey))
+                rows.AddRange(App.BL.AIAgent.GenericAgent.BuilderCommandCapabilities.Select(GetAllActiveLibraryTools(fixture)));
+
             // Drop library tools this agent has excluded. Library rows carry the LibraryKey in SkillKey
             // (agent-owned rows carry the agent key, which is never a library key in practice).
             var excluded = AppAgentToolExclusionBL.GetBySkillKey(skillKey, fixture);

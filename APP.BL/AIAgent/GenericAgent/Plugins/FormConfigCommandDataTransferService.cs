@@ -26,7 +26,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         static readonly HashSet<int> AllowedCommandActionTypes = new HashSet<int>
         {
             38, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 53, 54, 57, 59,
-            60, 61, 62, 63, 66, 67, 68, 71, 72, 73, 74, 76, 77, 81, 82, 87, 88, 200, 205
+            60, 61, 62, 63, 66, 67, 68, 71, 72, 73, 74, 76, 77, 81, 82, 87, 88,
+            WorkflowContractCatalog.TableUpsertSqlActionType, 200, 205
         };
 
         public static string GetCommands(int transactionId)
