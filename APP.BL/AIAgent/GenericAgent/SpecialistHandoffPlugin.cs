@@ -37,7 +37,8 @@ namespace App.BL.AIAgent.GenericAgent
             string reason,
             string seedGoal = null,
             bool returnToCaller = false,
-            AgentToolContext context = null)
+            AgentToolContext context = null,
+            string requiredToolName = null)
         {
             if (BackgroundAgentExecution.Current != null)
                 return await BackgroundAgentExecution.Current.HandoffAsync(targetSkillKey,
@@ -82,8 +83,9 @@ namespace App.BL.AIAgent.GenericAgent
                         "Summarize outcomes and wait, or propose a Specialist for a clear next trunk step.");
 
                 // Import Setting leaf must finish sample→mapping→staging before Return to Workflow/caller.
-                if (string.Equals(callerSkill, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                if ((string.Equals(callerSkill, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
                     || ImportConfigConstants.IsImportConfigKey(callerSkill))
+                    && !AgentCapabilityRoutingBL.IsPrerequisiteBranch(context))
                 {
                     var gate = TryRefuseImportReturnBeforeSettingReady(context, seedGoal, reason);
                     if (gate != null) return gate;
@@ -112,6 +114,21 @@ namespace App.BL.AIAgent.GenericAgent
                 && string.Equals(callerSkill, targetSkillKey, StringComparison.OrdinalIgnoreCase))
                 return ApiJsonFail("Cannot hand off to the same Specialist that is already running.");
 
+            // A genuine missing prerequisite is different from opening an unrelated later branch.
+            // Verify both inventories before relaxing completion/bind gates; approvals and shell-first remain.
+            var prerequisiteRecovery = !string.IsNullOrWhiteSpace(requiredToolName);
+            if (prerequisiteRecovery)
+            {
+                var targetTools = context?.DataSourceId > 0
+                    ? App.BL.TenantBusiness.AppAgentToolRegisterBL.GetBySkillKeyWithLibraries(targetSkillKey, context.DataSourceId)
+                    : App.BL.TenantBusiness.AppAgentToolRegisterBL.GetBySkillKeyWithLibraries(targetSkillKey);
+                var capabilityError = AgentCapabilityRoutingBL.ValidateMissingCapability(requiredToolName,
+                    context?.AvailableToolNames, targetTools?.Select(t => t.ToolName));
+                if (capabilityError != null) return ApiJsonFail(capabilityError);
+                seedGoal = "PREREQUISITE_RECOVERY: perform only the missing capability '" + requiredToolName.Trim()
+                    + "', then returnToCaller so the unfinished caller resumes. Do not claim the whole trunk is complete.\n" + seedGoal;
+            }
+
             // Shell-first: no leaf Specialist (API / Import / Forms / Search) until scaffold is done.
             if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
             {
@@ -120,7 +137,7 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             // REST Import tasks already bound → API Provider usually unnecessary (Reuse Import Setting).
-            if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+            if (!prerequisiteRecovery && string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
                 && (string.Equals(targetSkillKey, ApiProviderConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
                     || ApiProviderConfigConstants.IsApiProviderConfigKey(targetSkillKey)))
             {
@@ -129,7 +146,7 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             // Live-import trunk: Workflow must have an Import-type task before Import Setting branch.
-            if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+            if (!prerequisiteRecovery && string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(targetSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
             {
                 var gate = TryRefuseWorkflowToImportWithoutImportTask(context);
@@ -143,7 +160,7 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             // Live-import: bind setting + FilePath (+ Iteration/detail) before UI leaves.
-            if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+            if (!prerequisiteRecovery && string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
                 && (string.Equals(targetSkillKey, "app-builder", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(targetSkillKey, "app-search-view-config", StringComparison.OrdinalIgnoreCase)))
             {
@@ -152,7 +169,7 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             // Any Workflow → Specialist: refuse empty re-handoff when that branch already completed on the plan.
-            if (string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+            if (!prerequisiteRecovery && string.Equals(callerSkill, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(targetSkillKey)
                 && !string.Equals(targetSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
             {
@@ -173,8 +190,10 @@ namespace App.BL.AIAgent.GenericAgent
             var fullReason = reason;
             if (!string.IsNullOrWhiteSpace(seedGoal))
                 fullReason = reason + " | Goal: " + (seedGoal.Length > 400 ? seedGoal.Substring(0, 400) : seedGoal);
+            if (prerequisiteRecovery)
+                fullReason = AgentCapabilityRoutingBL.PrerequisiteReasonPrefix + requiredToolName.Trim() + ": " + fullReason;
 
-            // Workflow cannot do Import Setting / App Builder work in-chat — Stay must be Cancel, not "continue here".
+            // An explicit hand-off for a missing capability requires the target specialist.
             var stayAsCancel = IsRequiredSpecialistHandoff(callerSkill, agent.SkillKey);
 
             var payload = new JObject
@@ -241,7 +260,7 @@ namespace App.BL.AIAgent.GenericAgent
                     return true;
             }
 
-            // Workflow trunk → leaf specialists that own provider/API/import/forms/search tools.
+            // Workflow normally configures API/Import locally; an explicit prerequisite hand-off is still required work.
             if (string.Equals(caller, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase))
             {
                 if (string.Equals(target, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
@@ -1300,7 +1319,9 @@ namespace App.BL.AIAgent.GenericAgent
             {
                 var m = messages[i];
                 if (m == null) continue;
+                if (m.Value<bool?>("prerequisiteRecovery") == true) continue;
                 var c = (m.Value<string>("content") ?? "").Trim();
+                if (AgentCapabilityRoutingBL.IsPrerequisiteReturnStamp(c)) continue;
                 if (c.Length == 0) continue;
                 var lower = c.ToLowerInvariant();
                 var idx = lower.IndexOf("returned from", StringComparison.Ordinal);

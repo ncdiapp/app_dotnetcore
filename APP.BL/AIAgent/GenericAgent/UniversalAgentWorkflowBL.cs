@@ -285,10 +285,15 @@ namespace App.BL.AIAgent.GenericAgent
             var transferBlock = IsConfigSpecialistSkill(agent.SkillKey)
                 ? null
                 : BuildTransferredDataInstructions(copied, sourceKey);
-            var branchBlock = BuildSpecialistBranchHandoffInstructions(agent.SkillKey);
+            var prerequisiteRecovery = AgentCapabilityRoutingBL.IsPrerequisiteReason(reason);
+            var branchBlock = prerequisiteRecovery ? "" : BuildSpecialistBranchHandoffInstructions(agent.SkillKey);
+            if (prerequisiteRecovery)
+                branchBlock += "\n\nPREREQUISITE RECOVERY ONLY: " + reason
+                    + "\nComplete only this missing capability, then returnToCaller. The caller's original step is unfinished and must resume at the same plan pointer; do not complete a later planned branch.";
             // Mode/id from Workflow handoff reason/seedGoal only — not LLM summary (may cite leftover ids).
             // URL hints may also come from summary/user request text for Import CREATE resolve-by-URL.
-            var importModeStamp = BuildImportBranchModeStamp(agent.SkillKey, reason, summary);
+            var importModeStamp = prerequisiteRecovery ? new ImportBranchModeStamp()
+                : BuildImportBranchModeStamp(agent.SkillKey, reason, summary);
             if (!string.IsNullOrWhiteSpace(importModeStamp.TrustedModifySettingIdText)
                 && int.TryParse(importModeStamp.TrustedModifySettingIdText, out var modifySid)
                 && modifySid > 0)
@@ -339,6 +344,7 @@ namespace App.BL.AIAgent.GenericAgent
                     ["content"] = content,
                     ["sourceAgent"] = sourceAgentCode,
                     ["sourceSessionKey"] = sourceKey,
+                    ["prerequisiteRecovery"] = prerequisiteRecovery,
                     ["handoffSummary"] = summary.Trim()
                 });
             AppGenericAgentSessionBL.TryAutoTitle(targetSessionKey, agent.SkillKey, userId, content);
@@ -456,11 +462,14 @@ namespace App.BL.AIAgent.GenericAgent
 
             var evidence = LoadEvidence(identity, branchSessionKey, branchSkillKey);
             var originalBlock = BuildOriginalUserRequestBlock(evidence);
+            var branchDetail = AppGenericAgentSessionBL.LoadBySessionKey(branchSessionKey, branchSkillKey, userId, dsId);
+            var prerequisiteRecovery = AgentCapabilityRoutingBL.IsPrerequisiteBranch(branchDetail?.Messages);
 
             // Prefer editor-bound Workflow chat (wfId>0) so Return opens Workflow editor dock, not list Agent chat.
             var unboundCallerSession = callerSession;
-            TryRemapWorkflowCallerToEditorSession(
-                userId, dsId, ref callerSession, callerSkill, outcomes, evidence);
+            if (!prerequisiteRecovery)
+                TryRemapWorkflowCallerToEditorSession(
+                    userId, dsId, ref callerSession, callerSkill, outcomes, evidence);
 
             AgentPlan advancedPlan = null;
             try
@@ -474,9 +483,9 @@ namespace App.BL.AIAgent.GenericAgent
                         unboundCallerSession, callerSkill, userId, dsId);
                 }
                 var priorPlan = AgentPlanBL.TryFindLatest(callerDetail?.Messages);
-                advancedPlan = AgentPlanRuntimeBL.AdvanceAfterBranchReturn(priorPlan, branchSkillKey);
+                advancedPlan = AgentPlanRuntimeBL.AdvanceAfterBranchReturn(priorPlan, branchSkillKey, prerequisiteRecovery);
                 // Import Setting Return must not jump to Done while Import tasks still need bind/FilePath.
-                if (advancedPlan != null
+                if (!prerequisiteRecovery && advancedPlan != null
                     && string.Equals(branchSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
                 {
                     var wfForClamp = TryParseWorkflowIdFromSessionKey(callerSession);
@@ -499,7 +508,7 @@ namespace App.BL.AIAgent.GenericAgent
                     outcomes + " " + originalBlock + " " + (evidence?.Text ?? "") + " " + (evidence?.Goal ?? ""));
 
             var content = new StringBuilder();
-            content.AppendLine("Returned from " + branchLabel + " (branch complete).");
+            content.AppendLine("Returned from " + branchLabel + " " + (prerequisiteRecovery ? AgentCapabilityRoutingBL.PrerequisiteReturnStatus : "(branch complete)."));
             content.AppendLine();
             content.AppendLine("Branch outcomes:");
             content.AppendLine("- " + TrimTo(OneLine(outcomes), 800));
@@ -517,7 +526,7 @@ namespace App.BL.AIAgent.GenericAgent
                 content.AppendLine(remaining);
                 content.AppendLine();
             }
-            if (string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+            if (!prerequisiteRecovery && string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(branchSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
             {
                 var bindNote = TryAutoBindImportSettingOnWorkflowReturn(
@@ -563,7 +572,11 @@ namespace App.BL.AIAgent.GenericAgent
                 }
                 content.AppendLine();
             }
-            if (string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
+            if (prerequisiteRecovery)
+            {
+                content.AppendLine("Resume the SAME caller step and sub-step using the prerequisite outcomes. The caller's original work is unfinished. Do not skip to a later branch or mark the whole step complete.");
+            }
+            else if (string.Equals(callerSkill, WorkflowConfigConstants.SkillKey, StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(branchSkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase))
             {
                 // Any non-Import specialist return: follow remaining plan via Runtime — never re-open same branch.
@@ -608,6 +621,7 @@ namespace App.BL.AIAgent.GenericAgent
                         : branchSkillKey,
                     ["sourceSessionKey"] = branchSessionKey,
                     ["branchReturn"] = true,
+                    ["prerequisiteRecovery"] = prerequisiteRecovery,
                     // Frontend + SharedAgentEngine: force a trunk turn (do not wait for typed CONTINUE).
                     ["platformContinue"] = true,
                     ["platformContinueNonce"] = Guid.NewGuid().ToString("N"),

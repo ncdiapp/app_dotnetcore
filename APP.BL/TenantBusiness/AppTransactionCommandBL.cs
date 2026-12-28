@@ -2076,6 +2076,12 @@ namespace App.BL
 
         public static void ExecuteCommand_CallApiOperation(OperationCallResult<TransactionCommandActionResultDto> toReturn, AppProjectWorkFlowActionExDto actionDto)
         {
+            if (actionDto.DataTransferSettingId.GetValueOrDefault() <= 0)
+            {
+                toReturn.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "CallApiOperation_BindingMissing",
+                    ValidationItemType.Error, "Call API task is not configured: a saved Data Transfer/API binding is required."));
+                return;
+            }
             if (actionDto.DataTransferSettingId.HasValue)
             {
 
@@ -5197,6 +5203,12 @@ namespace App.BL
 
 
             var dictUpdaetDataFiledIdValue = new Dictionary<int, object>();
+            if (string.IsNullOrWhiteSpace(action.NotificationMessage))
+            {
+                toReturn.ValidationResult.Items.Add(new ValidationItem(typeof(AppMasterDetailDto), "ExecuteSql_ConfigurationMissing",
+                    ValidationItemType.Error, "Execute SQL task is not configured: SQL text or a generated-SQL field token is required."));
+                return dictUpdaetDataFiledIdValue;
+            }
 
             //  
             if (!string.IsNullOrWhiteSpace(action.NotificationMessage))

@@ -20,7 +20,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public const int SchemaVersion = 1;
 
         /// <summary>Bump when the catalog changes so the Agent / UI / tests see a new revision.</summary>
-        public const string ContractRevision = "wf-contract-12";
+        public const string ContractRevision = "wf-contract-13";
 
         public const int CallAiAgentActionType = 87;
         public const int PromptAiLlmActionType = 88;
@@ -75,7 +75,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 "Updates supplied fields, inserts missing keys. Missing fields preserve existing values; explicit null clears. Physical PK required. Save persists output; Execute SQL runs it.",
                 "ActionAttribute.TableUpsertSql"),
             T(42, "Execute SQL Statement", "data",
-                "SQL text is read from the command's NotificationMessage column (NOT ActionAttribute.SqlStatement). Scalar result can be assigned via AssignSqlResultToFiledId.",
+                "SQL text is read from the command's NotificationMessage column (NOT ActionAttribute.SqlStatement). To execute generated SQL held in a field, set NotificationMessage to [GlobalTF_ID_DbName] alone; the executor unwraps that field value as SQL. SELECT 1 and comments are not a generated-SQL binding. Scalar result can be assigned via AssignSqlResultToFiledId.",
                 "NotificationMessage", "ActionAttribute.AssignSqlResultToFiledId"),
             T(43, "Execute Data Transfer", "data",
                 "Requires DataTransferSettingId. Runs a Data Transfer setting by itself (typical: Data Model ↔ Data Model). " +
@@ -101,7 +101,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             T(59, "Call API Operation", "api",
                 "One Workflow task: calls a Provider API Operation and maps request/response through the Data Transfer setting bound on this command (DataTransferSettingId). " +
                 "Creating/editing that setting (upsert_data_transfer) is configuring THIS Call API task, not a separate Workflow step and not Type 43. " +
-                "Read back the binding after saving. HTTP 200 is not business success.",
+                "Whole-response JSON -> current Workflow Description: use type-4 setting owned by this Workflow, response isBlankTargetField=true,jsonPropertyPathName='$',targetFieldId=Description; disable autoCompleteResponseMappings. Request path Name='Path Parameter - entityId' maps from the input field. " +
+                "Approved shell phase may save an unbound type-59 placeholder; configure it during fill. Never replace it with Composition. Read back the binding after saving. HTTP 200 is not business success.",
                 "DataTransferSettingId", "ActionAttribute.IsLogApiResponse"),
             T(40, "Call Plugin Web API", "api", "Calls a registered plugin web API, not a generic Provider API.",
                 "ActionAttribute.WebApiMethodName", "ActionAttribute.PathParamMappingList", "ActionAttribute.QueryParamMappingList"),
@@ -186,6 +187,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             ("workflow_list_workflows", "implemented", "List Workflow Automation definitions."),
             ("workflow_get_tasks_hierarchy", "implemented", "Full task tree, edges, parameters of one Workflow."),
             ("workflow_validate", "implemented", "Structural / binding validation of one saved Workflow."),
+            ("workflow_find_prompt_skills", "implemented", "Find real saved Skill IDs and prompt tokens."),
+            ("workflow_verify_api_llm_sql_pipeline", "implemented", "Verify saved API JSON, Skill/field and generated SQL bindings; no execution."),
             ("workflow_get_where_used_by_other_workflows", "implemented", "Other Workflows that reference this Workflow via external edges."),
             ("workflow_plan_configuration", "implemented", "Immutable plan ops (create/add/attach/remove/params/menu/…). Writes nothing."),
             ("workflow_save_as", "implemented", "Copy a saved Workflow to a new name (platform confirm)."),
@@ -447,43 +450,26 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
         private static readonly string[] Traps =
         {
-            "Execute SQL (42) reads NotificationMessage; the legacy builder wrote ActionAttribute.SqlStatement, so such tasks run with empty SQL.",
-            "Call API (59) needs DataTransferSettingId: that setting is the API payload/response mapping for the same task. Execute Data Transfer (43) is a different task type (run a setting alone, often DM↔DM). Do not add Type 43 after Type 59 for the same API import. Read bindings back after any save.",
-            "Import Rest (71) = LIVE ApiTableImportSetting. Bind RestApiDbImportSettingId; map query/path to field id or -1 (Iteration KEY). List-then-loop-detail: GetAll+GetOne ⇒ Type71 list → Iteration KEY → Type71 detail {\"param\":-1}. FORBIDDEN: lone GetDetail, Iteration off, param Not mapped, abandoning list Import after sync error.",
-            "API paths: A=Call API 59 on Form; B=ApiTableImport+71; C=JSON 66/76. Read importPaths; ask_user when ambiguous. List+detail also needs ask_user ONE PATH B BUILD PLAN (Path A/B alone is not enough).",
-            "NEVER FinalResponse 'please confirm below' without ask_user in the SAME turn. After Path A/B: list+detail/parameterized Path B → ONE PATH B BUILD PLAN once then tools; else call next tools. Pause only via ask_user(single_choice).",
-            "Path A: Workflow Iteration Composition (IsBatchCommand + DataSet/Search KEY) → attach_external peer Composition containing Call API 59 + Save 49. Set BatchLoopKeyMapToTransFieldId on that peer. Prefer the Composition wrapper to leaf-only attachment. Iteration requires an enabled KEY source.",
-            "Iteration config convenience: workflow_config_one_task optionsJson.iteration={enabled:true, sourceType:'dataset', dataSetId, keyFieldName} (or search/childUnit). Peer KEY: batchLoopKeyMapToFieldId on the attach_external peer commandId. Prefer these over raw IsBatchCommand / BatchCommand* actionAttribute fields.",
-            "'Execute a transaction command (master detail transaction created based on the table X)' / 'command on the Data Model for table X' = a PEER Transaction, NOT add_task on the Workflow: " +
-            "(1) get_existing_transactions for a Transaction whose root unit is table X; if none, propose_specialist_handoff(app-builder) to create_hierarchy_from_tables(masterTableName=X) with the loop KEY column (e.g. EntityId) as the root PK; " +
-            "(2) upsert_command(transactionId=<peer TX>, actionType=42, notificationMessage=<peer field sqlToken, e.g. [TF_123_QueryInsertData]>) — never {{Column}}; " +
-            "(3) workflow_plan attach_external {transaction:<peer TX>, task:<command id>, parent:<Iteration Composition>}; " +
-            "(4) leave batchLoopKeyMapToFieldId empty or = peer root PK so each Iteration KEY loads that record.",
-            "Iteration SQL given by the user (e.g. 'use a new dataset with this query: SELECT ...'): upsert_dataset CREATE with exactly that SQL, then get_dataset_columns, then iteration with the NEW dataSetId. Do NOT list_available_datasets to reuse a similar DataSet, and do NOT propose an API / Import Setting / list Import for a plain table loop.",
-            "Reusing an existing Iteration task is incomplete while its DataSet is an empty stub (no Data Source/SQL). workflow_validate reports BATCH_DATASET_UNUSABLE; workflow_get_one_task_config returns iterationWarnings. Fix with upsert_dataset + get_dataset_columns, then rebind iteration — do not claim done after attach_task alone.",
-            "Path A peer Form must be the business destination (e.g. Material Product via propose_schema FULL response / create_hierarchy_from_tables / existing business TX). " +
-            "FORBIDDEN: EntityInfo_* List/Edit from create_transaction_from_table + create_list_edit_form — attach_external, upsert_data_transfer, and Call API/Composition commands on those scaffolds hard-fail (PEER_DM_ENTITYINFO_STUB). Browse/nav only.",
-            "Call API Data Transfer (type 4): request rows need Name='Path Parameter - {name}' or 'Query Parameter - {name}' + sourceFieldId. " +
-            "After Publish dump-JSON: jsonPropertyPathName='$' (whole body) or an object/array AbsolutePath → ONE text/memo targetFieldId, Name empty, autoCompleteResponseMappings=false. " +
-            "Field-by-field After Publish still expects Level-1 coverage (autoComplete TabFieldValues.* / CALL_API_RESPONSE_MAPPING_INCOMPLETE). " +
-            "Pipeline Call API→Prompt AI LLM(88)→Execute SQL(42): API JSON field → LLM result field → Execute SQL [GlobalTF_{resultFieldId}_…]; do not point Execute SQL at Description unless that is the LLM result field.",
-            "New Workflow/Form commands default both logging flags: IsLogCommandStartEnd=true and IsLogErrorDetails=true.",
-            "Composition order is ChildActionList.Sort, not ActionFlowOrder.",
-            "Edges with empty CommandDisplay are skipped by the executor.",
-            "A Command defined in the workflow but not referenced by any reachable Composition never runs (orphan); do not describe it as a child of the root.",
-            "Configuration writes are ONLY workflow_plan_configuration then workflow_apply_configuration_plan. The plan is immutable and bound to planRef, planHash, the user and the Workflow revision; the platform asks the user once at apply time. Never pass or claim a confirmed flag, and never say a change was made before workflow_apply_configuration_plan returned applied=true.",
-            "A plan can create types 200,42,49,50,205,44,45,43,59,71,66,76,87,88,89. Type89 requires tableUpsertSql (tableNameInput,jsonArrayInput,resultFieldId), generates SQL only. Type88 requires llmPrompt (promptTemplate,resultFieldId). Type87 requires aiAgent settings (entryAgentSkillKey,promptTemplate). Composition (200) and Execute SQL (42) get SQL from the plan; 43/59 need an EXISTING dataTransferSettingId. Shell-first: 71 may omit restApiDbImportSettingId at add_task (bind later after ApiTableImportSetting exists); 66/76 may omit jsonImportSettingId at add_task (bind later after Import Setting creates from a real sample) and optional filePath. Prefer create_workflow + full task tree (types/names) first, then fill dependent settings in later plan steps. Other defaults are finished with workflow_config_one_task. Parameters: add_param / set_param / remove_param as before. workflow_save_as copies a saved Workflow. create_workflow as first plan op creates a new Workflow under one confirmation.",
-            "attach_external {transaction, task} runs a command of ANOTHER Transaction (the command must exist there); it runs in a new-record context with an empty record key. detach_external only removes the edge. reorder is not supported on a parent that has external edges.",
-            "remove_task permanently deletes the command. Plans refuse it while another Workflow runs the command through an external Transaction edge (workflow_get_where_used_by_other_workflows shows them) or when that check cannot run; Scheduler tasks and menus are not checked. Prefer detach unless the user asked to delete.",
-            "Iteration dual path: (1) PREFERRED shell — IsBatchCommand on Workflow Composition; DataSet/Search yields KEYs; each tick keeps Workflow form context and passes KEY as TransactionRId to External children (BatchCommandIterationRecordKey). Style/Product commands must NOT query the whole KEY list. (2) LEGACY peer-DM — IsBatchCommand on Style/Product Composition still reloads that DM by KEY then runs internal children (unchanged).",
-            "Prefer Workflow shell Iteration + attach_external peer commands. Peer-DM Iteration remains valid.",
-            "Loop table rows then call an existing child Workflow: create a NEW parent Workflow Composition; " +
-            "enable Iteration (optionsJson.iteration={enabled:true,sourceType:'dataset',dataSetId,keyFieldName}) on a DataSet that SELECTs the KEY column from the user table (e.g. EntityID FROM PLM_GetAllEntityList___All) — " +
-            "NEVER leave Iteration off and NEVER use the auto stub DataSet that only lists AppWorkflowAutomation. " +
-            "attach_external {transaction:<childWorkflowTxId>, task:<child root Composition command id>}; " +
-            "set batchLoopKeyMapToFieldId to the child Workflow Level-1 input field (e.g. EntityId); continueOnError/IsGoToNextCommandWithError=true to skip failures; enable command start/end + error logging. " +
-            "Do NOT copy Call API/LLM/Execute tasks into the parent — those stay inside the child Workflow. Parent tree should show Iteration Composition → External: <child Composition> only.",
-            "Run state, retries, durable queues and triggers beyond Windows Scheduler Create Task do not exist yet; do not promise them."
+            "Execute SQL (42) reads NotificationMessage, not ActionAttribute.SqlStatement. Generated SQL: use [GlobalTF_ID_DbName] alone; a comment or SELECT 1 is not a field binding.",
+            "Call API (59) uses one type-4 Data Transfer setting for request/response mapping. Type 43 runs a setting separately; do not add it after 59 for the same call. Read bindings back.",
+            "Import Rest (71) = LIVE ApiTableImportSetting; bind RestApiDbImportSettingId and query/path fields (-1=Iteration KEY). List-then-loop-detail requires Type71 list -> Iteration KEY -> Type71 detail, mapped parameters and an enabled loop. Fix list Import sync errors before continuing.",
+            "API paths: A=Call API 59 on Form; B=ApiTableImport+71; C=JSON 66/76. Read importPaths; ask_user if ambiguous. Parameterized/list+detail Path B needs ONE PATH B BUILD PLAN before tools.",
+            "Never FinalResponse 'please confirm below' without ask_user in that turn. Pause using ask_user(single_choice); otherwise call the next tool.",
+            "Path A loop: Workflow Iteration Composition with DataSet/Search KEY -> attach_external business peer Composition containing Call API 59 + Save 49. Map KEY via batchLoopKeyMapToFieldId on that peer; prefer one wrapper over leaf-only attachments.",
+            "Iteration: workflow_config_one_task optionsJson.iteration={enabled:true,sourceType:'dataset',dataSetId,keyFieldName}; also supports search/childUnit. Read section=iteration for shell/peer runtime rules.",
+            "A command on a Data Model for table X belongs to that peer Transaction. Resolve via get_existing_transactions; if absent, hand off app-builder to create_hierarchy_from_tables with the real PK. upsert_command on the peer, then attach_external under the Workflow loop. Never use {{Column}} as SQL.",
+            "User-supplied Iteration SQL: upsert_dataset CREATE with exactly that query, get_dataset_columns, bind the NEW id. Do not reuse a similar DataSet or invent API/import work for a table loop.",
+            "An empty DataSet stub is incomplete: workflow_validate reports BATCH_DATASET_UNUSABLE and task details expose iterationWarnings. Configure SQL/source, read columns and rebind; attach_task alone is insufficient.",
+            "Path A business peer must not be EntityInfo_* scaffolds from create_transaction_from_table/create_list_edit_form. attach_external, upsert_data_transfer and peer command writes reject PEER_DM_ENTITYINFO_STUB; create a business Data Model instead.",
+            "Type-4 request maps need Name='Path Parameter - name' or 'Query Parameter - name' plus sourceFieldId. Whole JSON response: isBlankTargetField=true,jsonPropertyPathName='$',targetFieldId=text field,autoCompleteResponseMappings=false. Field-by-field response still needs Level-1 coverage.",
+            "API JSON -> LLM -> SQL: find the saved skill using workflow_find_prompt_skills, insert its actual {{Skill.source.id}} and the input {{Field.ID}} into the prompt, store SQL via resultFieldId, execute that field token. Verify with workflow_verify_api_llm_sql_pipeline. Skill/field names in prose do not bind values.",
+            "Approved scaffold supports unconfigured REAL 59/88/42 tasks; omit mapping/LLM/SQL settings until fill. Never substitute empty Composition or SELECT 1. Validation errors remain until configured; saved skeleton is not completion.",
+            "New commands default IsLogCommandStartEnd=true and IsLogErrorDetails=true. Composition order is ChildActionList.Sort, not ActionFlowOrder; empty CommandDisplay edges never run. Unreachable definitions are orphan commands, not root children.",
+            "Structure writes use workflow_plan_configuration -> workflow_apply_configuration_plan; task details use workflow_config_one_task after reading workflow_get_one_task_config. Plans bind planRef/hash/user/revision; platform confirms once. Do not claim applied until applied=true.",
+            "Plans create 200,42,49,50,205,44,45,43,59,71,66,76,87,88,89. Type89 requires tableUpsertSql and only generates SQL. Type87 needs aiAgent; 88 needs llmPrompt. Outside scaffold, 43/59 require a verified existing binding. Imports may defer settings until fill; see section=type.",
+            "Removing a task is blocked while other Workflows reference it; use workflow_get_where_used_by_other_workflows. Detach removes only an edge. publish_to_menu publishes within the existing Application; it cannot move the Workflow.",
+            "Iteration -> existing child Workflow: create parent + attach_external only, pass KEY as child RID, map the peer PK if needed. Keep API/LLM/SQL inside the child; never copy them to the parent. continueOnError=true skips failures only when explicitly wanted.",
+            "Distinguish saved configuration from execution. Use workflow_list_runs/get_run for actual history; never invent successful HTTP, LLM or SQL execution from a valid task tree."
         };
 
         private static JObject TypeToJson(OperationTypeInfo t) => new JObject

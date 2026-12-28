@@ -274,7 +274,7 @@ namespace App.BL
         public static void EnsureAppBuiltInProviderExists()
         {
             AppIntergrationSettingEntity existing = RetrieveOneAppIntergrationSettingEntity(AppBuiltInProviderId);
-            if (!existing.IsNew)
+            if (existing != null && !existing.IsNew)
             {
                 return;
             }
@@ -305,7 +305,10 @@ END";
                 }
                 catch
                 {
-                    // Concurrent insert or transient DB error — caller re-fetches.
+                    // Only tolerate a concurrent insert that actually created the provider.
+                    // Otherwise preserve the database error instead of pretending seeding succeeded.
+                    if (RetrieveOneAppIntergrationSettingEntity(AppBuiltInProviderId) == null)
+                        throw;
                 }
             }
         }
@@ -325,7 +328,7 @@ END";
         public static AppIntergrationSettingExDto RetrieveOneAppIntergrationSettingExDto(object IntergrationSettingId)
         {
             AppIntergrationSettingEntity aAppIntergrationSettingEntity = RetrieveOneAppIntergrationSettingEntity(IntergrationSettingId);
-            if (aAppIntergrationSettingEntity.IsNew)
+            if (aAppIntergrationSettingEntity == null || aAppIntergrationSettingEntity.IsNew)
             {
                 int requestedId;
                 if (IntergrationSettingId != null
@@ -334,7 +337,7 @@ END";
                 {
                     EnsureAppBuiltInProviderExists();
                     aAppIntergrationSettingEntity = RetrieveOneAppIntergrationSettingEntity(AppBuiltInProviderId);
-                    if (aAppIntergrationSettingEntity.IsNew)
+                    if (aAppIntergrationSettingEntity == null || aAppIntergrationSettingEntity.IsNew)
                     {
                         // Avoid ASP.NET Core null → HTTP 204 (breaks frontend response.json()).
                         return CreateEmptyAppBuiltInProviderExDto();

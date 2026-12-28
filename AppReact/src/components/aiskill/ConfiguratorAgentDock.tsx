@@ -213,27 +213,15 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
           const wfId = Number(props.workflowTransactionId) || 0;
 
           if (continued) {
-            // Bind the source transcript immediately (same as Import dock) so chat does not
-            // flash empty welcome while Ensure/copy races CancelRun persist (~300ms).
-            let autoMsg: string | null = null;
-            if (wantAuto) {
-              try {
-                const loadedFirst = await genericAgentSvc.LoadChat(WORKFLOW_CONFIG_SKILL_KEY, continued);
-                autoMsg = pickWorkflowEditorAutoContinue(loadedFirst?.Messages);
-              } catch {
-                autoMsg = WORKFLOW_EDITOR_AUTO_CONTINUE_GENERIC;
-              }
-            }
-            if (!cancelled) {
-              setChatKey(continued);
-              setAutoContinueMessage(autoMsg);
-            }
-
             const m = /^workflow-config:\d+:(\d+):/i.exec(continued);
             const continuedWfId = m ? Number(m[1]) : -1;
             // List/unbound continue key → editor-bound key (Import Return opens dock, not Agent chat).
             if (continuedWfId !== wfId && wfId > 0) {
+              // Do not start an automatic run on the old list key while the editor transcript is copying.
+              setChatKey(null);
+              setAutoContinueMessage(null);
               let editorKey: string | null = null;
+              let editorAutoMessage: string | null = null;
               for (let i = 0; i < 10 && !cancelled; i++) {
                 editorKey = await genericAgentSvc.EnsureWorkflowConfigChat(
                   wfId,
@@ -242,19 +230,31 @@ const ConfiguratorAgentDock: React.FC<ConfiguratorAgentDockProps> = (props) => {
                 );
                 if (!editorKey) break;
                 const loaded = await genericAgentSvc.LoadChat(WORKFLOW_CONFIG_SKILL_KEY, editorKey);
-                if (wantAuto && !cancelled) {
-                  setAutoContinueMessage(pickWorkflowEditorAutoContinue(loaded?.Messages));
-                }
+                if (wantAuto) editorAutoMessage = pickWorkflowEditorAutoContinue(loaded?.Messages);
                 if (chatHasTranscript(loaded?.Messages) || i === 9) break;
                 await sleep(350);
               }
               if (!cancelled && editorKey && editorKey !== continued) {
                 setChatKey(editorKey);
+                setAutoContinueMessage(editorAutoMessage);
               }
               consumeWorkflowConfigChatHandoff();
               return;
             }
 
+            let autoMsg: string | null = null;
+            if (wantAuto) {
+              try {
+                const loaded = await genericAgentSvc.LoadChat(WORKFLOW_CONFIG_SKILL_KEY, continued);
+                autoMsg = pickWorkflowEditorAutoContinue(loaded?.Messages);
+              } catch {
+                autoMsg = WORKFLOW_EDITOR_AUTO_CONTINUE_GENERIC;
+              }
+            }
+            if (!cancelled) {
+              setChatKey(continued);
+              setAutoContinueMessage(autoMsg);
+            }
             consumeWorkflowConfigChatHandoff();
             return;
           }

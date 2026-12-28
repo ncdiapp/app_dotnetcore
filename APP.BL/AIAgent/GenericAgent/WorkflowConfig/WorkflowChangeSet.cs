@@ -77,6 +77,8 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
     public sealed class WorkflowChangeOptions
     {
+        /// <summary>Only the approved shell phase may save unconfigured tasks of their real operation type.</summary>
+        public bool AllowTaskScaffolds { get; set; }
         /// <summary>
         /// key → real command id for add_task commands that were already created by an earlier (interrupted)
         /// apply. Such commands are adopted instead of being created again (idempotent resume).
@@ -124,6 +126,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 
         public sealed class NewTask
         {
+            public bool ConfigurationDeferred { get; set; }
             public string Key { get; set; }
             public int TempId { get; set; }
             public string Name { get; set; }
@@ -369,7 +372,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             if (op.ActionType == WorkflowContractCatalog.PromptAiLlmActionType)
             {
                 var llmError = op.LlmPrompt == null ? "llmPrompt settings are required for Prompt AI LLM." : op.LlmPrompt.Validate();
-                if (llmError != null) return llmError;
+                if (llmError != null && !(options?.AllowTaskScaffolds == true && op.LlmPrompt == null)) return llmError;
             }
             else if (op.LlmPrompt != null) return "llmPrompt options require Prompt AI LLM (88).";
             if (op.ActionType == WorkflowContractCatalog.TableUpsertSqlActionType)
@@ -384,7 +387,10 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                 || op.ActionType.Value == WorkflowContractCatalog.MultiJsonImportActionType;
             if (isBinding)
             {
-                var bindErr = CheckBinding(op.DataTransferSettingId, options, op.ActionType);
+                var deferApi = options?.AllowTaskScaffolds == true
+                    && op.ActionType == WorkflowContractCatalog.CallApiOperationActionType
+                    && op.DataTransferSettingId == null;
+                var bindErr = deferApi ? null : CheckBinding(op.DataTransferSettingId, options, op.ActionType);
                 if (bindErr != null) return bindErr;
             }
             else if (op.DataTransferSettingId.HasValue)
@@ -476,6 +482,10 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             res.KeyToId[op.Key] = cid;
             res.NewTasks.Add(new WorkflowChangeResult.NewTask
             {
+                ConfigurationDeferred = options?.AllowTaskScaffolds == true &&
+                    ((op.ActionType == WorkflowContractCatalog.CallApiOperationActionType && op.DataTransferSettingId == null)
+                     || (op.ActionType == WorkflowContractCatalog.PromptAiLlmActionType && op.LlmPrompt == null)
+                     || (op.ActionType == WorkflowContractCatalog.ExecuteSqlActionType && string.IsNullOrWhiteSpace(op.Sql))),
                 Key = op.Key, TempId = cid, Name = cmd.Name, ActionType = op.ActionType.Value, Description = op.Description, Sql = op.Sql,
                 AiAgent = cmd.ActionAttribute.AiAgent,
                 LlmPrompt = cmd.ActionAttribute.LlmPrompt,

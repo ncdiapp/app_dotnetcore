@@ -28,9 +28,10 @@ public class AgentPlanApiListLoopDetailTests
         var plan = AgentPlanBL.BuildWorkflowApiListLoopDetailPlan(includeForms: false);
         Assert.Equal(AgentPlanBL.TemplateWorkflowApiListLoopDetail, plan.TemplateKey);
         Assert.True(plan.Steps.Count >= 5);
-        Assert.Contains(plan.Steps, s => s.Title.IndexOf("Connect APIs", StringComparison.OrdinalIgnoreCase) >= 0);
+        Assert.Contains(plan.Steps, s => s.TaskKey == "import_list_ids"
+            && s.SubSteps.Any(sub => sub.Detail.Contains("api_cfg_capture_sample")));
         Assert.Contains(plan.Steps, s => s.Title.IndexOf("ID", StringComparison.OrdinalIgnoreCase) >= 0);
-        Assert.Contains(plan.Steps, s => s.Title.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0);
+        Assert.Contains(plan.Steps, s => s.TaskKey == "iterate_each_id");
         Assert.Contains(plan.Steps, s => s.Kind == "finish");
         // No Import Setting Specialist jump required for the core trunk.
         Assert.DoesNotContain(plan.Steps, s =>
@@ -54,17 +55,21 @@ public class AgentPlanApiListLoopDetailTests
     }
 
     [Fact]
-    public void Suggests_Done_when_list_iteration_and_detail_key_map_exist()
+    public void Reconcile_advances_one_task_at_a_time_when_list_iteration_and_detail_key_map_exist()
     {
         var plan = AgentPlanBL.BuildWorkflowApiListLoopDetailPlan(includeForms: false);
-        plan.CurrentStepIndex = 2; // stuck on "Prepare the detail API import"
+        plan.CurrentStepIndex = 2; // Current is Iteration; reconciliation advances only one task at a time.
 
         var cmds = BuildCompleteListLoopCommands();
         var suggested = AgentPlanBL.SuggestApiListLoopDetailCurrentIndex(plan, cmds);
         Assert.NotNull(suggested);
         Assert.True(suggested.Value > plan.CurrentStepIndex);
         var advanced = AgentPlanBL.AdvanceToStepIndex(plan, suggested.Value);
-        Assert.True(AgentPlanBL.IsPlanCompleteOrFinish(advanced));
+        Assert.Equal(3, advanced.CurrentStepIndex);
+        Assert.False(AgentPlanBL.IsPlanCompleteOrFinish(advanced));
+        var finish = AgentPlanBL.SuggestApiListLoopDetailCurrentIndex(advanced, cmds);
+        Assert.NotNull(finish);
+        Assert.True(AgentPlanBL.IsPlanCompleteOrFinish(AgentPlanBL.AdvanceToStepIndex(advanced, finish.Value)));
     }
 
     [Fact]

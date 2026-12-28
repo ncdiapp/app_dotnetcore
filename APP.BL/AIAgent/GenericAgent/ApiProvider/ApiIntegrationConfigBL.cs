@@ -94,7 +94,11 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                 ok = false,
                 Error = error,
                 error,
-                next = next ?? "STOP. Tell the user this error clearly. Do NOT proceed to the next optional step (Import / Preview). Offer fix options if known."
+                next = next ?? "Do NOT proceed to dependent Import / Preview on this failed result. "
+                    + "Correct the cause with an available tool, or report the concrete blocker. "
+                    + "If a required capability is missing from this agent's tools, propose_specialist_handoff to the specialist that owns it, "
+                    + "carrying the original goal, blocked prerequisite, IDs and remaining work. "
+                    + "A runtime/database/HTTP error alone does not mean a tool is missing. Do not retry unchanged failing arguments."
             });
 
         public static string FailContinueCreate(string error) =>
@@ -774,7 +778,7 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                 ?? patch["APIConfigParameters"] as JObject
                 ?? patch["config"] as JObject;
             if (cfg == null) return false;
-            var url = (cfg["url"] ?? cfg["Url"])?.ToString();
+            var url = (cfg["apiUrl"] ?? cfg["ApiUrl"] ?? cfg["url"] ?? cfg["Url"])?.ToString();
             var baseUrl = (cfg["baseUrl"] ?? cfg["BaseUrl"])?.ToString();
             if (string.IsNullOrWhiteSpace(url) && string.IsNullOrWhiteSpace(baseUrl))
                 return false;

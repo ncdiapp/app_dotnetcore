@@ -1002,6 +1002,7 @@ const SharedAgentChat: React.FC<Props> = ({
     const askSubmittingRef = useRef(false);
     const pendingPlanRef = useRef<PlanEvent | null>(null);
     const pendingSchemaRef = useRef<SchemaConfirmEventDto | null>(null);
+    const pendingScaffoldFillRef = useRef<string | null>(null);
     const mountedRef = useRef(true);
     const turnActivitiesRef = useRef<TurnActivity[]>([]);
     const skillKeyRef = useRef(skillKey);
@@ -1394,6 +1395,10 @@ const SharedAgentChat: React.FC<Props> = ({
                     }];
                 });
             };
+            if (s.Type === 'workflow_scaffold_ready') {
+                pendingScaffoldFillRef.current = String(s.Details || '').trim();
+                return;
+            }
             if (s.Type === 'agent_plan' || s.Type === 'trunk_plan') {
                 const plan = parseAgentPlan((() => {
                     try { return s.Details ? JSON.parse(s.Details) : null; } catch { return null; }
@@ -2091,8 +2096,20 @@ const SharedAgentChat: React.FC<Props> = ({
             isRunningRef.current = false;
             onConversationChangedRef.current?.();
             try { onRunCompleteRef.current?.(); } catch { /* ignore */ }
+            const scaffoldWorkflowId = pendingScaffoldFillRef.current;
+            pendingScaffoldFillRef.current = null;
+            if (!stopped && scaffoldWorkflowId && skillKeyRef.current === 'app-workflow-configurator') {
+                window.setTimeout(() => {
+                    if (!mountedRef.current || isRunningRef.current || pendingAskUserRef.current || pendingPlanRef.current || pendingSchemaRef.current) return;
+                    void runAgentTurnRef.current({
+                        userMessage: `[platform_continue] Workflow ${scaffoldWorkflowId} task skeleton is saved. Resume the remaining configuration with the fill tools now. Read the original request and current plan; complete API mappings, real Skill/field tokens and generated SQL binding. Do not recreate the skeleton or report it as complete. Verify saved configuration before finishing.`,
+                        hideUserBubble: true,
+                    });
+                }, 0);
+            }
         },
         onError: (m: string) => {
+            pendingScaffoldFillRef.current = null;
             isRunningRef.current = false;
             pendingAskUserRef.current = null;
             if (!mountedRef.current) {
@@ -2210,7 +2227,8 @@ const SharedAgentChat: React.FC<Props> = ({
             if (!hasUi) return false;
 
             sessionStartFiredRef.current = true;
-            setMessages(snap.messages as ChatMessage[]);
+            messagesRef.current = snap.messages as ChatMessage[];
+            setMessages(messagesRef.current);
             setTurnActivities(snap.turnActivities as TurnActivity[]);
             setCurrentTurnIndex(snap.currentTurnIndex);
             currentTurnIndexRef.current = snap.currentTurnIndex;
@@ -2511,6 +2529,8 @@ const SharedAgentChat: React.FC<Props> = ({
                         if (m.role !== 'user') return false;
                         return !m.askUserAnswer;
                     }).length;
+                    // autoContinue runs in a microtask, before React necessarily renders this state.
+                    messagesRef.current = dedupedMsgs;
                     setMessages(dedupedMsgs);
                     setTurnActivities(restoredActs);
                     setCurrentTurnIndex(userTurns);

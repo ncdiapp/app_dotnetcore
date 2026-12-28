@@ -26,6 +26,13 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
     {
         private const int MaxDepth = 32;
 
+        internal static bool IsDeferredTaskScaffoldError(WorkflowIssue issue, IEnumerable<WorkflowChangeResult.NewTask> tasks)
+            => issue?.OwnerTransactionId == 0 && issue.CommandId.HasValue && tasks != null && tasks.Any(t =>
+                t.ConfigurationDeferred && t.TempId == issue.CommandId &&
+                ((t.ActionType == WorkflowContractCatalog.CallApiOperationActionType && issue.Code == "API_BINDING_MISSING")
+                 || (t.ActionType == WorkflowContractCatalog.PromptAiLlmActionType && issue.Code == "AI_LLM_CONFIG")
+                 || (t.ActionType == WorkflowContractCatalog.ExecuteSqlActionType && issue.Code == "SQL_EMPTY")));
+
         /// <param name="commands">The Workflow's own CommandActionList.</param>
         /// <param name="externalCommands">Resolver for an external Transaction's commands; null when the transaction does not exist / is not accessible.</param>
         public static List<WorkflowIssue> Validate(

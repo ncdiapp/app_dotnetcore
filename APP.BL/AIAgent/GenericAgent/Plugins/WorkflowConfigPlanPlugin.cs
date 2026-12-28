@@ -43,6 +43,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name} | " +
             "remove_param {param} (deletes a temp parameter; refused while this Workflow's commands still use it) | set_binding {task,dataTransferSettingId} (bind an existing Execute Data Transfer 43 / Call API Operation 59 command to an existing Data Transfer setting) | add_param {key,name,defaultValue?,batchLogDescription?} (new temp parameter: text, no database column) | set_param {param,name?,defaultValue?,batchLogDescription?} (param = field id from workflow_get_tasks_hierarchy includeParameters=true, an add_param key, or the exact name; the formula token never changes; not available in a plan that creates the Workflow) | " +
             "publish_to_menu {applicationId?} (after confirmation, same as editor Add To Main Menu — publish Form/Search under left Workflow Automation submenu; applicationId for Search ownership when Workflow has none) | upsert_start_trigger {name,scheduleType,startTime,repeatEvery?} (legacy plan op: creates a BACKEND schedule job; prefer dedicated tools workflow_setup_scheduler / workflow_run_scheduler_now for full date/TZ, activate, and Run Now; name is letters, digits, spaces, hyphens, underscores; scheduleType is MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY or ONCE; startTime is HH:mm). " +
+            "During approved shell creation only, 59/88/42 may omit dataTransferSettingId/llmPrompt/sql: save a placeholder of the REAL operation type, then fill it. Never substitute Composition or SELECT 1. " +
             "parent omitted = root. Returns planRef, planHash, base revision, per-step preview and the validation result AFTER the change. " +
             "Plans that would introduce validation errors are rejected. Show the preview to the user, then call workflow_apply_configuration_plan.")]
         public string PlanConfiguration(
@@ -108,7 +109,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
 
                 var simulated = WorkflowChangeApplier.Clone(commands);
-                var change = WorkflowChangeApplier.Apply(simulated, ops, new WorkflowChangeOptions { ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, ApiTableImportSettingExists = WorkflowConfigPlugin.ApiTableImportSettingExists, JsonFileTableImportSettingExists = WorkflowConfigPlugin.JsonFileTableImportSettingExists, Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
+                var change = WorkflowChangeApplier.Apply(simulated, ops, new WorkflowChangeOptions { AllowTaskScaffolds = scaffoldPlan != null && HasApprovedWorkflowTrunkPlan(context), ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, ApiTableImportSettingExists = WorkflowConfigPlugin.ApiTableImportSettingExists, JsonFileTableImportSettingExists = WorkflowConfigPlugin.JsonFileTableImportSettingExists, Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
                 if (!change.Ok) return ApiIntegrationConfigBL.Fail(change.Error);
 
                 var removalErr = CheckRemovalReferences(context, tid, change.RemovedCommandIds);
@@ -1495,7 +1496,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 // Dry run on a clone: the real application below runs the identical code.
                 var sim = WorkflowChangeApplier.Clone(commands);
-                var simResult = WorkflowChangeApplier.Apply(sim, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, ApiTableImportSettingExists = WorkflowConfigPlugin.ApiTableImportSettingExists, JsonFileTableImportSettingExists = WorkflowConfigPlugin.JsonFileTableImportSettingExists, Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
+                var simResult = WorkflowChangeApplier.Apply(sim, ops, new WorkflowChangeOptions { AllowTaskScaffolds = HasApprovedWorkflowTrunkPlan(context) && AgentPlanBL.TryGetScaffoldPlan(context.ChatSessionKey, AgentPlanBL.WorkflowSkillKey, context.UserId, context.DataSourceId) != null, AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, ApiTableImportSettingExists = WorkflowConfigPlugin.ApiTableImportSettingExists, JsonFileTableImportSettingExists = WorkflowConfigPlugin.JsonFileTableImportSettingExists, Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
                 if (!simResult.Ok) return ApiIntegrationConfigBL.Fail("The plan no longer applies cleanly: " + simResult.Error);
 
                 // Callers in other Workflows may have been added since the plan was built: check again before anything is written.
@@ -1611,7 +1612,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var publishOp = ops.FirstOrDefault(o => string.Equals(o.Op, "publish_to_menu", StringComparison.OrdinalIgnoreCase));
                 if (publishOp?.ApplicationId != null && fresh.SaasApplicationId == null)
                     fresh.SaasApplicationId = publishOp.ApplicationId;
-                var real = WorkflowChangeApplier.Apply(freshCommands, ops, new WorkflowChangeOptions { AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, ApiTableImportSettingExists = WorkflowConfigPlugin.ApiTableImportSettingExists, JsonFileTableImportSettingExists = WorkflowConfigPlugin.JsonFileTableImportSettingExists, Parameters = freshParams });
+                var real = WorkflowChangeApplier.Apply(freshCommands, ops, new WorkflowChangeOptions { AllowTaskScaffolds = HasApprovedWorkflowTrunkPlan(context) && AgentPlanBL.TryGetScaffoldPlan(context.ChatSessionKey, AgentPlanBL.WorkflowSkillKey, context.UserId, context.DataSourceId) != null, AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, ApiTableImportSettingExists = WorkflowConfigPlugin.ApiTableImportSettingExists, JsonFileTableImportSettingExists = WorkflowConfigPlugin.JsonFileTableImportSettingExists, Parameters = freshParams });
                 if (!real.Ok) return Finish(row, ds, wrote, created, ConfigPlanStatus.Failed, ConfigPlanStatus.Partial, "Applying the operations failed: " + real.Error);
                 var paramsWritten = freshParams == null ? 0 : WorkflowParameterModel.WriteBack(fresh, freshParams);
 
@@ -1730,11 +1731,27 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         .Select(i => new { i.Severity, i.Code, i.CommandId, message = Trunc(i.Message, 160) }).ToList(),
                     treeNodeCount = tree.NodeCount,
                     orphanCommandIds = tree.OrphanCommandIds,
-                    agentPlanContinue = listLoopPlan,
+                    structurallyValid = !issues.Any(i => i.Severity == "error"),
+                    agentPlanContinue = listLoopPlan ?? scaffoldAdvance,
                     NextStep = nextAfterApply
                 };
                 var resultJson = JsonConvert.SerializeObject(result);
                 AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Applied, JsonConvert.SerializeObject(created), resultJson, markApplied: true);
+                if (ShouldContinueTypedPipelineAfterScaffold(scaffoldAdvance, backCommands))
+                {
+                    // The shell turn's tool inventory is deliberately restricted. Resume fill in a new turn.
+                    try
+                    {
+                        var onStep = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnStep;
+                        if (onStep != null) await onStep(new AgentStepEvent
+                        {
+                            Type = "workflow_scaffold_ready", ToolName = "workflow_apply_configuration_plan",
+                            Description = "Task skeleton saved. Continue configuring the remaining tasks.",
+                            Details = tid.ToString(), IsSuccess = true
+                        }).ConfigureAwait(false);
+                    }
+                    catch { /* A host notification must not undo an applied plan. */ }
+                }
                 return ApiIntegrationConfigBL.Ok(result);
             }
             catch (Exception ex)
@@ -1746,6 +1763,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         // ── helpers ────────────────────────────────────────────────────────────
+
+        internal static bool ShouldContinueTypedPipelineAfterScaffold(JObject continuation, IReadOnlyList<AppProjectWorkFlowActionExDto> commands)
+            => continuation?.Value<bool?>("workflowOwnedNext") == true
+                && continuation.Value<bool?>("agentPlanFinished") != true
+                && commands != null && new[] { 59, 88, 42 }.All(at => commands.Any(c => c.ActionType == at));
 
         private sealed class Decision
         {
@@ -1870,10 +1892,18 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     continue;
                 if (string.Equals(name, "attach_external", StringComparison.OrdinalIgnoreCase))
                     continue;
+                if (string.Equals(name, "add_param", StringComparison.OrdinalIgnoreCase)
+                    && AgentPlanBL.SessionCurrentIsScaffold(context.ChatSessionKey, AgentPlanBL.WorkflowSkillKey, context.UserId, context.DataSourceId))
+                    continue;
                 if (string.Equals(name, "add_task", StringComparison.OrdinalIgnoreCase))
                 {
                     var at = op.ActionType;
                     if (!at.HasValue) return false;
+                    if (AgentPlanBL.SessionCurrentIsScaffold(context.ChatSessionKey, AgentPlanBL.WorkflowSkillKey, context.UserId, context.DataSourceId)
+                        && (at == 49 || at == WorkflowContractCatalog.CallApiOperationActionType
+                            || at == WorkflowContractCatalog.PromptAiLlmActionType || at == WorkflowContractCatalog.ExecuteSqlActionType)
+                        && op.Sql == null && op.LlmPrompt == null && op.DataTransferSettingId == null)
+                        continue;
                     if (at.Value == WorkflowContractCatalog.CompositionActionType
                         || at.Value == WorkflowContractCatalog.JsonImportActionType
                         || at.Value == WorkflowContractCatalog.ExcelImportActionType
@@ -2222,7 +2252,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             return after
                 .Where(i => i.Severity == "error"
                             && !known.Contains(Key(i))
-                            && !WorkflowValidator.IsDeferredImportScaffoldError(i, newImportIds))
+                            && !WorkflowValidator.IsDeferredImportScaffoldError(i, newImportIds)
+                            && !WorkflowValidator.IsDeferredTaskScaffoldError(i, change?.NewTasks))
                 .ToList();
         }
 
@@ -2238,6 +2269,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         private static List<string> BuildNotices(WorkflowChangeResult change)
         {
             var n = new List<string>();
+            if (change.NewTasks.Any(t => t.ConfigurationDeferred))
+                n.Add("Typed task placeholders have incomplete configuration. Continue configuring API mappings, LLM skill/field tokens and SQL bindings. Validation errors remain until configured; this is not a completed/runnable Workflow.");
             if (change.RemovedCommandIds.Count > 0)
                 n.Add($"{change.RemovedCommandIds.Count} command(s) will be permanently deleted ({string.Join(", ", change.RemovedCommandIds)}); other Workflows' external Transaction edges to them were checked and none exist.");
             if (change.ExternalEdgesAdded > 0)

@@ -28,7 +28,6 @@ namespace ExchangeBL
         private static readonly int ApiKeyUserId = 3;
 
         private static readonly string EnvironmentVariableKeyPrefix = "Env.";
-        private static readonly string PathParameterKeyPrefix = "PathParams.";
 
         public static async Task<List<string>> CallAPIAsync(APIConfigParameterDTO apiParameterDTO, object payloadData, int? apiProviderId = null,
             List<KeyValuePair<string, string>> responseHeaderKeyAndValueList = null, EmAppApiPayloadDataType? emAppApiPayloadDataType = null, bool isMultipartFormDataContent = false)
@@ -110,15 +109,7 @@ namespace ExchangeBL
                     httpClient.DefaultRequestHeaders.Add(key, value);
                 }
 
-                foreach (KeyValuePair<string, string> oneKV in apiParameterDTO.PathParams)
-                {
-                    string key = "{{" + PathParameterKeyPrefix + oneKV.Key + "}}";
-                    string value = oneKV.Value;
-
-                    value = ReplaceAllEnvionmentVariableKeyWithValues(dictEnvironmentVariable, value);
-
-                    url = url.Replace(key, value);
-                }
+                url = ResolveApiPathParameters(url, apiParameterDTO.PathParams, dictEnvironmentVariable);
 
                 url = ReplaceAllEnvionmentVariableKeyWithValues(dictEnvironmentVariable, url);
 
@@ -477,6 +468,23 @@ namespace ExchangeBL
 
             var trimmed = baseUrl.Trim();
             return trimmed.EndsWith("/") ? trimmed : trimmed + "/";
+        }
+
+        internal static string ResolveApiPathParameters(string url, Dictionary<string, string> parameters,
+            Dictionary<string, string> environmentVariables = null)
+        {
+            if (url == null) return null;
+            return Regex.Replace(url, @"\{\{PathParams\.(?<name>[^{}]+)\}\}", match =>
+            {
+                string name = match.Groups["name"].Value;
+                string value = null;
+                parameters?.TryGetValue(name, out value);
+                value = ReplaceAllEnvionmentVariableKeyWithValues(environmentVariables, value);
+                if (string.IsNullOrWhiteSpace(value) || value.Contains("{{Env."))
+                    throw new InvalidOperationException("Required API path parameter '" + name
+                        + "' is empty or unresolved. Supply its mapped input value or configure a field default.");
+                return value;
+            });
         }
 
         /// <summary>

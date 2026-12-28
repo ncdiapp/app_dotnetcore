@@ -91,6 +91,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 // Idempotent resolve: no explicit id → match by internalCode (then name)
                 if (id <= 0)
                 {
+                    // Reserve id=1 before the first third-party provider is inserted in an empty tenant.
+                    AppIntergrationSettingBL.EnsureAppBuiltInProviderExists();
                     var code = (patch["internalCode"] ?? patch["InternalCode"])?.ToString();
                     var name = (patch["name"] ?? patch["Name"])?.ToString();
                     var matches = ApiIntegrationConfigBL.FindThirdPartyProviders(code, name);
@@ -370,6 +372,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     if (bindErr != null) return ApiIntegrationConfigBL.Fail(bindErr);
                 }
 
+                // Validate both creates and provider changes before preview or persistence.
+                var providerErr = ValidateApiProvider(target.IntergrationSettingId);
+                if (providerErr != null) return ApiIntegrationConfigBL.Fail(providerErr);
+
                 if (string.IsNullOrWhiteSpace(target.MappingInternalCode))
                     target.MappingInternalCode = EmAppIntergrationSettingParameterUsageType.ApiOperation.ToString();
 
@@ -523,6 +529,24 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        internal static string ValidateApiProvider(int? providerId)
+        {
+            if (!providerId.HasValue || providerId.Value <= 0)
+                return "providerId (IntergrationSettingId) must be a positive existing provider ID. "
+                       + "Call api_cfg_list_providers or api_cfg_upsert_provider and use the returned providerId. Do not guess IDs.";
+
+            if (providerId.Value == AppIntergrationSettingBL.AppBuiltInProviderId)
+                AppIntergrationSettingBL.EnsureAppBuiltInProviderExists();
+
+            // Check the persisted entity; the built-in UI DTO may be an unsaved fallback.
+            if (AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingEntity(providerId.Value) == null)
+                return $"Provider {providerId.Value} not found. "
+                       + "Call api_cfg_list_providers or create the third-party provider with api_cfg_upsert_provider, "
+                       + "then use its returned providerId. Do not guess IDs.";
+
+            return null;
         }
 
         /// <summary>

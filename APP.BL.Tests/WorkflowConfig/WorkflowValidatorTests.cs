@@ -331,7 +331,7 @@ public class WorkflowContractCatalogTests
             .Select(a => a.Name)
             .OrderBy(x => x).ToArray();
         Assert.Equal(registered, workflowImplemented);
-        Assert.Equal(21, registered.Length);
+        Assert.Equal(23, registered.Length);
 
         var importRegistered = typeof(App.BL.AIAgent.GenericAgent.Plugins.ApiTableImportConfigPlugin)
             .GetMethods()
@@ -422,7 +422,7 @@ public class WorkflowContractCatalogTests
         Assert.DoesNotContain("runs on saved sample JSON, not live data", traps);
         Assert.Contains("LIVE ApiTableImportSetting", traps);
         Assert.Contains("List-then-loop-detail", traps);
-        Assert.Equal("wf-contract-12", (string)paths["contractRevision"]!);
+        Assert.Equal("wf-contract-13", (string)paths["contractRevision"]!);
     }
 }
 

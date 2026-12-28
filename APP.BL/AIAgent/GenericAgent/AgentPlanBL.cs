@@ -862,7 +862,7 @@ namespace App.BL.AIAgent.GenericAgent
                         Detail =
                             "create_workflow (if needed) then add_task for the full Import/live tree " +
                             "(Composition + Import-type 66/76/71, and any named sibling tasks). " +
-                            "Omit jsonImportSettingId / restApiDbImportSettingId until leaf specialists return — bind later.",
+                            "Omit jsonImportSettingId / restApiDbImportSettingId until API/Import configuration is ready — bind later.",
                         OwnerSkillKey = WorkflowSkillKey,
                         OwnerName = WorkflowConfigConstants.DisplayName,
                         DoneWhen = "Workflow exists with Import-type task(s) named and typed (bindings may still be empty).",
@@ -873,12 +873,12 @@ namespace App.BL.AIAgent.GenericAgent
                         Index = 1,
                         Title = "Fill Import / API Setting (mapping / staging)",
                         Detail =
-                            "Hand off to Import Setting Configurator for sample → mapping → ensure tables " +
-                            "(or API table setting); then returnToCaller with settingParameterId.",
-                        OwnerSkillKey = ImportSkillKey,
-                        OwnerName = "Import Setting Configurator Agent",
+                            "Configure provider/API, capture the live sample, create Import Setting, map and ensure tables " +
+                            "in this Workflow chat using api_cfg_* / import_cfg_*; keep the returned settingParameterId for binding.",
+                        OwnerSkillKey = WorkflowSkillKey,
+                        OwnerName = WorkflowConfigConstants.DisplayName,
                         DoneWhen = "settingParameterId + staging tables (or API setting) ready.",
-                        Kind = "specialist"
+                        Kind = "trunk"
                     },
                     new AgentPlanStep
                     {
@@ -1348,7 +1348,8 @@ namespace App.BL.AIAgent.GenericAgent
         {
             if (s == null) return false;
             var hay = ((s.Title ?? "") + " " + (s.Detail ?? "") + " " + (s.DoneWhen ?? "")).ToLowerInvariant();
-            return hay.IndexOf("scaffold", StringComparison.Ordinal) >= 0
+            // "Bind settings on scaffolded tasks" is fill work, not a request to create the shell.
+            return Regex.IsMatch(hay, @"\bscaffold\b")
                    || hay.IndexOf("create automation", StringComparison.Ordinal) >= 0
                    || hay.IndexOf("placeholder", StringComparison.Ordinal) >= 0
                    || (hay.IndexOf("create_workflow", StringComparison.Ordinal) >= 0

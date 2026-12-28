@@ -1065,7 +1065,6 @@ namespace App.BL
         private static void SetupRootUnit(AppTransactionUnitExDto rootTransactionUnit, DatabaseTable rootDatabaseTable, Dictionary<string, object> dictOneToOneFields)
         {
             Dictionary<string, object> dictRootTransactionUnitSecurityDDLFieldValue = AppTransactionStructureLoadBL.GetTransactionUnitSecurityDDLFieldValue(rootTransactionUnit);
-            var dbFiledNameList = rootTransactionUnit.AppTransactionFieldList.Select(o => o.DataBaseFieldName).Distinct().ToList();
 
             Dictionary<string, object> dictDbFieldDefaultValue = rootTransactionUnit.AppTransactionFieldList.Where(o => !string.IsNullOrWhiteSpace(o.DefaultValue))
                 .ToDictionary(o => o.DataBaseFieldName, o =>
@@ -1120,12 +1119,7 @@ namespace App.BL
             }
 
 
-            var notInDbFileds = dbFiledNameList.Except(dictOneToOneFields.Keys);
-
-            foreach (string tempFiledname in notInDbFileds)
-            {
-                dictOneToOneFields[tempFiledname] = null;
-            }
+            InitializeMissingFieldValues(rootTransactionUnit, dictOneToOneFields);
 
             if (rootTransactionUnit.DataBaseTableName == "AppBusinessPartner")
             {
@@ -1683,10 +1677,6 @@ namespace App.BL
 
         internal static Dictionary<string, object> MappingDbFiledToTransField(AppTransactionUnitExDto aUnit, DataRow row)
         {
-            var dbFiledNameList = aUnit.AppTransactionFieldList.Select(o => o.DataBaseFieldName).Distinct().ToList();
-
-
-
             var dictOneToOneFields = ConvertOneDataRowToDictRow(row);
 
             Dictionary<string, int> dictDbFieldNameAndDataType = aUnit.AppTransactionFieldList.Where(o => o.DataType.HasValue).ToDictionary(o => o.DataBaseFieldName, o => o.DataType.Value);
@@ -1708,17 +1698,33 @@ namespace App.BL
             }
 
 
-            var notInDbFileds = dbFiledNameList.Except(dictOneToOneFields.Keys);
-
-            foreach (string tempFiledname in notInDbFileds)
-            {
-
-                dictOneToOneFields[tempFiledname] = null;
-
-
-            }
+            InitializeMissingFieldValues(aUnit, dictOneToOneFields);
 
             return dictOneToOneFields;
+        }
+
+        // Temporary fields have no stored column. Restore their defaults when loading a record,
+        // without replacing persisted nulls or values already supplied by the caller.
+        internal static void InitializeMissingFieldValues(AppTransactionUnitExDto unit, Dictionary<string, object> values)
+        {
+            foreach (var field in unit.AppTransactionFieldList)
+            {
+                if (values.ContainsKey(field.DataBaseFieldName)) continue;
+                object value = null;
+                if (!string.IsNullOrWhiteSpace(field.DefaultValue))
+                {
+                    if (field.ControlType == (int)EmAppControlType.CheckBox)
+                        value = ControlTypeValueConverter.ConvertValueToBoolean(field.DefaultValue);
+                    else if (field.ControlType == (int)EmAppControlType.DDL && field.DataType == (int)EmAppDataType.Integer)
+                        value = ControlTypeValueConverter.ConvertValueToInt(field.DefaultValue);
+                    else if (field.ControlType == (int)EmAppControlType.Numeric)
+                        value = field.DataType == (int)EmAppDataType.Integer || field.Nbdecimal == 0
+                            ? (object)ControlTypeValueConverter.ConvertValueToInt(field.DefaultValue)
+                            : ControlTypeValueConverter.ConvertValueToDecimal(field.DefaultValue);
+                    else value = field.DefaultValue;
+                }
+                values[field.DataBaseFieldName] = value;
+            }
         }
 
         private static void SetupSiblingUnitDictValue(Dictionary<string, object> rootPrimaryKeyValue, AppMasterDetailDto rootAppformDataDto,

@@ -1660,7 +1660,7 @@ namespace App.BL
         //    }
         //}
 
-        private static void PrepareApiPayloadData_FrommDataTransfer_PrepareApiInputParameters(AppMasterDetailDto srcFormData, Dictionary<string, string> queryParams, Dictionary<string, string> pathParams,
+        internal static void PrepareApiPayloadData_FrommDataTransfer_PrepareApiInputParameters(AppMasterDetailDto srcFormData, Dictionary<string, string> queryParams, Dictionary<string, string> pathParams,
             Dictionary<string, string> environmentVairables, AppTransactionDataTransferSettingExDto dataTransferDto, AppTransactionExDto srcTransactionExDto)
         {
             if (dataTransferDto.TargetApiInputParameterList != null)

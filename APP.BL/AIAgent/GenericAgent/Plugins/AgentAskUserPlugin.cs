@@ -54,6 +54,18 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 return JsonConvert.SerializeObject(new { ok = false, error = promptError });
             }
 
+            if (context?.UserId > 0 && !string.IsNullOrWhiteSpace(context.ChatSessionKey)
+                && (string.Equals(context.SkillKey, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(context.SkillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                    || ApiProviderConfigConstants.IsApiProviderConfigKey(context.SkillKey)))
+            {
+                var saved = AppGenericAgentSessionBL.LoadBySessionKey(context.ChatSessionKey, context.SkillKey,
+                    context.UserId, context.DataSourceId);
+                var suppliedInputError = AgentConversationContextBL.RefuseRepeatedApiInputs(saved?.Messages, fieldsJson, optionsJson);
+                if (suppliedInputError != null)
+                    return JsonConvert.SerializeObject(new { ok = false, error = suppliedInputError });
+            }
+
             var normalizedMode = string.IsNullOrWhiteSpace(mode) ? "text" : mode.Trim().ToLowerInvariant();
             if (normalizedMode != "text" && normalizedMode != "single_choice" && normalizedMode != "multi_choice")
                 normalizedMode = "text";

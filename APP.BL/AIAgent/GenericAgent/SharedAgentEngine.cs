@@ -103,12 +103,10 @@ Live JSON / Excel / API import runs through Workflow Import-type tasks (e.g. 66 
 When the user wants sample → configs → live import (and optional Forms): YOU (Workflow Agent) own the trunk.
 Order (shell-first — do not reorder):
 1) If the platform already showed the trunk flowchart and the user clicked Approve plan — do NOT ask_user again for the same plan (no second ""Approve Plan & Start"").
-2) Create Automation + placeholder tasks first: create_workflow (if needed) + add_task for the full Import/live task tree (types + names under the root). Omit jsonImportSettingId (66/76) and restApiDbImportSettingId (71) until leaf specialists return — do NOT invent Import/API Settings yourself.
+2) Create Automation + placeholder tasks first: create_workflow (if needed) + add_task for the full Import/live task tree (types + names under the root). Omit jsonImportSettingId (66/76) and restApiDbImportSettingId (71) until API/Import configuration is ready; never invent IDs.
 3) workflow_open (or request_workflow_reload inside the editor) so the user sees the empty-but-typed task tree on the left.
-4) Only THEN propose_specialist_handoff for fill leaves — app-api-configurator and/or app-import-configurator (returnToCaller) — never before the placeholder task tree exists.
-   When handing Import Setting: YOU decide create vs modify — put it in seedGoal/reason explicitly
-   (e.g. mode=create new Import Setting for task … OR mode=modify settingParameterId=N load & edit for task …).
-5) After Import Setting returns: BIND setting ids onto the scaffolded tasks; then MANDATORY interactive live FilePath gate for JSON/Excel (see Import FilePath gate below). API 71 skips FilePath. Never invent a path.
+4) Only THEN configure provider/API, capture the real sample, and create/modify Import Setting mapping/staging using local api_cfg_* / import_cfg_* tools. Workflow owns this work. Resolve create vs modify explicitly; never infer IDs from unrelated settings.
+5) After Import Setting is ready: BIND setting ids onto the scaffolded tasks; then MANDATORY interactive live FilePath gate for JSON/Excel (see Import FilePath gate below). API 71 skips FilePath. Never invent a path.
 6) After bind+FilePath: follow the agent plan Current step (finish, Hand off that step's Specialist — App Builder/Forms/Search is only when the plan lists it — or Workflow-owned work like schedule).
 ✗ Forbidden: hand off to API Provider / Import Setting / Forms while Current is Create Automation + placeholder tasks or the Workflow still has only an empty root Composition / no placeholder child tasks. Platform REFUSES those Hand-offs.
 ✗ Forbidden: invent JsonFileTableImportSetting / sample JSON / fields / mappings before a real user sample file exists.
@@ -485,6 +483,13 @@ A render button click arrives as a user message. If the user picked a row or a f
                 agentLoopScope = AgentLoopLog.Begin(context.SessionId, skillKey, resolvedChatKey);
                 AgentLoopLog.Write("RUN_START", "");
 
+                if (BackgroundAgentExecution.Current == null && !context.IsDeterministic && userId > 0 && dsId > 0)
+                {
+                    var saved = AppGenericAgentSessionBL.LoadBySessionKey(resolvedChatKey, skillKey, userId, dsId);
+                    chatHistory = AgentConversationContextBL.ResolveRunHistory(saved?.Messages, chatHistory, userMessage);
+                    AppGenericAgentSessionBL.PersistTurnStarted(skillKey, userId, dsId, resolvedChatKey, userMessage);
+                }
+
                 if (companyId > 0 && !string.IsNullOrWhiteSpace(resolvedChatKey))
                 {
                     try { GenericAgentFileBL.EnsureRoot(resolvedChatKey, companyId, skillKey); }
@@ -543,6 +548,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                 }
 
                 var isWorkflowSkill = string.Equals(skillKey, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase);
+                if (isWorkflowSkill) systemPrompt += WorkflowPipelineAgentRules.Instructions;
                 // Chat-plan recovery and UI handoff cards do not drive a background command.
                 if (BackgroundAgentExecution.Current == null)
                 {
@@ -1063,6 +1069,17 @@ A render button click arrives as a user message. If the user picked a row or a f
                     kernel.Plugins.AddFromFunctions("hitl", new[] { CreateAskUserKernelFunction(context) });
                 }
 
+                AgentCapabilityRoutingBL.EnsureInteractiveHandoffTool(kernel, context, scaffoldPhase);
+                if (!context.IsDeterministic)
+                {
+                    if (isWorkflowSkill)
+                        systemPrompt += AgentCapabilityRoutingBL.WorkflowIntegrationInstructions;
+                    systemPrompt += AgentCapabilityRoutingBL.CapabilityRecoveryInstructions;
+                    if (isWorkflowSkill || string.Equals(skillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase)
+                        || ApiProviderConfigConstants.IsApiProviderConfigKey(skillKey))
+                        systemPrompt += AgentConversationContextBL.SuppliedInputsInstructions;
+                }
+
                 if (BackgroundAgentExecution.Current != null)
                 {
                     if (!KernelHasFunction(kernel, "propose_specialist_handoff"))
@@ -1120,6 +1137,8 @@ A render button click arrives as a user message. If the user picked a row or a f
                     }
                     catch (Exception ex) { log.Warn(ex, $"MCP server {srv.ServerUrl} skipped"); }
                 }
+
+                context.AvailableToolNames.UnionWith(kernel.Plugins.SelectMany(p => p).Select(f => f.Name));
 
                 try
                 {
@@ -1831,6 +1850,8 @@ A render button click arrives as a user message. If the user picked a row or a f
         /// </summary>
         private static bool LooksLikeImportSettingBranchReturn(string userMessage, List<JObject> chatHistory)
         {
+            if (AgentCapabilityRoutingBL.IsPrerequisiteReturnStamp(LatestReturnedFromStamp(userMessage, chatHistory)))
+                return false;
             if (LooksLikeAppBuilderBranchReturn(userMessage, chatHistory))
                 return false;
 
@@ -1865,6 +1886,7 @@ A render button click arrives as a user message. If the user picked a row or a f
         private static bool LooksLikeAppBuilderBranchReturn(string userMessage, List<JObject> chatHistory)
         {
             var latest = LatestReturnedFromStamp(userMessage, chatHistory);
+            if (AgentCapabilityRoutingBL.IsPrerequisiteReturnStamp(latest)) return false;
             if (!string.IsNullOrWhiteSpace(latest))
                 return StampIsAppBuilderReturn(latest);
 
@@ -1879,6 +1901,8 @@ A render button click arrives as a user message. If the user picked a row or a f
         /// </summary>
         private static bool LooksLikeStuckAfterImportBoundBeforeForms(string userMessage, List<JObject> chatHistory)
         {
+            if (AgentCapabilityRoutingBL.IsPrerequisiteReturnStamp(LatestReturnedFromStamp(userMessage, chatHistory)))
+                return false;
             if (LooksLikeNonImportSpecialistBranchReturn(userMessage, chatHistory)) return false;
             if (LooksLikeAppBuilderBranchReturn(userMessage, chatHistory)) return false;
             var hay = ((userMessage ?? "") + " " + RecentPlainForReturn(chatHistory, 8)).ToLowerInvariant();
@@ -2870,7 +2894,7 @@ A render button click arrives as a user message. If the user picked a row or a f
 Agent-plan Current is Create Automation + placeholder tasks. Available tools this turn: workflow_plan_configuration, workflow_apply_configuration_plan, workflow_open, request_workflow_reload, workflow_get_tasks_hierarchy (read-only), ask_user (Application / Workflow name only), explore_platform.
 ✗ FORBIDDEN: api_cfg_*, import_cfg_*, workflow_list/validate/config_one_task/get_one_task_config on any Workflow, get_existing_transactions, propose_specialist_handoff, Reuse vs Create API questions. ✗ FORBIDDEN this turn: Iteration DataSet SQL, batchLoopKeyMap, LLM prompts, binding setting ids.
 ✓ Step 1 (always): workflow_plan_configuration with create_workflow as the FIRST op (omit workflowTransactionId) → platform auto-applies after Approve → this creates the NEW parent Workflow of this plan.
-✓ Then, on THAT new parent only (workflowTransactionId = the id returned by apply): add_task placeholders (71/Iteration/71, Import types, or Composition) and/or attach_external to an existing child Workflow; omit setting ids.
+✓ Then, on THAT new parent only (workflowTransactionId = the id returned by apply): add_task placeholders using REAL operation types (59 Call API, 49 Save, 88 Prompt AI LLM, 42 Execute SQL, Import types, or Composition) and/or attach_external to an existing child Workflow; omit setting ids, llmPrompt and sql until fill. Never replace API tasks with Composition or SQL with SELECT 1.
 ✓ Need the child's root command id for attach_external? Call workflow_get_tasks_hierarchy on the CHILD (read-only). Do NOT plan changes on the child and do NOT workflow_open the child.
 ✗ FORBIDDEN: changing or opening an existing Workflow (e.g. the child 2246, or any Workflow id you were not given by this plan's apply) while Current is Scaffold — the platform refuses it.
 ✓ Loop→child shell: create_workflow + attach_external only — do not copy child tasks into the parent.";
@@ -2880,7 +2904,7 @@ Agent-plan Current is Create Automation + placeholder tasks. Available tools thi
 
 ## Fill phase (platform tool gate active)
 Scaffold is done. Available tools depend on agent-plan Current:
-• Workflow-owned Current: workflow_*, api_cfg_*, import_cfg_* (list/bind), agent_plan_advance, propose_specialist_handoff, ask_user.
+• Workflow-owned Current: workflow_*, api_cfg_*, import_cfg_* (configure/sample/map/stage/test/bind), agent_plan_advance, propose_specialist_handoff, ask_user.
 • Specialist-owned Current: only propose_specialist_handoff / agent_plan_advance / ask_user — do leaf work after Hand off.
 ✓ Reuse Import Setting ⇒ parent API done ⇒ agent_plan_advance (do NOT Hand off API Provider).
 ✓ Platform asks Reuse vs Create before binding leftover Import Setting / DataSet.

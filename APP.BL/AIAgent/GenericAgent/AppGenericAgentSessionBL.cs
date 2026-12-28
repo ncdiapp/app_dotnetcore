@@ -360,6 +360,20 @@ VALUES (@K, @S, @U, N'[]', GETUTCDATE())";
             return detail?.Messages;
         }
 
+        /// <summary>Save the active request before tools can ask questions or move to an editor chat.</summary>
+        public static void PersistTurnStarted(string skillKey, int userId, int dataSourceId, string sessionKey, string userMessage)
+        {
+            if (string.IsNullOrWhiteSpace(sessionKey) || userId <= 0 || string.IsNullOrWhiteSpace(userMessage)
+                || userMessage.Trim() == "[session_start]") return;
+            var detail = LoadBySessionKey(sessionKey, skillKey, userId, dataSourceId);
+            if (detail == null && !IsFixedKey(sessionKey, skillKey, userId)) return;
+            var list = CloneMessages(detail?.Messages);
+            StripEphemeralMarkers(list);
+            if (TranscriptAlreadyHasUserContent(list, userMessage)) return;
+            list.Add(new JObject { ["role"] = "user", ["content"] = userMessage });
+            SaveSession(skillKey, userId, dataSourceId, list, sessionKey);
+        }
+
         /// <summary>
         /// HITL gate: append or replace the pending assistant. Never overwrite prior turns
         /// with the empty request.Messages from a long [session_start] run.

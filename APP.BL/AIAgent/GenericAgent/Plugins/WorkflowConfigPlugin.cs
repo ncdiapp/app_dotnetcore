@@ -16,7 +16,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
     /// Writes live in <see cref="WorkflowConfigPlanPlugin"/> (plan store + one platform confirmation, design §14.2);
     /// see <see cref="WorkflowContractCatalog.ToolInventory"/>.
     /// </summary>
-    public class WorkflowConfigPlugin
+    public partial class WorkflowConfigPlugin
     {
         private const int MaxSqlPreviewChars = 400;
 
@@ -120,7 +120,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         sqlPreview = c.ActionType == WorkflowContractCatalog.ExecuteSqlActionType && !string.IsNullOrEmpty(sql)
                             ? (sql.Length <= MaxSqlPreviewChars ? sql : sql.Substring(0, MaxSqlPreviewChars) + "…")
                             : null,
-                        legacySqlStatementPresent = !string.IsNullOrWhiteSpace(attr?.SqlStatement) ? true : (bool?)null
+                        legacySqlStatementPresent = !string.IsNullOrWhiteSpace(attr?.SqlStatement) ? true : (bool?)null,
+                        llmPrompt = c.ActionType == WorkflowContractCatalog.PromptAiLlmActionType && attr?.LlmPrompt != null
+                            ? new
+                            {
+                                resultFieldId = attr.LlmPrompt.ResultFieldId,
+                                skills = attr.LlmPrompt.Skills,
+                                promptPreview = (attr.LlmPrompt.PromptTemplate ?? "").Length <= 500
+                                    ? attr.LlmPrompt.PromptTemplate : attr.LlmPrompt.PromptTemplate.Substring(0, 500) + "…"
+                            } : null
                     };
                 }).ToList();
 

@@ -37,6 +37,10 @@ public interface IAgentTool
 /// </summary>
 public sealed class AgentToolContext
 {
+    /// <summary>Actual callable tools for this turn, after subscription, phase and MCP filtering.</summary>
+    public System.Collections.Generic.HashSet<string> AvailableToolNames { get; } =
+        new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Tenant database connection string.</summary>
     public string ConnectionString { get; init; } = string.Empty;
 

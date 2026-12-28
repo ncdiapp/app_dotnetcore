@@ -334,6 +334,7 @@ namespace App.BL.AIAgent.GenericAgent
             if (string.IsNullOrWhiteSpace(clone.Title))
                 clone.Title = "Workflow construction plan";
 
+            AgentCapabilityRoutingBL.NormalizeWorkflowIntegrationSteps(clone);
             return clone.Steps.Count >= MinSteps ? clone : null;
         }
 
@@ -389,7 +390,7 @@ HARD RULES (shell-first — never violate):
 6) Forms / Form Group / Search / Folder / Linked Search-Target come AFTER data tasks are bound (same Workflow steps, or a separate wf_ui ONLY if user asked for a separate Workflow).
 7) Step count MUST follow the user goal (about 3–20 actionable steps + Done). Simple list→loop→detail ≈ ONE Create Automation + placeholder tasks + list fill + iteration + detail fill (+ forms) + Done. Loop table → call existing child ≈ Create Automation + attach_external shell + Iteration fill + KEY map + Done. Complex multi-tab: use repeatFor; still prefer ONE Workflow unless user asked to split.
 8) Last step kind=finish titled Done.
-9) Create Automation + placeholder tasks step ownerSkillKey MUST be app-workflow-configurator (never API/Import/Forms). Prefer app-workflow-configurator for trunk/bind; app-import-configurator or app-api-configurator only on LATER fill steps after the shell exists; app-builder / app-search-view-config for UI leaves after data binds.
+9) Create Automation + placeholder tasks AND all provider/API/Import Setting fill/bind steps ownerSkillKey MUST be app-workflow-configurator. Workflow performs these with api_cfg_* / import_cfg_* in the same chat after the shell exists. Use app-builder / app-search-view-config for UI leaves after data binds, and other specialists only for capabilities not available to Workflow.
 10) summary must be ONE short sentence; details live in steps/subSteps. Max 5 unique subSteps per step. Do NOT put secrets, access tokens, or long URLs in subStep detail.
 11) Invent concrete taskName values from the user domain when possible (e.g. Import all material IDs).
 12) Shell-first applies to ALL hierarchical construction — not only Import. Never skip Approve → empty shell.";
