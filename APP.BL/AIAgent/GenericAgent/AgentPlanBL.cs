@@ -733,7 +733,7 @@ namespace App.BL.AIAgent.GenericAgent
                         Detail =
                             "Complete attach_external peer ('" + childEdgeName + "' / " + childEdgeKey + "): " +
                             "batchLoopKeyMapToFieldId (or field name) = child Workflow Level-1 input field that receives each KEY " +
-                            "(e.g. EntityId). Prefer continueOnError / IsGoToNextCommandWithError=true. Enable command start/end + error logging.",
+                            "(e.g. EntityId). Set continueOnError / IsGoToNextCommandWithError=true only when requested. Enable command start/end + error logging and per-key Iteration Result outcomes.",
                         OwnerSkillKey = WorkflowSkillKey,
                         OwnerName = WorkflowConfigConstants.DisplayName,
                         DoneWhen =
@@ -1445,6 +1445,7 @@ namespace App.BL.AIAgent.GenericAgent
             if (n.Equals("explore_platform", StringComparison.OrdinalIgnoreCase)) return true;
             // Read-only: root command id of an EXISTING child Workflow (attach_external). Writes stay blocked.
             if (n.Equals("workflow_get_tasks_hierarchy", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("workflow_list_workflows", StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
 

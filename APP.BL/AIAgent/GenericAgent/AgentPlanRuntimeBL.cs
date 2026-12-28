@@ -299,6 +299,8 @@ namespace App.BL.AIAgent.GenericAgent
             }
 
             _ = createdWorkflow;
+            if (WorkflowConfig.WorkflowLoopChildContract.ScaffoldError(plan, cmds, Plugins.WorkflowConfigPlugin.ResolveExternalCommands) != null)
+                return null;
             // Import-type leaves, extra owned tasks, OR attach_external edges (loop→child shell) count as shell.
             var placeholderReady = cmds.Any(c =>
                                            c != null
@@ -1088,8 +1090,8 @@ namespace App.BL.AIAgent.GenericAgent
                 {
                     return "Current is Workflow-owned Iteration/Loop ('" + Trunc(title, 100) + "'). "
                            + "REQUIRED NOW: enable IsBatchCommand + Iteration DataSet/KEY on the Loop Composition "
-                           + "(from list Import staging). ✗ FORBIDDEN: FilePath for API (71); ✗ FORBIDDEN: "
-                           + "Hand off detail Import Setting before Iteration is ON.";
+                           + "using the table/DataSet/Search requested by the user. Continue configuring in this chat; "
+                           + "do not return manual editor instructions for available tools.";
                 }
                 return "Continue the Current Workflow-owned agent-plan step in this chat "
                        + (string.IsNullOrWhiteSpace(title) ? "(schedule / more tasks / etc.)." : ("('" + Trunc(title, 100) + "')."));

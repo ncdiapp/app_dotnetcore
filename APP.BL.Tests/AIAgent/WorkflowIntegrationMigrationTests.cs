@@ -75,12 +75,17 @@ public class WorkflowIntegrationMigrationTests
             string pipelineMigration = File.ReadAllText(Path.Combine(folder, "V127__Workflow_Api_Llm_Sql_Bindings_xhu.sql"));
             Execute(pipelineMigration);
             Execute(pipelineMigration);
+            string loopChildMigration = File.ReadAllText(Path.Combine(folder, "V128__Workflow_Loop_Child_Reference_xhu.sql"));
+            Execute(loopChildMigration);
+            Execute(loopChildMigration);
             AssertTools();
             string prompt = (string)Scalar("SELECT SystemPrompt FROM dbo.AppAgentSkillSet WHERE AgentCode=N'app-workflow-configurator'");
             Assert.Equal(1, prompt.Split("[WORKFLOW_INLINE_INTEGRATION_V125]").Length - 1);
             Assert.Equal(1, prompt.Split("[SPECIALIST_CAPABILITY_RECOVERY_V125]").Length - 1);
             Assert.Equal(1, prompt.Split("[SUPPLIED_API_INPUTS_V126]").Length - 1);
             Assert.Equal(1, prompt.Split("[WORKFLOW_API_LLM_SQL_V127]").Length - 1);
+            Assert.Equal(1, prompt.Split("[WORKFLOW_LOOP_CHILD_V128]").Length - 1);
+            Assert.Equal(1, Scalar("SELECT COUNT(*) FROM dbo.AppAgentLibraryTool WHERE LibraryKey=N'platform-workflow-config' AND ToolName=N'workflow_validate' AND JSON_VALUE(ParameterSchemaJson,'$.properties.expectedChildWorkflowTransactionId.type')=N'integer' AND JSON_VALUE(ParameterSchemaJson,'$.properties.requireContinueOnError.type')=N'boolean'"));
             Assert.Equal(0, Scalar("SELECT @@TRANCOUNT"));
         }
         finally

@@ -5783,6 +5783,17 @@ namespace App.BL
                        transactionId, targetPkValue, null, null, null, true, null, batchLoopCountDispay);
                 }
 
+                if (rootCommandDto?.IsWorkflowAutomationRootCommand == true
+                    && commandDto.ActionAttribute?.IsLogCommandStartEnd == true)
+                {
+                    WorkflowIterationOutcome.Record(commandDto.ActionAttribute.BatchCommandSourceDataSetFieldName,
+                        targetPkValue, oneResult?.ValidationResult, (status, message) =>
+                            InsertOneAppLogTrackToDb("Iteration Result: " + commandDto.Id + " - " + commandDto.Name,
+                                (int)commandDto.Id, transactionId,
+                                ControlTypeValueConverter.ConvertValueToStringWithDefaultEmptyString(rootCommandDto.RootTransactionFormData?.RootPrimaryKeyValue),
+                                status, DateTime.UtcNow, message, rootCommandDto.BatchNumber, commandDto.TreeNodeLogicId));
+                }
+
                 if (oneResult != null && oneResult.ValidationResult != null && oneResult.ValidationResult.HasErrors)
                 {
                     oneResult.ValidationResult.Items.ForAll(o =>

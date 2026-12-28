@@ -20,8 +20,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
     /// Whole-package configuration for Workflow Automation (design §8.2 / §14.2): the model proposes a plan, the SERVER
     /// builds an immutable preview (planRef + planHash + base revision), the PLATFORM asks the user once, and apply
     /// re-verifies identity / hash / revision before writing.
-    /// The model can neither mark a plan as confirmed nor skip the confirmation: approval is read from the interactive
-    /// ask callback inside <see cref="ApplyConfigurationPlan"/>, never from a tool argument.
+    /// The model cannot mark a plan as confirmed: the server reads either the persisted Steps approval for
+    /// routine configuration of its new Workflow, or the interactive callback; never a tool argument.
     /// Writes reuse the shared platform services (CreateOneTransactionCommand / SaveOneWorkflowAutomation), the same ones the Workflow editor calls.
     /// LibraryKey: platform-workflow-config.
     /// </summary>
@@ -112,6 +112,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var change = WorkflowChangeApplier.Apply(simulated, ops, new WorkflowChangeOptions { AllowTaskScaffolds = scaffoldPlan != null && HasApprovedWorkflowTrunkPlan(context), ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, ApiTableImportSettingExists = WorkflowConfigPlugin.ApiTableImportSettingExists, JsonFileTableImportSettingExists = WorkflowConfigPlugin.JsonFileTableImportSettingExists, Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
                 if (!change.Ok) return ApiIntegrationConfigBL.Fail(change.Error);
 
+                var childScaffoldError = WorkflowLoopChildContract.ScaffoldError(scaffoldPlan, simulated, WorkflowConfigPlugin.ResolveExternalCommands);
+                if (childScaffoldError != null) return ApiIntegrationConfigBL.Fail(childScaffoldError);
+
                 var removalErr = CheckRemovalReferences(context, tid, change.RemovedCommandIds);
                 if (removalErr != null) return ApiIntegrationConfigBL.Fail(removalErr);
 
@@ -177,8 +180,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         preview.notices
                     },
                     NextStep = "Call workflow_apply_configuration_plan with planRef and planHash next. " +
-                               "If this is live-import scaffold after trunk Approve (create_workflow / add Import task only), the platform auto-applies without a second Apply card. " +
-                               "Otherwise the platform asks Apply/Revise once. Do not ask a separate confirmation; never claim applied before that tool returns."
+                               "The server auto-applies approved scaffold and routine configuration of that plan's new Workflow. " +
+                               "Other changes receive one Apply/Revise card. Do not ask a separate confirmation; never claim applied before that tool returns."
                 });
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
@@ -214,8 +217,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             + "Internally ensures run Form/Search scaffolding — do NOT tell the user you Created a Search View "
             + "for imported table data; say only that the Workflow was added to Workflow Automation menu. "
             + "Idempotent if already published. applicationId optional when Workflow already has SaasApplicationId. "
-            + "Auto-applies (no Apply card). After live-import bind the platform often publishes automatically — "
-            + "call this if the Workflow Automation menu item is still missing.")]
+            + "Auto-applies (no Apply card) after saved configuration passes validation; never executes the Workflow. "
+            + "Required final step for a successfully configured new Workflow unless the user explicitly opts out of menu publication.")]
         public async Task<string> PublishToMainMenu(
             AgentToolContext context = null,
             [AgentParam("Workflow TransactionId; omit = Workflow open in the editor.")] int? workflowTransactionId = null,
@@ -231,6 +234,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var wfName = string.IsNullOrWhiteSpace(dto?.TransactionName)
                     ? ("Workflow " + tid)
                     : dto.TransactionName.Trim();
+                // Publish the completed saved definition, not an unfinished scaffold. This is read-only
+                // validation; adding its menu entry must never execute the workflow to test it.
+                var validation = JObject.Parse(new WorkflowConfigPlugin().Validate(context, tid));
+                if (validation.Value<bool?>("ok") != true || validation.Value<bool?>("valid") != true)
+                    return ApiIntegrationConfigBL.Fail("Workflow configuration validation failed. Fix workflow_validate errors before adding it to the menu.");
                 var ok = PublishWorkflowToMainMenuCore(tid, applicationId ?? dto?.SaasApplicationId, out var pubErr, dto?.TransactionName);
                 if (!ok) return ApiIntegrationConfigBL.Fail(pubErr ?? "Add To Main Menu under Workflow Automation failed.");
 
@@ -380,7 +388,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "Configure DETAILS of Workflow/peer command(s). Prefer ONE call for Iteration + peer KEY map: " +
             "commandId=<Loop Composition>, optionsJson={ iteration:{enabled:true,sourceType:'dataset',dataSetId,keyFieldName}, " +
             "peerKeyMap:{commandId:<peer Composition id>, batchLoopKeyMapToFieldId:<fieldId>} }. " +
-            "Platform asks the user ONCE for both. Do not split Loop Iteration and peer KEY into two confirms. " +
+            "Covered by the active new-Workflow build approval; otherwise the platform asks ONCE for both. Do not split Loop Iteration and peer KEY into two confirms. " +
             "Also supports single-target: iteration{} on Loop, or batchLoopKeyMapToFieldId on peer commandId. " +
             "Other options: dataTransferSettingId (43/59), restApiDbImportSettingId (71), " +
             "jsonImportSettingId / excelImportSettingId / filePath / ftpUserName / ftpPassword (66/67/76/77 Import file tasks), " +
@@ -388,6 +396,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "llmPrompt:{promptTemplate,resultFieldId,timeoutSeconds,skills:[{dataSourceId,skillId,name?}]} (88 Prompt AI LLM, single tool-free request), aiAgent (87 Call Local AI Agent), messaging, Navigate Search, formulas, UI flags. " +
             "Import task bind (jsonImportSettingId / excelImportSettingId / restApiDbImportSettingId / filePath / ftp*) " +
             "auto-applies after the user already picked source/path — no Apply card. " +
+            "Routine configuration of the new Workflow covered by an active approved build plan also auto-applies, including loop/KEY and outcome logging. " +
             "For Import FilePath: run the interactive source-type ask_user gate first (never invent paths); use workflow_pick_live_import_source for App File MGT; " +
             "then workflow_config_one_task filePath writes immediately. " +
             "Never creates/deletes/retypes commands — use workflow_plan_configuration for structure.")]
@@ -418,9 +427,6 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                             $"Command {commandId} is not a command of Workflow {tid} and is not attach_external'd under it. {extErr}");
                     isExternalPeer = true;
                 }
-                if (own.ActionAttribute?.IsWorkflowRootCommand == true)
-                    return ApiIntegrationConfigBL.Fail("The Workflow root command is managed by the platform; change its children with workflow_plan_configuration.");
-
                 JObject opts = null;
                 JObject peerKeyMap = null;
                 string primaryOptionsJson = optionsJson;
@@ -428,6 +434,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 {
                     try { opts = JObject.Parse(optionsJson); }
                     catch (Exception ex) { return ApiIntegrationConfigBL.Fail("optionsJson is not valid JSON: " + ex.Message); }
+                    var rootDetailError = ValidateRootDetailOptions(own, isExternalPeer, notificationMessage, opts);
+                    if (rootDetailError != null) return ApiIntegrationConfigBL.Fail(rootDetailError);
                     foreach (var p in opts.Properties())
                         if (StructuralOptionKeys.Contains(p.Name.ToLowerInvariant()))
                             return ApiIntegrationConfigBL.Fail($"optionsJson.{p.Name} is structural and cannot be changed here. Use workflow_plan_configuration (rename_task / reorder / add_task / attach_task ...).");
@@ -468,6 +476,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
 
                 // Before / after through the shared command service (preview = dryRun, nothing is written).
+                if (own.ActionAttribute?.IsWorkflowRootCommand == true && opts == null)
+                    return ApiIntegrationConfigBL.Fail("Workflow root details require supported Iteration, input mapping or logging options; root SQL/structure cannot be changed here.");
                 var before = JObject.Parse(FormConfigCommandDataTransferService.GetCommandDetail(targetTxId, commandId.Value));
                 if (before.Value<bool?>("ok") != true) return before.ToString();
                 var preview = JObject.Parse(FormConfigCommandDataTransferService.UpsertCommand(targetTxId, commandId, null, null, notificationMessage, primaryOptionsJson, false, true));
@@ -518,15 +528,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     warnings.AddRange(peerWarn);
                 }
 
+                var approvedBuildPlan = WorkflowBuildApproval.Load(context);
+                var hasBuildApproval = WorkflowBuildApproval.Covers(approvedBuildPlan, tid);
                 if (diff.Count == 0 && peerDiff.Count == 0)
                 {
                     // Values already saved — still sync Steps (list→loop→detail) or live-import bind advance.
                     var listLoopNoChange = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, tid)
                         .ConfigureAwait(false);
                     object publishedMenuNoChange = null;
-                    if (IsWorkflowImportFullyBound(tid))
+                    if (!hasBuildApproval && IsWorkflowImportFullyBound(tid))
                     {
-                        // Always publish when fully bound — including list→loop (previously skipped when reconcile ≠ null).
+                        // Legacy import path; active builds publish explicitly after all final validation succeeds.
                         publishedMenuNoChange = await TryPublishMainMenuAsync(context, tid).ConfigureAwait(false);
                     }
 
@@ -550,7 +562,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         });
                     }
 
-                    if (publishedMenuNoChange != null || IsWorkflowImportFullyBound(tid))
+                    if (publishedMenuNoChange != null || (!hasBuildApproval && IsWorkflowImportFullyBound(tid)))
                     {
                         if (publishedMenuNoChange == null)
                             publishedMenuNoChange = await TryPublishMainMenuAsync(context, tid).ConfigureAwait(false);
@@ -577,7 +589,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 // or user already chose Reuse) and/or FilePath gate already ran — never silent-bind list_* leftovers.
                 var autoBindImportSetting = ShouldAutoApplyImportTaskBindOrFilePath(
                     context, own.ActionType, opts, peerCmdId.HasValue, notificationMessage);
-                if (!autoBindImportSetting)
+                var autoBuild = WorkflowBuildApproval.AllowsTask(approvedBuildPlan, tid,
+                    isExternalPeer, own.ActionAttribute?.IsWorkflowRootCommand == true, notificationMessage, opts);
+                // peerKeyMap has already been resolved above to an attached command. Only a child root's
+                // invocation mapping is included; other shared peer commands need their own approval.
+                if (peerCmdId.HasValue && (peerTxId == tid || peerCmd?.ActionAttribute?.IsWorkflowRootCommand != true))
+                    autoBuild = false;
+                if (!autoBindImportSetting && !autoBuild)
                 {
                     var onAsk = AgentHitlBridge.Resolve(context.ChatSessionKey)?.OnAskUser;
                     if (onAsk == null) return ApiIntegrationConfigBL.Fail("No interactive confirmation channel is available in this chat. Nothing was changed.");
@@ -668,13 +686,13 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
 
                 // After Import bind + FilePath are ready: same as editor Add To Main Menu (Workflow Automation submenu).
-                // Publish whenever fully bound — including list→loop (do NOT skip when reconcile advances Current).
+                // Legacy imports may publish here; active builds use the final validated publication step.
                 object publishedMenu = null;
                 object trunkContinue = null;
                 object listLoopContinue = await AgentPlanRuntimeBL.ReconcileApiListLoopDetailAsync(context, tid)
                     .ConfigureAwait(false);
 
-                if (IsWorkflowImportFullyBound(tid))
+                if (!hasBuildApproval && IsWorkflowImportFullyBound(tid))
                     publishedMenu = await TryPublishMainMenuAsync(context, tid).ConfigureAwait(false);
 
                 if (listLoopContinue == null && IsWorkflowImportFullyBound(tid))
@@ -704,13 +722,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 else
                 {
                     await TryRequestWorkflowReloadAsync(context).ConfigureAwait(false);
-                    next = "Editor reload requested. Tell the user what changed. Use workflow_validate if asked.";
+                    next = autoBuild
+                        ? "Saved under the approved Workflow build plan. Continue remaining configuration now; read back and validate before completion. Do not ask Apply again or run the Workflow."
+                        : "Editor reload requested. Tell the user what changed. Use workflow_validate if asked.";
                 }
 
                 return ApiIntegrationConfigBL.Ok(new
                 {
                     configured = true,
-                    autoApplied = autoBindImportSetting ? true : (bool?)null,
+                    autoApplied = autoBindImportSetting || autoBuild ? true : (bool?)null,
                     workflowTransactionId = tid,
                     commandTransactionId = targetTxId,
                     commandId,
@@ -731,7 +751,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         /// <summary>
         /// Import-task options the user already supplied via Import Setting return and/or the FilePath gate
         /// (source-type ask_user + picker / typed path). Auto-apply — no second Apply card.
-        /// Iteration / peer KEY / other options still require the normal confirm.
+        /// Other options use the normal confirmation unless covered by the new Workflow's active build approval.
         /// </summary>
         static bool ShouldAutoApplyImportTaskBindOrFilePath(
             AgentToolContext context,
@@ -1421,7 +1441,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         [AgentTool("workflow_apply_configuration_plan",
-            "Execute a configuration plan built by workflow_plan_configuration. The PLATFORM asks the user to approve (you cannot approve for them). " +
+            "Execute a configuration plan built by workflow_plan_configuration. The server reuses the active build approval for routine configuration of its new Workflow; otherwise the PLATFORM asks the user (you cannot approve for them). " +
             "Verifies identity, plan hash and that the Workflow is unchanged, writes in order, reads back and validates. " +
             "Safe to call again after status=partial (resumes without duplicating created tasks). Returns the real command ids, the new revision and the validation result.")]
         public async Task<string> ApplyConfigurationPlan(
@@ -1498,18 +1518,22 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var sim = WorkflowChangeApplier.Clone(commands);
                 var simResult = WorkflowChangeApplier.Apply(sim, ops, new WorkflowChangeOptions { AllowTaskScaffolds = HasApprovedWorkflowTrunkPlan(context) && AgentPlanBL.TryGetScaffoldPlan(context.ChatSessionKey, AgentPlanBL.WorkflowSkillKey, context.UserId, context.DataSourceId) != null, AdoptedKeyToId = created, ExternalCommands = WorkflowConfigPlugin.ResolveExternalCommands, WorkflowTransactionId = tid, CurrentApplicationId = currentApplicationId, DataTransferSettingExists = id => WorkflowConfigPlugin.DataTransferSettingExists(id, tid), DataTransferSettingTransferType = WorkflowConfigPlugin.DataTransferSettingTransferType, ApiTableImportSettingExists = WorkflowConfigPlugin.ApiTableImportSettingExists, JsonFileTableImportSettingExists = WorkflowConfigPlugin.JsonFileTableImportSettingExists, Parameters = baseParams == null ? null : WorkflowParameterModel.Clone(baseParams) });
                 if (!simResult.Ok) return ApiIntegrationConfigBL.Fail("The plan no longer applies cleanly: " + simResult.Error);
+                var childScaffoldError = WorkflowLoopChildContract.ScaffoldError(
+                    AgentPlanBL.TryGetScaffoldPlan(context.ChatSessionKey, AgentPlanBL.WorkflowSkillKey, context.UserId, context.DataSourceId),
+                    sim, WorkflowConfigPlugin.ResolveExternalCommands);
+                if (childScaffoldError != null) return ApiIntegrationConfigBL.Fail(childScaffoldError);
 
                 // Callers in other Workflows may have been added since the plan was built: check again before anything is written.
                 var removalErr = CheckRemovalReferences(context, tid, simResult.RemovedCommandIds);
                 if (removalErr != null) return ApiIntegrationConfigBL.Fail(removalErr);
 
                 // ── the single whole-package confirmation (server-mediated, not a tool argument) ──
-                // Approved Workflow trunk plan → auto-apply scaffold only
-                // (create_workflow + placeholder add_task and/or attach_external).
-                // Avoids a second Apply card after "Approve plan — create Automation + placeholder tasks first".
+                // Reuse the Steps approval for scaffold and routine configuration of its new parent.
+                // Destructive changes, publication and schedules keep the concrete Apply card.
                 if (!row.ConfirmedAt.HasValue)
                 {
-                    var autoScaffold = ShouldAutoApproveTrunkScaffold(context, ops);
+                    var autoScaffold = ShouldAutoApproveTrunkScaffold(context, ops)
+                        || WorkflowBuildApproval.AllowsChanges(WorkflowBuildApproval.Load(context), tid, ops);
                     if (autoScaffold)
                     {
                         AgentConfigPlanStore.SaveProgress(
@@ -1737,7 +1761,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 };
                 var resultJson = JsonConvert.SerializeObject(result);
                 AgentConfigPlanStore.SaveProgress(row.PlanRef, ds, ConfigPlanStatus.Applied, JsonConvert.SerializeObject(created), resultJson, markApplied: true);
-                if (ShouldContinueTypedPipelineAfterScaffold(scaffoldAdvance, backCommands))
+                if (ShouldContinueWorkflowAfterScaffold(scaffoldAdvance, backCommands))
                 {
                     // The shell turn's tool inventory is deliberately restricted. Resume fill in a new turn.
                     try
@@ -1764,10 +1788,32 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         // ── helpers ────────────────────────────────────────────────────────────
 
-        internal static bool ShouldContinueTypedPipelineAfterScaffold(JObject continuation, IReadOnlyList<AppProjectWorkFlowActionExDto> commands)
+        internal static bool ShouldContinueWorkflowAfterScaffold(JObject continuation, IReadOnlyList<AppProjectWorkFlowActionExDto> commands)
             => continuation?.Value<bool?>("workflowOwnedNext") == true
                 && continuation.Value<bool?>("agentPlanFinished") != true
-                && commands != null && new[] { 59, 88, 42 }.All(at => commands.Any(c => c.ActionType == at));
+                && commands != null && (new[] { 59, 88, 42 }.All(at => commands.Any(c => c.ActionType == at))
+                    || commands.Any(c => c.ActionAttribute?.ChildActionList?.Any(e => e.ExternalTransactionId > 0 && e.IsSkip != true) == true));
+
+        internal static string ValidateRootDetailOptions(AppProjectWorkFlowActionExDto command, bool attachedExternal,
+            string notificationMessage, JObject options)
+        {
+            if (command?.ActionAttribute?.IsWorkflowRootCommand != true) return null;
+            const string error = "Workflow root configuration here is limited to Iteration (parent), KEY-to-input mapping (attached child) and logging. Change task structure through workflow_plan_configuration.";
+            if (notificationMessage != null || options == null) return error;
+            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "actionAttribute" };
+            if (attachedExternal)
+                allowed.UnionWith(new[] { "batchLoopKeyMapToFieldId", "batchLoopKeyMapToTransFieldId", "batchLoopKeyMapToFieldName" });
+            else allowed.UnionWith(new[] { "iteration", "isBatchCommand", "peerKeyMap" });
+            foreach (var property in options.Properties())
+            {
+                if (!allowed.Contains(property.Name)) return error;
+                if (!property.Name.Equals("actionAttribute", StringComparison.OrdinalIgnoreCase)) continue;
+                if (property.Value is not JObject attributes || attributes.Properties().Any(p =>
+                    !p.Name.Equals("IsLogCommandStartEnd", StringComparison.OrdinalIgnoreCase)
+                    && !p.Name.Equals("IsLogErrorDetails", StringComparison.OrdinalIgnoreCase))) return error;
+            }
+            return null;
+        }
 
         private sealed class Decision
         {

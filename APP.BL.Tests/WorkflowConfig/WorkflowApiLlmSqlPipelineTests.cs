@@ -179,13 +179,13 @@ public class WorkflowApiLlmSqlPipelineTests
     public void Fresh_fill_turn_is_queued_for_pending_pipeline_but_not_finished_or_specialist_import_plans()
     {
         var (commands, _) = Pipeline();
-        Assert.True(WorkflowConfigPlanPlugin.ShouldContinueTypedPipelineAfterScaffold(
+        Assert.True(WorkflowConfigPlanPlugin.ShouldContinueWorkflowAfterScaffold(
             JObject.Parse("{workflowOwnedNext:true}"), commands));
-        Assert.False(WorkflowConfigPlanPlugin.ShouldContinueTypedPipelineAfterScaffold(
+        Assert.False(WorkflowConfigPlanPlugin.ShouldContinueWorkflowAfterScaffold(
             JObject.Parse("{workflowOwnedNext:true,agentPlanFinished:true}"), commands));
-        Assert.False(WorkflowConfigPlanPlugin.ShouldContinueTypedPipelineAfterScaffold(
+        Assert.False(WorkflowConfigPlanPlugin.ShouldContinueWorkflowAfterScaffold(
             JObject.Parse("{specialistHandoffProposed:true}"), commands));
-        Assert.False(WorkflowConfigPlanPlugin.ShouldContinueTypedPipelineAfterScaffold(
+        Assert.False(WorkflowConfigPlanPlugin.ShouldContinueWorkflowAfterScaffold(
             JObject.Parse("{workflowOwnedNext:true}"), new[] { Command(1, 200), Command(2, 71) }));
     }
 }

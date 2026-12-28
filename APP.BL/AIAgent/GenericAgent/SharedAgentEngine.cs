@@ -1574,10 +1574,10 @@ A render button click arrives as a user message. If the user picked a row or a f
                     StringComparison.OrdinalIgnoreCase)
                 || AgentPlanBL.IsWorkflowTrunkPlan(plan);
             var approvePrompt = shellFirstApprove
-                ? "Review the Workflow-led Steps (scaffold task tree first, then fill each task). Approve to start, or stay to revise."
+                ? "Review the Steps. Approve to create, configure, validate, save and add the new Workflow to the Workflow Automation menu, including loop/input bindings and logging. Iteration uses all DataSet rows unless you request a limit. Routine configuration and menu publication after successful validation continue automatically. Running, scheduling, deletion or changes to existing child task logic require separate approval."
                 : "Review the Steps above. Approve to continue in Workflow Builder, or stay to revise first.";
             var approveDisplay = shellFirstApprove
-                ? "Approve plan — create Automation + placeholder tasks first"
+                ? "Approve — build, save and add Workflow to menu"
                 : "Approve plan — continue in Workflow Builder Agent";
 
             try
@@ -2891,11 +2891,11 @@ A render button click arrives as a user message. If the user picked a row or a f
         private static readonly string ScaffoldPhaseOnlyHardRule = @"
 
 ## Create Automation + placeholder tasks only (platform)
-Agent-plan Current is Create Automation + placeholder tasks. Available tools this turn: workflow_plan_configuration, workflow_apply_configuration_plan, workflow_open, request_workflow_reload, workflow_get_tasks_hierarchy (read-only), ask_user (Application / Workflow name only), explore_platform.
+Agent-plan Current is Create Automation + placeholder tasks. Available tools this turn: workflow_plan_configuration, workflow_apply_configuration_plan, workflow_open, request_workflow_reload, workflow_list_workflows and workflow_get_tasks_hierarchy (read-only), ask_user (Application / Workflow name or missing child target identity), explore_platform.
 ✗ FORBIDDEN: api_cfg_*, import_cfg_*, workflow_list/validate/config_one_task/get_one_task_config on any Workflow, get_existing_transactions, propose_specialist_handoff, Reuse vs Create API questions. ✗ FORBIDDEN this turn: Iteration DataSet SQL, batchLoopKeyMap, LLM prompts, binding setting ids.
 ✓ Step 1 (always): workflow_plan_configuration with create_workflow as the FIRST op (omit workflowTransactionId) → platform auto-applies after Approve → this creates the NEW parent Workflow of this plan.
 ✓ Then, on THAT new parent only (workflowTransactionId = the id returned by apply): add_task placeholders using REAL operation types (59 Call API, 49 Save, 88 Prompt AI LLM, 42 Execute SQL, Import types, or Composition) and/or attach_external to an existing child Workflow; omit setting ids, llmPrompt and sql until fill. Never replace API tasks with Composition or SQL with SELECT 1.
-✓ Need the child's root command id for attach_external? Call workflow_get_tasks_hierarchy on the CHILD (read-only). Do NOT plan changes on the child and do NOT workflow_open the child.
+✓ Child specified by name? First workflow_list_workflows query=the name, then workflow_get_tasks_hierarchy on its real ID (read-only). explore_platform is not a Workflow directory. Ask only if that dedicated lookup finds no exact match or multiple exact matches. Do NOT plan changes on the child and do NOT workflow_open the child.
 ✗ FORBIDDEN: changing or opening an existing Workflow (e.g. the child 2246, or any Workflow id you were not given by this plan's apply) while Current is Scaffold — the platform refuses it.
 ✓ Loop→child shell: create_workflow + attach_external only — do not copy child tasks into the parent.";
 

@@ -20,7 +20,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         public const int SchemaVersion = 1;
 
         /// <summary>Bump when the catalog changes so the Agent / UI / tests see a new revision.</summary>
-        public const string ContractRevision = "wf-contract-13";
+        public const string ContractRevision = "wf-contract-14";
 
         public const int CallAiAgentActionType = 87;
         public const int PromptAiLlmActionType = 88;
@@ -186,7 +186,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             ("workflow_get_module_and_task_config_guide", "implemented", "This contract."),
             ("workflow_list_workflows", "implemented", "List Workflow Automation definitions."),
             ("workflow_get_tasks_hierarchy", "implemented", "Full task tree, edges, parameters of one Workflow."),
-            ("workflow_validate", "implemented", "Structural / binding validation of one saved Workflow."),
+            ("workflow_validate", "implemented", "Saved Workflow validation; expectedChildWorkflowTransactionId + expectedChildInputFieldId + expectedLoopKeyField verify loop-child intent; requireContinueOnError checks requested skip policy."),
             ("workflow_find_prompt_skills", "implemented", "Find real saved Skill IDs and prompt tokens."),
             ("workflow_verify_api_llm_sql_pipeline", "implemented", "Verify saved API JSON, Skill/field and generated SQL bindings; no execution."),
             ("workflow_get_where_used_by_other_workflows", "implemented", "Other Workflows that reference this Workflow via external edges."),
@@ -468,7 +468,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
             "Structure writes use workflow_plan_configuration -> workflow_apply_configuration_plan; task details use workflow_config_one_task after reading workflow_get_one_task_config. Plans bind planRef/hash/user/revision; platform confirms once. Do not claim applied until applied=true.",
             "Plans create 200,42,49,50,205,44,45,43,59,71,66,76,87,88,89. Type89 requires tableUpsertSql and only generates SQL. Type87 needs aiAgent; 88 needs llmPrompt. Outside scaffold, 43/59 require a verified existing binding. Imports may defer settings until fill; see section=type.",
             "Removing a task is blocked while other Workflows reference it; use workflow_get_where_used_by_other_workflows. Detach removes only an edge. publish_to_menu publishes within the existing Application; it cannot move the Workflow.",
-            "Iteration -> existing child Workflow: create parent + attach_external only, pass KEY as child RID, map the peer PK if needed. Keep API/LLM/SQL inside the child; never copy them to the parent. continueOnError=true skips failures only when explicitly wanted.",
+            "Iteration -> child Workflow: resolve its real root/input IDs with read-only hierarchy; attach_external, map KEY to the non-PK input field (not record RID). Missing child is a blocker; empty Composition is not a call. Keep child API/LLM/SQL stop-on-error, set parent continueOnError only if requested; enable logs for per-key Iteration Result outcomes. Verify expected child/input/key via workflow_validate.",
             "Distinguish saved configuration from execution. Use workflow_list_runs/get_run for actual history; never invent successful HTTP, LLM or SQL execution from a valid task tree."
         };
 

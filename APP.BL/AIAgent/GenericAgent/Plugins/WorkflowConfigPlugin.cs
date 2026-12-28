@@ -72,7 +72,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "Read one saved Workflow, size-capped. Returns the real executable task TREE built on the server (root -> children in Sort order, " +
             "with skip / continueOnError / predictValue / emptyDisplay flags, external Transaction owner), the orphan command ids (defined but never " +
             "run - NEVER describe them as children), compact command definitions and compact parameter list. Describe structure ONLY from tree + orphanCommandIds. " +
-            "Read-only.")]
+            "Read-only. May inspect another accessible Workflow to resolve a child root command and its input fields; does not switch this chat's write scope.")]
         public string GetTasksHierarchy(
             AgentToolContext context = null,
             [AgentParam("Workflow TransactionId (configuration id, not a run record id).")] int? workflowTransactionId = null,
@@ -81,7 +81,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         {
             try
             {
-                if (!TryResolveWorkflow(context, workflowTransactionId, out var tid, out var dto, out var err))
+                if (!TryResolveWorkflow(context, workflowTransactionId, out var tid, out var dto, out var err, allowExternalRead: true))
                     return ApiIntegrationConfigBL.Fail(err);
 
                 maxCommands = Math.Clamp(maxCommands <= 0 ? 60 : maxCommands, 1, 200);
@@ -161,7 +161,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "Read-only; run it after any change and report errors honestly.")]
         public string Validate(
             AgentToolContext context = null,
-            [AgentParam("Workflow TransactionId (configuration id).")] int? workflowTransactionId = null)
+            [AgentParam("Workflow TransactionId (configuration id).")] int? workflowTransactionId = null,
+            [AgentParam("For loop -> existing child Workflow, verify this exact target ID and all loop bindings.")] int? expectedChildWorkflowTransactionId = null,
+            [AgentParam("Actual non-PK Level-1 field on the child receiving each loop key.")] int? expectedChildInputFieldId = null,
+            [AgentParam("Expected DataSet loop key column, e.g. EntityId.")] string expectedLoopKeyField = null,
+            [AgentParam("Require the child-call edge to continue on error (only when the user requested skipping failures).")] bool requireContinueOnError = false)
         {
             try
             {
@@ -170,6 +174,21 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 var commands = (dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
                 var issues = WorkflowValidator.Validate(commands, ResolveExternalCommands);
+                if (expectedChildWorkflowTransactionId.HasValue || expectedChildInputFieldId.HasValue || expectedLoopKeyField != null)
+                {
+                    var intentErrors = WorkflowLoopChildContract.Verify(commands, expectedChildWorkflowTransactionId ?? 0,
+                        expectedChildInputFieldId ?? 0, expectedLoopKeyField, requireContinueOnError, ResolveExternalCommands);
+                    var child = expectedChildWorkflowTransactionId > 0
+                        ? App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(expectedChildWorkflowTransactionId.Value, null) : null;
+                    var input = WorkflowParameterModel.RootUnit(child)?.AppTransactionFieldList
+                        ?.FirstOrDefault(f => f.Id != null && Convert.ToInt32(f.Id) == expectedChildInputFieldId);
+                    if (child?.BusinessScopeId != (int)EmAppTransactionScopeUsage.WorkflowAutomation || input == null || input.IsPrimaryKey == true)
+                        intentErrors.Add("Expected child input must be a real non-primary-key Level-1 field on an accessible Workflow.");
+                    issues.AddRange(intentErrors.Select(message => new WorkflowIssue
+                    {
+                        Severity = "error", Code = "LOOP_CHILD_CONTRACT", Message = message, OwnerTransactionId = tid
+                    }));
+                }
                 // DB-backed Iteration DataSet usability (pure validator cannot see empty stub DataSets).
                 foreach (var c in commands)
                 {
@@ -370,12 +389,12 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
         internal static bool TryResolveWorkflow(
             AgentToolContext context, int? requested,
-            out int tid, out AppTransactionExDto dto, out string error)
+            out int tid, out AppTransactionExDto dto, out string error, bool allowExternalRead = false)
         {
             tid = 0; dto = null; error = null;
 
             var host = ReadHostWorkflowId(context);
-            if (host.HasValue && requested.HasValue && requested.Value > 0 && requested.Value != host.Value)
+            if (!IsWorkflowReadOrWriteInScope(host, requested, allowExternalRead))
             {
                 error = $"workflowTransactionId {requested.Value} does not match the Workflow bound to this chat ({host.Value}). " +
                         "Open a new chat for the other workflow instead of crossing scopes.";
@@ -403,6 +422,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             tid = id;
             return true;
         }
+
+        internal static bool IsWorkflowReadOrWriteInScope(int? host, int? requested, bool allowExternalRead)
+            => allowExternalRead || !host.HasValue || !requested.HasValue || requested <= 0 || requested == host;
 
         /// <summary>
         /// True when a Data Transfer setting with that id exists AND belongs to the given Workflow transaction.
