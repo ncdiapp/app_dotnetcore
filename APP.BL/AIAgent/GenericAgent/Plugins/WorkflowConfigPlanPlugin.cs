@@ -1791,7 +1791,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         internal static bool ShouldContinueWorkflowAfterScaffold(JObject continuation, IReadOnlyList<AppProjectWorkFlowActionExDto> commands)
             => continuation?.Value<bool?>("workflowOwnedNext") == true
                 && continuation.Value<bool?>("agentPlanFinished") != true
-                && commands != null && (new[] { 59, 88, 42 }.All(at => commands.Any(c => c.ActionType == at))
+                && commands != null && (commands.Any(c => c.ActionType == 59 || c.ActionType == 88 || c.ActionType == 42)
                     || commands.Any(c => c.ActionAttribute?.ChildActionList?.Any(e => e.ExternalTransactionId > 0 && e.IsSkip != true) == true));
 
         internal static string ValidateRootDetailOptions(AppProjectWorkFlowActionExDto command, bool attachedExternal,

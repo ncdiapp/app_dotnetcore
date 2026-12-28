@@ -283,7 +283,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "URL placeholders (REQUIRED exact prefixes — same as UI Insert Path Parameter / Insert Environment Variable): " +
             "{{PathParams.key}} for path params, {{QueryParams.key}} for query values embedded in the URL, {{Env.VarName}} for provider env vars. " +
             "WRONG: {{entityid}} or {entityid}. RIGHT when pathParams has entityid: .../Entity/{{PathParams.entityid}}. " +
-            "Also list each path key under apiConfig.pathParams (default sample value OK). " +
+            "Provider GET automatically sends a live request and saves the actual response/schema before setup succeeds. " +
+            "Supply concrete sample values from the user's example in apiConfig.pathParams/queryParams; missing inputs or capture failure block completion and mapping. " +
+            "Never supply invented response JSON. Also list each path key under apiConfig.pathParams. " +
             "3rd-party HTTP REQUIRES providerId (>1) AND absolute apiUrl (or baseUrl+url) AND httpMethod — " +
             "empty shells are rejected. Prefer typed create_* for Data Model/Search/SP/Excel. " +
             "On CREATE: if an API with the same URL or ActionCode already exists, PLATFORM asks Reuse vs Create new (do not invent duplicates). " +
@@ -439,17 +441,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                             reuseId, true);
                         if (reused == null)
                             return ApiIntegrationConfigBL.Fail("reuseSettingParameterId " + reuseId + " not found.");
-                        return ApiIntegrationConfigBL.Ok(new
-                        {
-                            saved = false,
-                            reused = true,
-                            settingParameterId = Convert.ToInt32(reused.Id),
-                            providerId = reused.IntergrationSettingId,
-                            api = ApiIntegrationConfigBL.SummarizeApiDetail(reused),
-                            next = "Reused existing API #" + reused.Id + " (" + (reused.ActionCode ?? "") + "). "
-                                   + "Do NOT create another with the same URL. "
-                                   + "If JsonSampleData empty: api_cfg_capture_sample then import_cfg_create_from_api."
-                        });
+                        return CompleteApiSetup(context, reused, saved: false, reused: true);
                     }
 
                     if (existing.Count > 0
@@ -467,17 +459,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                                 pickedId, true);
                             if (reused != null)
                             {
-                                return ApiIntegrationConfigBL.Ok(new
-                                {
-                                    saved = false,
-                                    reused = true,
-                                    settingParameterId = Convert.ToInt32(reused.Id),
-                                    providerId = reused.IntergrationSettingId,
-                                    api = ApiIntegrationConfigBL.SummarizeApiDetail(reused),
-                                    next = "Reused existing API #" + reused.Id + " (" + (reused.ActionCode ?? "") + "). "
-                                           + "Do NOT create another with the same URL. "
-                                           + "Continue capture_sample / import_cfg_create_from_api as needed."
-                                });
+                                return CompleteApiSetup(context, reused, saved: false, reused: true);
                             }
                         }
                         if (pick == null
@@ -498,6 +480,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     }
                 }
 
+                var sampleInputError = ApiLiveSampleGateBL.PrepareForSave(target);
+                if (sampleInputError != null) return ApiIntegrationConfigBL.Fail(sampleInputError);
+
                 var result = AppIntergrationSettingBL.SaveAppIntergrationSettingParameterExDto(target);
                 if (result?.ValidationResult?.HasErrors == true)
                     return ApiIntegrationConfigBL.Fail(ApiIntegrationConfigBL.ValidationMessages(result.ValidationResult));
@@ -505,30 +490,63 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var saved = result?.Object
                     ?? AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(target.Id, true);
                 var savedId = saved?.Id == null ? 0 : Convert.ToInt32(saved.Id);
-                var isThirdParty = (saved?.IntergrationSettingId ?? target.IntergrationSettingId ?? 0) > 0
-                    && (saved?.IntergrationSettingId ?? target.IntergrationSettingId)
-                        != AppIntergrationSettingBL.AppBuiltInProviderId;
-                if (isThirdParty && savedId > 0)
-                    ApiLiveSampleGateBL.MarkUpsertNeedsCapture(context?.ChatSessionKey, savedId);
-
-                return ApiIntegrationConfigBL.Ok(new
-                {
-                    saved = true,
-                    providerId = saved?.IntergrationSettingId ?? target.IntergrationSettingId,
-                    api = ApiIntegrationConfigBL.SummarizeApiDetail(saved),
-                    strippedInventedJsonSampleData = strippedInventedSample ? true : (bool?)null,
-                    next = isThirdParty
-                        ? ("REQUIRED NEXT: api_cfg_capture_sample(settingParameterId="
-                           + savedId
-                           + ", confirmed=true) — live GET/POST response. "
-                           + "✗ FORBIDDEN: invent JsonSampleData or skip capture before import_cfg_create_from_api."
-                           + (strippedInventedSample
-                               ? " (Platform stripped invented jsonSampleData from upsert.)"
-                               : ""))
-                        : null
-                });
+                if (savedId <= 0) return ApiIntegrationConfigBL.Fail("API save did not return a settingParameterId.");
+                return CompleteApiSetup(context, saved, saved: true, strippedInventedSample: strippedInventedSample);
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
+        }
+
+        static string CompleteApiSetup(AgentToolContext context, AppIntergrationSettingParameterExDto api,
+            bool saved, bool reused = false, bool strippedInventedSample = false)
+        {
+            var savedId = Convert.ToInt32(api.Id);
+            var isThirdParty = (api.IntergrationSettingId ?? 0) > 0
+                && api.IntergrationSettingId != AppIntergrationSettingBL.AppBuiltInProviderId;
+            if (isThirdParty && savedId > 0)
+                ApiLiveSampleGateBL.MarkUpsertNeedsCapture(context?.ChatSessionKey, savedId);
+
+            JObject capture = null;
+            if (ApiLiveSampleGateBL.IsProviderGet(api))
+            {
+                try { capture = JObject.FromObject(CaptureOneApiSample(savedId, null, null, null)); }
+                catch (Exception ex) { capture = JObject.FromObject(new { ok = false, error = ex.Message }); }
+                if (capture.Value<bool?>("ok") == true)
+                    ApiLiveSampleGateBL.MarkCaptured(context?.ChatSessionKey, savedId);
+                api = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(savedId) ?? api;
+            }
+
+            var response = JObject.Parse(ApiIntegrationConfigBL.Ok(new
+            {
+                saved,
+                reused,
+                settingParameterId = savedId,
+                providerId = api.IntergrationSettingId,
+                api = ApiIntegrationConfigBL.SummarizeApiDetail(api),
+                strippedInventedJsonSampleData = strippedInventedSample ? true : (bool?)null,
+                next = isThirdParty
+                    ? "REQUIRED NEXT: api_cfg_capture_sample(settingParameterId=" + savedId
+                        + ", confirmed=true) using real request inputs. samplePayloadJson is POST/PUT body only. "
+                        + "Never invent response JSON or map from a failed capture. Keep Workflow runtime inputs dynamic."
+                    : null
+            }));
+            return capture == null ? response.ToString() : FormatGetSetupResult(response, capture);
+        }
+
+        internal static string FormatGetSetupResult(JObject response, JObject capture)
+        {
+            var ready = capture.Value<bool?>("ok") == true && capture.Value<bool?>("captured") == true
+                && capture.Value<bool?>("hasJsonSampleData") == true && capture.Value<bool?>("hasJsonSchema") == true;
+            response["sampleCapture"] = capture;
+            response["readyForMapping"] = ready;
+            response["configurationComplete"] = ready;
+            response["ok"] = ready;
+            response["IsSuccess"] = ready;
+            response["next"] = ready
+                ? "GET API setup complete: real response sample and schema saved. Continue mapping from the captured response; keep Workflow runtime input fields dynamic."
+                : "GET API setup is INCOMPLETE. Fix sample inputs/request and retry api_cfg_capture_sample for this settingParameterId; do not create a duplicate, map responses or claim completion.";
+            if (!ready) response["error"] = capture.Value<string>("error") ?? capture.Value<string>("schemaWarning")
+                ?? "Live GET response sample and schema are required.";
+            return response.ToString();
         }
 
         internal static string ValidateApiProvider(int? providerId)
@@ -1045,7 +1063,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         [AgentTool("api_cfg_capture_sample",
             "UI Send Request for 3rd-party (and REST) APIs: live HTTP with saved config, persist response sample + schema. " +
             "GET → JsonSampleData + JsonSchema. POST/PUT → body from samplePayloadJson or existing JsonSampleData; response → PostResponseDto. " +
-            "After create/update 3rd-party APIs: ask_user multi_choice which to run, then confirmed=true (settingParameterId or idsJson). " +
+            "Provider GET upsert already captures automatically: do not repeat capture when readyForMapping=true. " +
+            "For a failed/incomplete GET setup, fix inputs and retry capture. For other live calls: ask_user which to run, then confirmed=true (settingParameterId or idsJson). " +
+            "GET: pass concrete sample URL values in samplePathParamsJson/sampleQueryParamsJson, NEVER samplePayloadJson. " +
+            "These values are saved for Send Request; Workflow runtime input mappings remain separate. " +
             "Do not use api_cfg_test_api for Response/Payload structure — that tool is a different pipeline.")]
         public string CaptureSample(
             AgentToolContext context = null,
@@ -1054,7 +1075,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             [AgentParam("JSON array of settingParameterIds for batch capture after multi_choice")] string idsJson = null,
             [AgentParam("Optional POST/PUT request body JSON (sets JsonSampleData before call)")] string samplePayloadJson = null,
             [AgentParam("true after ask_user")] bool? confirmed = null,
-            [AgentParam("true = preview only")] bool? dryRun = null)
+            [AgentParam("true = preview only")] bool? dryRun = null,
+            [AgentParam("Single API: JSON object of concrete URL path sample values from the user's example, e.g. {\"entityId\":\"4\"}. Not response JSON.")] string samplePathParamsJson = null,
+            [AgentParam("Single API: JSON object of concrete query sample values. Not a request body or response JSON.")] string sampleQueryParamsJson = null)
         {
             try
             {
@@ -1088,12 +1111,18 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 if (ids.Count == 0)
                     return ApiIntegrationConfigBL.Fail("Provide settingParameterId, actionCode, or idsJson.");
 
+                if (ids.Distinct().Count() > 1 && (!string.IsNullOrWhiteSpace(samplePayloadJson)
+                    || !string.IsNullOrWhiteSpace(samplePathParamsJson) || !string.IsNullOrWhiteSpace(sampleQueryParamsJson)))
+                    return ApiIntegrationConfigBL.Fail("Sample request inputs apply to a single API only; call once per API or omit them for batch capture.");
+
                 var previews = new List<object>();
                 foreach (var id in ids.Distinct())
                 {
                     var dto = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(id);
                     if (dto == null)
                         return ApiIntegrationConfigBL.Fail($"API id {id} not found.");
+                    var inputError = ApiLiveSampleRequestBL.Prepare(dto, samplePayloadJson, samplePathParamsJson, sampleQueryParamsJson);
+                    if (inputError != null) return ApiIntegrationConfigBL.Fail(inputError);
                     var method = (dto.HttpMethd ?? "").Trim();
                     bool isWrite = method.Equals("Post", StringComparison.OrdinalIgnoreCase)
                         || method.Equals("Put", StringComparison.OrdinalIgnoreCase);
@@ -1120,37 +1149,43 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     {
                         count = previews.Count,
                         apis = previews,
-                        note = "Will call each API live (UI Send Request). POST/PUT need samplePayloadJson or existing JsonSampleData. ask_user then confirmed=true."
+                        note = "Will call each API live (UI Send Request), saving concrete sample path/query inputs. POST/PUT need a request body. ask_user then confirmed=true."
                     });
                 }
 
-                if (!string.IsNullOrWhiteSpace(samplePayloadJson) && ids.Count > 1)
-                    return ApiIntegrationConfigBL.Fail("samplePayloadJson applies to a single API only; omit it for batch or call once per API.");
-
                 var results = new List<object>();
-                var okCount = 0;
                 foreach (var id in ids.Distinct())
                 {
-                    var one = CaptureOneApiSample(id, ids.Count == 1 ? samplePayloadJson : null);
+                    var one = CaptureOneApiSample(id, samplePayloadJson, samplePathParamsJson, sampleQueryParamsJson);
                     results.Add(one);
                     if (JObject.FromObject(one).Value<bool?>("ok") == true)
                     {
-                        okCount++;
                         ApiLiveSampleGateBL.MarkCaptured(context?.ChatSessionKey, id);
                     }
                 }
 
-                return ApiIntegrationConfigBL.Ok(new
-                {
-                    capturedCount = okCount,
-                    failedCount = results.Count - okCount,
-                    results
-                });
+                return FormatCaptureResults(results);
             }
             catch (Exception ex) { return ApiIntegrationConfigBL.Fail(ex.Message); }
         }
 
-        static object CaptureOneApiSample(int settingParameterId, string samplePayloadJson)
+        internal static string FormatCaptureResults(IReadOnlyList<object> results)
+        {
+            var rows = new JArray(results.Select(JObject.FromObject));
+            var count = rows.Count(r => r.Value<bool?>("ok") == true);
+            var failed = rows.Count - count;
+            var result = JObject.Parse(ApiIntegrationConfigBL.Ok(new { capturedCount = count, failedCount = failed, results = rows }));
+            if (failed > 0)
+            {
+                result["ok"] = false;
+                result["IsSuccess"] = false;
+                result["error"] = "API sample capture failed for " + failed + " request(s). Check results[].error; capture is incomplete.";
+                result["next"] = "Correct the request and retry with concrete samplePathParamsJson/sampleQueryParamsJson from the user's example. samplePayloadJson is POST/PUT body only. Require a successful live response; never invent sample JSON or claim the API/Workflow is complete after failed capture. Keep Workflow runtime input mappings separate from sample values.";
+            }
+            return result.ToString();
+        }
+
+        static object CaptureOneApiSample(int settingParameterId, string samplePayloadJson, string samplePathParamsJson, string sampleQueryParamsJson)
         {
             var dto = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(settingParameterId);
             if (dto == null)
@@ -1160,10 +1195,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             bool isWrite = method.Equals("Post", StringComparison.OrdinalIgnoreCase)
                 || method.Equals("Put", StringComparison.OrdinalIgnoreCase);
 
-            if (!string.IsNullOrWhiteSpace(samplePayloadJson))
-                dto.JsonSampleData = samplePayloadJson;
-
-            if (isWrite && string.IsNullOrWhiteSpace(dto.JsonSampleData))
+            var inputError = ApiLiveSampleRequestBL.Prepare(dto, samplePayloadJson, samplePathParamsJson, sampleQueryParamsJson);
+            if (inputError != null)
             {
                 return new
                 {
@@ -1171,7 +1204,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     actionCode = dto.ActionCode,
                     httpMethod = dto.HttpMethd,
                     ok = false,
-                    error = "POST/PUT requires request payload. Pass samplePayloadJson or set JsonSampleData via upsert_api first (UI Generate Default Payload / sample body)."
+                    error = inputError
                 };
             }
 
@@ -1216,13 +1249,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             }
 
             var after = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(settingParameterId);
+            var getSampleReady = !string.IsNullOrWhiteSpace(after?.JsonSampleData) && !string.IsNullOrWhiteSpace(after?.JsonSchema);
             return new
             {
                 settingParameterId,
                 actionCode = after?.ActionCode ?? dto.ActionCode,
                 httpMethod = after?.HttpMethd ?? dto.HttpMethd,
-                ok = true,
+                ok = isWrite || getSampleReady,
                 captured = true,
+                error = isWrite || getSampleReady ? null : schemaWarning ?? "Live GET response sample/schema was not saved; API setup is incomplete.",
                 schemaWarning,
                 hasJsonSampleData = !string.IsNullOrWhiteSpace(after?.JsonSampleData),
                 hasJsonSchema = !string.IsNullOrWhiteSpace(after?.JsonSchema),

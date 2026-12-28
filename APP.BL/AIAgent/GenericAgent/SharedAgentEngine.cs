@@ -528,8 +528,8 @@ A render button click arrives as a user message. If the user picked a row or a f
                 // Build SK kernel from tenant Application Settings default provider
                 var kernel = KernelFactory.Build(identity);
                 kernel.FunctionInvocationFilters.Add(new AgentStepFilter(callbacks, enableThinkMode));
-                kernel.AutoFunctionInvocationFilters.Add(
-                    new GenericAgentPruneFilter(BackgroundAgentExecution.Current?.Setting.MaxSteps ?? skillSet.MaxIterations, skillSet.MaxHistoryTokens, resolvedChatKey));
+                var invocationFilter = new GenericAgentPruneFilter(BackgroundAgentExecution.Current?.Setting.MaxSteps ?? skillSet.MaxIterations, skillSet.MaxHistoryTokens, resolvedChatKey);
+                kernel.AutoFunctionInvocationFilters.Add(invocationFilter);
                 if (!string.IsNullOrWhiteSpace(resolvedChatKey) && !hasFormHost)
                 {
                     try
@@ -1216,14 +1216,35 @@ A render button click arrives as a user message. If the user picked a row or a f
                             }).ConfigureAwait(false);
                         }
                     };
-                    await foreach (var chunk in agent.InvokeStreamingAsync(thread, invokeOptions, cancellationToken: ct).ConfigureAwait(false))
+                    for (var retry = 0; retry < 2; retry++)
                     {
-                        var text = chunk.Message.Content ?? "";
-                        if (!string.IsNullOrEmpty(text))
+                        await foreach (var chunk in agent.InvokeStreamingAsync(thread, invokeOptions, cancellationToken: ct).ConfigureAwait(false))
                         {
-                            fullResponse.Append(text);
-                            await Safe(callbacks?.OnToken, text).ConfigureAwait(false);
+                            var text = chunk.Message.Content ?? "";
+                            if (!string.IsNullOrEmpty(text))
+                            {
+                                fullResponse.Append(text);
+                                await Safe(callbacks?.OnToken, text).ConfigureAwait(false);
+                            }
                         }
+                        var unfinishedPlan = isWorkflowSkill
+                            ? WorkflowConfig.WorkflowBuildApproval.Load(context) : null;
+                        if (!WorkflowConfig.WorkflowTurnRecovery.ShouldRetry(unfinishedPlan, fullResponse.ToString(),
+                            invocationFilter.StoppedForUserInteraction, BackgroundAgentExecution.Current != null, retry))
+                        {
+                            if (retry > 0 && string.IsNullOrWhiteSpace(fullResponse.ToString())
+                                && !invocationFilter.StoppedForUserInteraction && unfinishedPlan != null)
+                            {
+                                var incomplete = "Workflow " + unfinishedPlan.ScaffoldWorkflowTransactionId
+                                    + " configuration remains incomplete: the model returned an empty response after one automatic retry. Current step: "
+                                    + AgentPlanBL.GetCurrentStep(unfinishedPlan)?.Title + ".";
+                                fullResponse.Append(incomplete);
+                                await Safe(callbacks?.OnToken, incomplete).ConfigureAwait(false);
+                            }
+                            break;
+                        }
+                        AgentLoopLog.Write("RUN_CONTINUE", "reason=empty-workflow-reply retry=1");
+                        thread.ChatHistory.AddUserMessage(WorkflowConfig.WorkflowTurnRecovery.Instruction(unfinishedPlan));
                     }
 
                     runSw.Stop();
@@ -3049,6 +3070,7 @@ Scaffold is done. Available tools depend on agent-plan Current:
             private readonly int _tokenBudget;
             private readonly int _maxIterations;
             private readonly string _chatSessionKey;
+            public bool StoppedForUserInteraction { get; private set; }
 
             public GenericAgentPruneFilter(int maxIterations, int tokenBudget = 0, string chatSessionKey = null)
             {
@@ -3076,6 +3098,7 @@ Scaffold is done. Available tools depend on agent-plan Current:
                 // otherwise the LLM may keep "Reasoning…" forever after the card is on screen.
                 if (BackgroundAgentExecution.Current == null && (AgentHitlBridge.ConsumeEndTurn(_chatSessionKey) || LooksLikeStopAfterTool(toolName, ctx.Result)))
                 {
+                    StoppedForUserInteraction = true;
                     ctx.Terminate = true;
                     AgentLoopLog.Write("LLM_OUT", "terminate=true after=" + toolName);
                 }

@@ -590,7 +590,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             return FormConfigCommandDataTransferService.UpsertDataTransfer(
                 txnId, dataTransferId, description, internalCode, transferTypeId,
                 destinationTransactionId, mappingsJson, confirmed, dryRun,
-                bindToCommandId, isNeedToOpenNewForm, autoCompleteResponseMappings);
+                bindToCommandId, isNeedToOpenNewForm, autoCompleteResponseMappings, context?.ChatSessionKey);
         }
 
         [AgentTool("delete_data_transfer",

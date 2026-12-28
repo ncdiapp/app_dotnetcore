@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Concurrent;
+using APP.Components.EntityDto;
+using Newtonsoft.Json.Linq;
 
 namespace App.BL.AIAgent.GenericAgent.ApiProvider
 {
     /// <summary>
-    /// Forces live api_cfg_capture_sample after 3rd-party upsert before Import Setting create.
+    /// Forces live capture during provider GET setup and before dependent mapping.
     /// Prevents inventing JsonSampleData in upsert_api and building wrong mappings.
     /// </summary>
     public static class ApiLiveSampleGateBL
@@ -45,6 +47,36 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             var k = Key(chatSessionKey, apiOperationId);
             if (Captured.ContainsKey(k)) return false;
             return NeedsCapture.ContainsKey(k);
+        }
+
+        internal static bool IsProviderGet(AppIntergrationSettingParameterExDto api) => api != null
+            && api.IntergrationSettingId > 0
+            && api.IntergrationSettingId != AppIntergrationSettingBL.AppBuiltInProviderId
+            && string.Equals(api.HttpMethd?.Trim(), "Get", StringComparison.OrdinalIgnoreCase);
+
+        internal static string PrepareForSave(AppIntergrationSettingParameterExDto api)
+        {
+            if (!IsProviderGet(api)) return null;
+            var error = ApiLiveSampleRequestBL.Prepare(api);
+            if (error != null) return error;
+            // A failed refresh must not leave an older response usable as the new API's sample.
+            api.JsonSampleData = null;
+            api.JsonSchema = null;
+            return null;
+        }
+
+        internal static string RefuseMappingWithoutLiveSample(string chatSessionKey, AppIntergrationSettingParameterExDto api)
+        {
+            if (!IsProviderGet(api)) return null;
+            var id = Convert.ToInt32(api.Id);
+            if (NeedsLiveCapture(chatSessionKey, id) || string.IsNullOrWhiteSpace(api.JsonSampleData)
+                || string.IsNullOrWhiteSpace(api.JsonSchema))
+                return "LIVE_SAMPLE_REQUIRED: GET API " + id
+                    + " needs a successful live response sample and schema before mapping. "
+                    + "Provide concrete sample path/query inputs and call api_cfg_capture_sample; do not invent response JSON.";
+            try { JToken.Parse(api.JsonSampleData); }
+            catch { return "LIVE_SAMPLE_REQUIRED: GET API " + id + " has invalid response JSON. Capture a real response before mapping."; }
+            return null;
         }
 
         /// <summary>Null = ok; otherwise error for create_from_api.</summary>

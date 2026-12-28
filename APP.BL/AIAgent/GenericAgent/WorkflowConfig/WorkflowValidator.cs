@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using APP.Components.EntityDto;
 
 namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
@@ -432,6 +433,10 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                     {
                         issues.Add(Issue("error", "SQL_EMPTY", $"Command {id} '{c.Name}' (Execute SQL) has no SQL in NotificationMessage.", owner, id, null));
                     }
+                    if (!string.IsNullOrWhiteSpace(sql) && Regex.Matches(sql, @"\[(?:GlobalTF|TF)_[^\]]*\]", RegexOptions.IgnoreCase)
+                        .Cast<Match>().Any(m => !Regex.IsMatch(m.Value, @"^\[(?:GlobalTF|TF)_[1-9]\d*_[^\]]+\]$", RegexOptions.IgnoreCase)))
+                        issues.Add(Issue("error", "SQL_FIELD_TOKEN_UNRESOLVED",
+                            $"Command {id} '{c.Name}': SQL contains a field-token placeholder without a real positive field ID. Read the Workflow parameters and insert the actual [GlobalTF_ID_DbName] token.", owner, id, null));
                     break;
 
                 case WorkflowContractCatalog.CallApiOperationActionType:

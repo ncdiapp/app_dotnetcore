@@ -128,13 +128,8 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
             if (dto?.Id == null)
                 return (false, "API Operation " + apiOperationId + " not found");
 
-            var method = (dto.HttpMethd ?? "").Trim();
-            var isWrite = method.Equals("Post", StringComparison.OrdinalIgnoreCase)
-                          || method.Equals("Put", StringComparison.OrdinalIgnoreCase);
-            if (!string.IsNullOrWhiteSpace(samplePayloadJson))
-                dto.JsonSampleData = samplePayloadJson;
-            if (isWrite && string.IsNullOrWhiteSpace(dto.JsonSampleData))
-                return (false, "POST/PUT needs samplePayloadJson before live capture");
+            var inputError = ApiLiveSampleRequestBL.Prepare(dto, samplePayloadJson);
+            if (inputError != null) return (false, inputError);
 
             try
             {
@@ -143,6 +138,15 @@ namespace App.BL.AIAgent.GenericAgent.ApiProvider
                     return (false, ValidationMessages(callResult.ValidationResult) ?? "Live capture failed");
 
                 var refreshed = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(apiOperationId);
+                if (ApiLiveSampleGateBL.IsProviderGet(refreshed) && !string.IsNullOrWhiteSpace(refreshed.JsonSampleData))
+                {
+                    var schemaResult = DataExchangeSettingBL.GenerateDefaultSchemaAndDataSetMappingFromSampleJson(refreshed);
+                    if (schemaResult?.ValidationResult?.HasErrors == true)
+                        return (false, ValidationMessages(schemaResult.ValidationResult));
+                    refreshed = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(apiOperationId);
+                    var sampleError = ApiLiveSampleGateBL.RefuseMappingWithoutLiveSample(null, refreshed);
+                    if (sampleError != null) return (false, sampleError);
+                }
                 if (string.IsNullOrWhiteSpace(refreshed?.JsonSampleData)
                     && string.IsNullOrWhiteSpace(refreshed?.PostResponseDto?.ResponseJsonData))
                     return (false, "Live capture returned empty sample");

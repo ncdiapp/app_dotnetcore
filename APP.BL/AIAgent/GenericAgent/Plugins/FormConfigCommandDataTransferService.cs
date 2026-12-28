@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using App.BL;
+using App.BL.AIAgent.GenericAgent.ApiProvider;
 using App.BL.AIAgent.GenericAgent.WorkflowConfig;
 using App.BL.AppBuilderAgent.Plugins;
 using APP.Components.Dto;
@@ -394,7 +395,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             bool? dryRun,
             int? bindToCommandId = null,
             bool? isNeedToOpenNewForm = null,
-            bool? autoCompleteResponseMappings = null)
+            bool? autoCompleteResponseMappings = null,
+            string chatSessionKey = null)
         {
             try
             {
@@ -464,6 +466,15 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 }
 
                 if (destinationTransactionId.HasValue) dto.DestinationTransactionId = destinationTransactionId;
+
+                if ((dto.TransferTypeId == (int)EmAppTransactionDataTransferType.FromDataModelToApi
+                    || dto.TransferTypeId == (int)EmAppTransactionDataTransferType.FromApiToDataModel)
+                    && int.TryParse(dto.InternalCode, out var apiId) && apiId > 0)
+                {
+                    var api = AppIntergrationSettingBL.RetrieveOneAppIntergrationSettingParameterExDto(apiId);
+                    var sampleError = ApiLiveSampleGateBL.RefuseMappingWithoutLiveSample(chatSessionKey, api);
+                    if (sampleError != null) return Fail(sampleError);
+                }
 
                 // Ensure source TransactionId stays on open form TX for types that use "from data model".
                 var tType = dto.TransferTypeId ?? (int)EmAppTransactionDataTransferType.FromDataModelToDataModel;

@@ -378,7 +378,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 // Simple API fix: auto live Send Request (same as api_cfg_capture_sample) when sample empty.
                 var needsSample = string.IsNullOrWhiteSpace(api.JsonSampleData)
-                    || ApiLiveSampleGateBL.NeedsLiveCapture(context?.ChatSessionKey, apiOperationId.Value);
+                    || ApiLiveSampleGateBL.NeedsLiveCapture(context?.ChatSessionKey, apiOperationId.Value)
+                    || ApiLiveSampleGateBL.RefuseMappingWithoutLiveSample(context?.ChatSessionKey, api) != null;
                 if (needsSample)
                 {
                     var capture = ApiIntegrationConfigBL.TryLiveCaptureSample(apiOperationId.Value);
@@ -442,6 +443,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                             "API still has empty JsonSampleData after live capture")
                         .ConfigureAwait(false);
                 }
+
+                var sampleError = ApiLiveSampleGateBL.RefuseMappingWithoutLiveSample(context?.ChatSessionKey, api);
+                if (sampleError != null) return ApiIntegrationConfigBL.FailCreateFromApiContinue(sampleError);
 
                 var toExisting = importToExistingTable == true;
                 var doTables = createTables != false;
