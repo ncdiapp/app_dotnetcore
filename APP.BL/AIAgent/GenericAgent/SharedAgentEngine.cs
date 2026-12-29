@@ -548,7 +548,19 @@ A render button click arrives as a user message. If the user picked a row or a f
                 }
 
                 var isWorkflowSkill = string.Equals(skillKey, AgentPlanBL.WorkflowSkillKey, StringComparison.OrdinalIgnoreCase);
-                if (BackgroundAgentExecution.Current == null)
+                var workflowIntent = isWorkflowSkill && BackgroundAgentExecution.Current == null && !context.IsDeterministic
+                    ? await WorkflowTurnIntent.ClassifyAsync(userMessage, chatHistory, kernel, ct).ConfigureAwait(false)
+                    : null;
+                var readOnlyWorkflowTurn = workflowIntent?.ReadOnly == true;
+                // A new creation goal needs fresh approval; only explicit continuation recovers an old plan.
+                var workflowPlanTurn = isWorkflowSkill && (workflowIntent == null || workflowIntent.UsesConstructionPlan);
+                var workflowPlanRecoveryTurn = isWorkflowSkill
+                    && (workflowIntent == null || workflowIntent.Kind == WorkflowIntentKind.Continue);
+                if (workflowIntent != null)
+                    AgentLoopLog.Write("WORKFLOW_INTENT", "intent=" + workflowIntent.Kind
+                        + " readOnly=" + readOnlyWorkflowTurn + " constructionPlan=" + workflowPlanTurn);
+                if (BackgroundAgentExecution.Current == null && !readOnlyWorkflowTurn
+                    && (workflowIntent == null || workflowIntent.Kind == WorkflowIntentKind.OtherAction))
                 {
                     var transactionHandoff = await StandaloneTransactionRequest.TryRouteAsync(userMessage, chatHistory, context,
                         goal => SpecialistHandoffPlugin.ProposeSpecialistHandoff(AppBuilderEditorConstants.SkillKey,
@@ -567,15 +579,18 @@ A render button click arrives as a user message. If the user picked a row or a f
                 }
                 if (string.Equals(skillKey, AppBuilderEditorConstants.SkillKey, StringComparison.OrdinalIgnoreCase))
                     systemPrompt += StandaloneTransactionRequest.BuilderInstructions;
-                if (isWorkflowSkill) systemPrompt += WorkflowPipelineAgentRules.Instructions;
+                if (isWorkflowSkill && !readOnlyWorkflowTurn) systemPrompt += WorkflowPipelineAgentRules.Instructions;
                 // Chat-plan recovery and UI handoff cards do not drive a background command.
-                if (BackgroundAgentExecution.Current == null)
+                if (BackgroundAgentExecution.Current == null && !readOnlyWorkflowTurn)
                 {
-                    var schedulerRequest = AgentPlanBL.LooksLikeSchedulerRequest(userMessage);
-                    var workflowOwnedLive = !schedulerRequest
+                    var schedulerRequest = workflowIntent != null
+                        ? workflowIntent.Kind == WorkflowIntentKind.Schedule
+                        : AgentPlanBL.LooksLikeSchedulerRequest(userMessage);
+                    var workflowOwnedLive = !schedulerRequest && (workflowIntent == null || workflowPlanTurn)
                         && AgentPlanBL.LooksWorkflowOwnedLiveImport(userMessage, chatHistory);
                     var needsWorkflowConstructionPlan = !schedulerRequest
-                        && AgentPlanPlannerBL.LooksNeedsWorkflowConstructionPlan(userMessage, chatHistory);
+                        && (workflowIntent != null ? workflowPlanTurn
+                            : AgentPlanPlannerBL.LooksNeedsWorkflowConstructionPlan(userMessage, chatHistory));
                     var isImportSkill = string.Equals(
                         skillKey, AgentPlanBL.ImportSkillKey, StringComparison.OrdinalIgnoreCase);
 
@@ -624,7 +639,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                     {
                         // Already injected WorkflowSchedulerRequestHardRule — skip import trunk / return branches.
                     }
-                    else if (isWorkflowSkill && LooksLikeNonImportSpecialistBranchReturn(userMessage, chatHistory))
+                    else if (workflowPlanRecoveryTurn && LooksLikeNonImportSpecialistBranchReturn(userMessage, chatHistory))
                     {
                         // Forms/App Builder (or other Specialist) returned — force-advance if pointer lagged,
                         // then platform-drive next action (Hand off / Finish / ContinueInPlace).
@@ -710,7 +725,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                         systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterSpecialistBranchReturnHardRule;
                         systemPrompt = (systemPrompt ?? "") + "\n\n" + PlatformContinueMustActHardRule;
                     }
-                    else if (isWorkflowSkill && LooksLikeImportSettingBranchReturn(userMessage, chatHistory))
+                    else if (workflowPlanRecoveryTurn && LooksLikeImportSettingBranchReturn(userMessage, chatHistory))
                     {
                         // Import Setting returned → usually ContinueInPlace (Bind + FilePath). Still force
                         // Hand off / Finish when the plan pointer already moved past Bind.
@@ -799,7 +814,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                         systemPrompt = (systemPrompt ?? "") + "\n\n" + AgentPlanAlreadyApprovedHardRule;
                         systemPrompt = (systemPrompt ?? "") + "\n\n" + PlatformContinueMustActHardRule;
                     }
-                    else if (isWorkflowSkill && LooksLikePlatformContinueResume(userMessage, chatHistory))
+                    else if (workflowPlanRecoveryTurn && LooksLikePlatformContinueResume(userMessage, chatHistory))
                     {
                         // Explicit Resume / [platform_continue] after a stalled Return.
                         try
@@ -856,11 +871,11 @@ A render button click arrives as a user message. If the user picked a row or a f
                             systemPrompt = (systemPrompt ?? "") + "\n\n" + AfterSpecialistBranchReturnHardRule;
                         }
                     }
-                    else if (isWorkflowSkill && LooksLikeStuckAfterImportBoundBeforeForms(userMessage, chatHistory))
+                    else if (workflowPlanRecoveryTurn && LooksLikeStuckAfterImportBoundBeforeForms(userMessage, chatHistory))
                     {
                         systemPrompt = (systemPrompt ?? "") + "\n\n" + StuckAfterImportBoundContinueTrunkHardRule;
                     }
-                    else if (isWorkflowSkill && (workflowOwnedLive || needsWorkflowConstructionPlan))
+                    else if (workflowPlanTurn && (workflowOwnedLive || needsWorkflowConstructionPlan))
                     {
                         if (workflowOwnedLive)
                         {
@@ -873,7 +888,8 @@ A render button click arrives as a user message. If the user picked a row or a f
                             systemPrompt = (systemPrompt ?? "") + "\n\n" + WorkflowConstructionShellFirstHardRule;
                         }
                         var trunkApproved = await OfferWorkflowOwnedAgentPlanAsync(
-                            userMessage, chatHistory, callbacks, resolvedChatKey, userId, dsId, kernel, ct)
+                            userMessage, chatHistory, callbacks, resolvedChatKey, userId, dsId, kernel, ct,
+                            reuseExisting: workflowIntent?.Kind != WorkflowIntentKind.Create)
                             .ConfigureAwait(false);
                         if (!trunkApproved)
                         {
@@ -898,7 +914,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                     // List→loop→detail: Workflow tree may already be complete while Steps stuck on Automate.
                     // Always reconcile for Workflow skill (not only when the latest user text still looks "live").
                     // Skip early "plan Done" exit when the user explicitly asked to schedule this turn.
-                    if (isWorkflowSkill && !schedulerRequest)
+                    if (workflowPlanTurn && !schedulerRequest)
                     {
                         try
                         {
@@ -952,7 +968,7 @@ A render button click arrives as a user message. If the user picked a row or a f
 
                     // Plan Current already on Forms/App Builder (or another Specialist) but Hand-off card missing:
                     // platform re-proposes and STOPs — do not leave the LLM to invent Done while Current stays on Forms.
-                    if (isWorkflowSkill
+                    if (workflowPlanTurn
                         && !LooksLikeAppBuilderBranchReturn(userMessage, chatHistory)
                         && !LooksLikeNonImportSpecialistBranchReturn(userMessage, chatHistory))
                     {
@@ -1046,9 +1062,12 @@ A render button click arrives as a user message. If the user picked a row or a f
                 var callableTools = toolRows
                     .Where(r => !IsPromptHintTool(r) && !IsBrokenBuiltInTool(r))
                     .ToList();
+                if (readOnlyWorkflowTurn)
+                    callableTools = callableTools.Where(r => WorkflowReadOnlyTools.IsAllowed(r.ToolType, r.ToolConfig)).ToList();
+                var readOnlyFunctions = new HashSet<KernelFunction>();
                 // Approve + Scaffold Current: only shell tools — blocks api_cfg_upsert Reuse/Create ask
                 // and exploring old Workflow 2246 before create_workflow.
-                var scaffoldPhase = BackgroundAgentExecution.Current == null && isWorkflowSkill
+                var scaffoldPhase = BackgroundAgentExecution.Current == null && workflowPlanTurn
                     && AgentPlanBL.SessionCurrentIsScaffold(
                         resolvedChatKey, skillKey, userId, dsId);
                 AgentPlan toolGatePlan = null;
@@ -1061,7 +1080,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                     kernel.AutoFunctionInvocationFilters.Add(
                         new ScaffoldPhaseToolGateFilter(resolvedChatKey, skillKey, userId, dsId));
                 }
-                else if (BackgroundAgentExecution.Current == null && isWorkflowSkill
+                else if (BackgroundAgentExecution.Current == null && workflowPlanTurn
                          && AgentPlanBL.SessionHasApprovedWorkflowAgentPlan(
                              resolvedChatKey, skillKey, userId, dsId)
                          && !AgentPlanBL.SessionCurrentIsScaffold(
@@ -1079,8 +1098,12 @@ A render button click arrives as a user message. If the user picked a row or a f
                         new FillPhaseToolGateFilter(resolvedChatKey, skillKey, userId, dsId));
                 }
                 if (callableTools.Count > 0)
-                    kernel.Plugins.AddFromFunctions("tools",
-                        callableTools.Select(r => WrapRegisteredTool(r, context, skillSet.MaxToolResultChars, instancePool)).ToArray());
+                {
+                    var functions = callableTools.Select(r => WrapRegisteredTool(r, context,
+                        skillSet.MaxToolResultChars, instancePool, readOnlyWorkflowTurn)).ToArray();
+                    kernel.Plugins.AddFromFunctions("tools", functions);
+                    readOnlyFunctions.UnionWith(kernel.Plugins["tools"]);
+                }
 
                 // Interactive: ensure ask_user is always available (even if not subscribed via library).
                 // Deterministic: never inject — ask_user returns error if somehow invoked.
@@ -1088,10 +1111,12 @@ A render button click arrives as a user message. If the user picked a row or a f
                     && !KernelHasFunction(kernel, "ask_user"))
                 {
                     kernel.Plugins.AddFromFunctions("hitl", new[] { CreateAskUserKernelFunction(context) });
+                    readOnlyFunctions.UnionWith(kernel.Plugins["hitl"]);
                 }
 
-                AgentCapabilityRoutingBL.EnsureInteractiveHandoffTool(kernel, context, scaffoldPhase);
-                if (!context.IsDeterministic)
+                if (!readOnlyWorkflowTurn)
+                    AgentCapabilityRoutingBL.EnsureInteractiveHandoffTool(kernel, context, scaffoldPhase);
+                if (!context.IsDeterministic && !readOnlyWorkflowTurn)
                 {
                     if (isWorkflowSkill)
                         systemPrompt += AgentCapabilityRoutingBL.WorkflowIntegrationInstructions;
@@ -1137,6 +1162,8 @@ A render button click arrives as a user message. If the user picked a row or a f
 
                 foreach (var srv in mcpServers)
                 {
+                    // Remote tool names/descriptions do not establish a read-only execution contract.
+                    if (readOnlyWorkflowTurn) continue;
                     if (!string.Equals(srv.ServerType, "streamable-http", StringComparison.OrdinalIgnoreCase)) continue;
                     if (string.IsNullOrWhiteSpace(srv.ServerUrl)) continue;
                     try
@@ -1161,6 +1188,16 @@ A render button click arrives as a user message. If the user picked a row or a f
                     }
                     catch (Exception ex) { log.Warn(ex, $"MCP server {srv.ServerUrl} skipped"); }
                 }
+
+                if (readOnlyWorkflowTurn)
+                {
+                    WorkflowReadOnlyTools.RestrictKernel(kernel, readOnlyFunctions);
+                    systemPrompt += WorkflowTurnIntent.ReadOnlyInstructions;
+                    if (workflowIntent.Kind == WorkflowIntentKind.Unclear)
+                        systemPrompt += "\nThe intent could not be established reliably. Do not claim a build is authorized; clarify the requested action if needed.";
+                }
+                else if (workflowIntent?.Kind == WorkflowIntentKind.Modify)
+                    systemPrompt += WorkflowTurnIntent.ModifyInstructions;
 
                 context.AvailableToolNames.Clear();
                 context.AvailableToolNames.UnionWith(kernel.Plugins.SelectMany(p => p).Select(f => f.Name));
@@ -1253,7 +1290,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                                 await Safe(callbacks?.OnToken, text).ConfigureAwait(false);
                             }
                         }
-                        var unfinishedPlan = isWorkflowSkill
+                        var unfinishedPlan = workflowPlanTurn
                             ? WorkflowConfig.WorkflowBuildApproval.Load(context) : null;
                         var madeProgress = invocationFilter.CompletedConfigurationWrites > writesBefore;
                         var builderCheck = BuilderCommandCompletion.Check(skillKey,
@@ -1600,11 +1637,12 @@ A render button click arrives as a user message. If the user picked a row or a f
             int userId,
             int dataSourceId,
             Kernel kernel,
-            CancellationToken ct)
+            CancellationToken ct,
+            bool reuseExisting = true)
         {
             try
             {
-                if (!string.IsNullOrWhiteSpace(chatSessionKey) && userId > 0)
+                if (reuseExisting && !string.IsNullOrWhiteSpace(chatSessionKey) && userId > 0)
                 {
                     var detail = AppGenericAgentSessionBL.LoadBySessionKey(
                         chatSessionKey, AgentPlanBL.WorkflowSkillKey, userId, dataSourceId);
@@ -2382,7 +2420,8 @@ A render button click arrives as a user message. If the user picked a row or a f
         // Registered tool wrapper (AppAgentToolEngine → KernelFunction)
         // ─────────────────────────────────────────────────────────────────────
 
-        private static KernelFunction WrapRegisteredTool(TbToolDto row, AgentToolContext context, int maxChars, Dictionary<string, object>? instancePool = null)
+        private static KernelFunction WrapRegisteredTool(TbToolDto row, AgentToolContext context, int maxChars,
+            Dictionary<string, object>? instancePool = null, bool readOnly = false)
         {
             var parameters = ParseKernelParameters(row.ParameterSchemaJson);
             var cap        = maxChars > 0 ? maxChars : DefaultMaxToolResultChars;
@@ -2396,6 +2435,12 @@ A render button click arrives as a user message. If the user picked a row or a f
                     var strArgs = args
                         .Where(kv => kv.Value != null)
                         .ToDictionary(kv => kv.Key, kv => kv.Value?.ToString() ?? "");
+                    if (readOnly)
+                    {
+                        var error = WorkflowReadOnlyTools.ValidateArguments(toolConfig, strArgs);
+                        if (error != null)
+                            return JObject.FromObject(new { IsSuccess = false, Error = error }).ToString();
+                    }
                     var result = await AppAgentToolEngine.Dispatch(toolType, toolConfig, strArgs, context, ct, instancePool, row.ToolName)
                                                          .ConfigureAwait(false);
                     result = DataAnalyze.AgentDataAnalyzeHook.MaybeCacheAndRewrite(context, toolType, row.ToolName, result, strArgs);
