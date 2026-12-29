@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using APP.Components.Dto;
 using APP.Components.EntityDto;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
 {
@@ -17,6 +18,7 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
     /// </summary>
     public sealed class WorkflowChangeOp
     {
+        [JsonExtensionData] public IDictionary<string, JToken> UnknownOptions { get; set; }
         /// <summary>create_workflow | add_task | attach_task | attach_external | detach | detach_external | remove_task | reorder | set_edge | set_sql | rename_task</summary>
         [JsonProperty("op")] public string Op { get; set; }
         /// <summary>add_task only: stable key ([a-z][a-z0-9_]{0,39}) used by later ops of the same plan.</summary>
@@ -207,6 +209,12 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                         return null;
                     }
                     o.Op = o.Op.Trim().ToLowerInvariant();
+                    if (o.UnknownOptions?.Count > 0)
+                    {
+                        error = $"Operation #{i + 1}: unsupported option(s): {string.Join(", ", o.UnknownOptions.Keys)}. "
+                            + "For edge failure handling use continueOnError (not isContinueOnError); external set_edge also needs transaction.";
+                        return null;
+                    }
                 }
                 return ops;
             }
@@ -685,19 +693,32 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         private static string SetEdge(List<AppProjectWorkFlowActionExDto> cmds, WorkflowChangeOp op, WorkflowChangeResult res, out string summary)
         {
             summary = null;
-            var task = ResolveCommand(cmds, op.Task, res, "task", out var te);
-            if (task == null) return te;
             var parent = ResolveComposition(cmds, op.Parent, res, out var pe);
             if (parent == null) return pe;
             if (!op.Skip.HasValue && !op.ContinueOnError.HasValue && !op.PredictValue.HasValue)
                 return "provide at least one of skip, continueOnError, predictValue.";
-            var edge = OwnEdges(parent).FirstOrDefault(e => e.CommandId == IdOf(task));
-            if (edge == null) return $"{Describe(task)} is not attached under {Describe(parent)}.";
+            AppProjectWorkFlowActionExDto task = null;
+            ChildTransactionCommandDto edge;
+            if (op.Transaction.HasValue)
+            {
+                if (op.Transaction <= 0 || !int.TryParse(op.Task, out var externalCommandId) || externalCommandId <= 0)
+                    return "External set_edge requires a positive transaction and the actual child command id in task.";
+                edge = parent.ActionAttribute?.ChildActionList?.FirstOrDefault(e =>
+                    e.ExternalTransactionId == op.Transaction && e.CommandId == externalCommandId);
+                if (edge == null) return $"External command {externalCommandId} of Transaction {op.Transaction} is not attached under {Describe(parent)}.";
+            }
+            else
+            {
+                task = ResolveCommand(cmds, op.Task, res, "task", out var te);
+                if (task == null) return te + " For an external edge, include transaction:<child Workflow id>.";
+                edge = OwnEdges(parent).FirstOrDefault(e => e.CommandId == IdOf(task));
+                if (edge == null) return $"{Describe(task)} is not attached under {Describe(parent)}.";
+            }
             var changes = new List<string>();
             if (op.Skip.HasValue) { edge.IsSkip = op.Skip.Value; changes.Add("skip=" + op.Skip.Value); }
             if (op.ContinueOnError.HasValue) { edge.IsGoToNextCommandWithError = op.ContinueOnError.Value; changes.Add("continueOnError=" + op.ContinueOnError.Value); }
             if (op.PredictValue.HasValue) { edge.PredictValue = op.PredictValue.Value; changes.Add("predictValue=" + op.PredictValue.Value); }
-            summary = $"Update link {TaskLabel(parent)} → {TaskLabel(task)}: {string.Join(", ", changes)}.";
+            summary = $"Update link {TaskLabel(parent)} → {(op.Transaction.HasValue ? "external command " + op.Task + " (Transaction " + op.Transaction + ")" : TaskLabel(task))}: {string.Join(", ", changes)}.";
             return null;
         }
 

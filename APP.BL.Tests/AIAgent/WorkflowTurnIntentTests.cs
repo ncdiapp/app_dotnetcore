@@ -28,6 +28,7 @@ public class WorkflowTurnIntentTests
         public Kernel? ReceivedKernel { get; private set; }
         public string Response { get; init; } = "{\"intent\":\"analyze\"}";
         public Exception? Failure { get; init; }
+        public int FailuresBeforeSuccess { get; init; } = int.MaxValue;
         public int Calls { get; private set; }
         public IReadOnlyDictionary<string, object?> Attributes { get; } = new Dictionary<string, object?>();
 
@@ -38,7 +39,7 @@ public class WorkflowTurnIntentTests
             Received = chatHistory;
             Settings = executionSettings;
             ReceivedKernel = kernel;
-            if (Failure != null) throw Failure;
+            if (Failure != null && Calls <= FailuresBeforeSuccess) throw Failure;
             return Task.FromResult<IReadOnlyList<ChatMessageContent>>(new[] { new ChatMessageContent(AuthorRole.Assistant, Response) });
         }
 
@@ -130,6 +131,8 @@ public class WorkflowTurnIntentTests
         var intent = await WorkflowTurnIntent.ClassifyAsync(AnalysisRequest, null, KernelFor(failed), default);
         Assert.True(intent.ReadOnly);
         Assert.False(intent.UsesConstructionPlan);
+        Assert.True(intent.ClassificationFailed);
+        Assert.Equal(2, failed.Calls);
         var cancelled = new IntentModel { Failure = new OperationCanceledException() };
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
             WorkflowTurnIntent.ClassifyAsync(AnalysisRequest, null, KernelFor(cancelled), default));
@@ -146,5 +149,34 @@ public class WorkflowTurnIntentTests
         Assert.Equal(request, payload.Value<string>("currentRequest"));
         Assert.Equal(10, ((JArray)payload["recentChat"]!).Count);
         Assert.All((JArray)payload["recentChat"]!, m => Assert.True(m.Value<string>("content")!.Length <= 4000));
+    }
+
+    [Fact]
+    public async Task Workflow13_transient_503_retries_creation_classification_without_falling_back_to_inspection()
+    {
+        const string request = "Create and fully configure a workflow \"3.1 Create All Entity Tables\". "
+            + "Iterate over each row in dbo.Plm_EntityList___PLM_GetAllEntityList, using EntityID as the loop key. "
+            + "Call the existing child workflow named \"2.2 Create One Entity Table\". Save without running.";
+        var model = new IntentModel
+        {
+            Failure = new HttpRequestException("Service Unavailable", null, System.Net.HttpStatusCode.ServiceUnavailable),
+            FailuresBeforeSuccess = 1, Response = "{\"intent\":\"create\"}"
+        };
+        var intent = await WorkflowTurnIntent.ClassifyAsync(request, null, KernelFor(model), default);
+        Assert.Equal(2, model.Calls);
+        Assert.Equal(WorkflowIntentKind.Create, intent.Kind);
+        Assert.True(intent.UsesConstructionPlan);
+        Assert.False(intent.ClassificationFailed);
+        Assert.False(intent.ReadOnly);
+    }
+
+    [Fact]
+    public async Task Unavailable_or_invalid_classifier_is_distinct_from_a_legitimately_unclear_user_request()
+    {
+        var model = new IntentModel { Response = "not JSON" };
+        var failed = await WorkflowTurnIntent.ClassifyAsync("Create a workflow", null, KernelFor(model), default);
+        Assert.Equal(2, model.Calls);
+        Assert.True(failed.ClassificationFailed);
+        Assert.False(WorkflowTurnIntent.Parse("{\"intent\":\"unclear\"}").ClassificationFailed);
     }
 }

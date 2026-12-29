@@ -422,7 +422,7 @@ HARD RULES (shell-first — never violate):
             if (loopChildHint)
             {
                 sb.AppendLine("- Pattern hint: NEW parent Workflow loops table/DataSet KEY rows and attach_external an EXISTING child Workflow.");
-                sb.AppendLine("- REQUIRED: ONE new parent only (workflowKey empty). Shell = create_workflow + attach_external(child tx, child root Composition). Do NOT copy child tasks into the parent.");
+                sb.AppendLine("- REQUIRED: ONE new parent only (workflowKey empty). Shell = create_workflow + add_task {key:'iterate_each_row',name:'Iteration Loop',actionType:200} + attach_external {parent:'iterate_each_row',transaction:<child tx>,task:<child root>}. Tree: Workflow root -> independent Iteration Loop -> external child. Keep Iteration off on the Workflow root. Do NOT copy child tasks into the parent.");
                 sb.AppendLine("- Fill AFTER shell: Iteration DataSet + KEY column, then batchLoopKeyMapToFieldId on the external peer.");
             }
             if (liveImportHint)

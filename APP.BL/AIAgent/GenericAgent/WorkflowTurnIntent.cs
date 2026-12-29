@@ -19,8 +19,10 @@ namespace App.BL.AIAgent.GenericAgent
         internal bool ReadOnly => Kind == WorkflowIntentKind.Analyze || Kind == WorkflowIntentKind.Inspect
             || Kind == WorkflowIntentKind.Unclear;
         internal bool UsesConstructionPlan => Kind == WorkflowIntentKind.Create || Kind == WorkflowIntentKind.Continue;
+        internal bool ClassificationFailed { get; }
 
-        internal WorkflowTurnIntent(WorkflowIntentKind kind) { Kind = kind; }
+        internal WorkflowTurnIntent(WorkflowIntentKind kind, bool classificationFailed = false)
+        { Kind = kind; ClassificationFailed = classificationFailed; }
 
         internal const string ClassificationInstructions = @"You classify the CURRENT user request for an AppAI Workflow agent. You do not build a plan or execute tools.
 Return ONLY JSON: {""intent"":""analyze|inspect|create|modify|continue|schedule|other_action|unclear""}.
@@ -66,12 +68,12 @@ Mentions of entity/import/workflow, completed imports, SQL strings, code example
                 if (text.StartsWith("```", StringComparison.Ordinal) && text.EndsWith("```", StringComparison.Ordinal))
                 {
                     var newline = text.IndexOf('\n');
-                    if (newline < 0) return new WorkflowTurnIntent(WorkflowIntentKind.Unclear);
+                    if (newline < 0) return new WorkflowTurnIntent(WorkflowIntentKind.Unclear, true);
                     text = text.Substring(newline + 1, text.Length - newline - 4).Trim();
                 }
                 var token = JObject.Parse(text)["intent"];
                 var value = token?.Type == JTokenType.String ? token.Value<string>() : null;
-                return new WorkflowTurnIntent(value?.ToLowerInvariant() switch
+                var kind = value?.ToLowerInvariant() switch
                 {
                     "analyze" => WorkflowIntentKind.Analyze,
                     "inspect" => WorkflowIntentKind.Inspect,
@@ -81,28 +83,35 @@ Mentions of entity/import/workflow, completed imports, SQL strings, code example
                     "schedule" => WorkflowIntentKind.Schedule,
                     "other_action" => WorkflowIntentKind.OtherAction,
                     _ => WorkflowIntentKind.Unclear
-                });
+                };
+                return new WorkflowTurnIntent(kind, kind == WorkflowIntentKind.Unclear
+                    && !string.Equals(value, "unclear", StringComparison.OrdinalIgnoreCase));
             }
-            catch (JsonException) { return new WorkflowTurnIntent(WorkflowIntentKind.Unclear); }
+            catch (JsonException) { return new WorkflowTurnIntent(WorkflowIntentKind.Unclear, true); }
         }
 
         internal static async Task<WorkflowTurnIntent> ClassifyAsync(string request, IEnumerable<JObject> history,
             Kernel kernel, CancellationToken ct)
         {
-            try
+            for (var attempt = 0; attempt < 2; attempt++)
             {
-                var service = kernel.GetRequiredService<IChatCompletionService>();
-                // Do not pass the execution kernel/tools to this separate classification request.
-                var response = await service.GetChatMessageContentAsync(BuildClassificationPrompt(request, history),
-                    cancellationToken: ct).ConfigureAwait(false);
-                return Parse(response?.Content);
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    var service = kernel.GetRequiredService<IChatCompletionService>();
+                    // Do not pass the execution kernel/tools to this separate classification request.
+                    var response = await service.GetChatMessageContentAsync(BuildClassificationPrompt(request, history),
+                        cancellationToken: ct).ConfigureAwait(false);
+                    var intent = Parse(response?.Content);
+                    if (!intent.ClassificationFailed) return intent;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    SwallowLog.Write(ex, "Workflow intent classification failed (attempt " + (attempt + 1) + ")");
+                }
             }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex)
-            {
-                SwallowLog.Write(ex, "Workflow intent classification failed; construction is disabled for this turn");
-                return new WorkflowTurnIntent(WorkflowIntentKind.Unclear);
-            }
+            return new WorkflowTurnIntent(WorkflowIntentKind.Unclear, true);
         }
 
         internal const string ReadOnlyInstructions = @"

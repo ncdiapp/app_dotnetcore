@@ -646,12 +646,12 @@ namespace App.BL.AIAgent.GenericAgent
 
         /// <summary>
         /// Loop table/DataSet KEY rows → attach_external an existing child Workflow.
-        /// Shell-first: create parent Automation + external edge; Iteration/DataSet/KEY map are fill steps.
+        /// Shell-first: create parent Automation + loop task + external edge; DataSet/KEY map are fill steps.
         /// </summary>
         public static AgentPlan BuildWorkflowLoopCallChildPlan()
         {
             const string loopTaskKey = "iterate_each_row";
-            const string loopTaskName = "Iterate each row KEY";
+            const string loopTaskName = "Iteration Loop";
             const string childEdgeKey = "call_child_workflow";
             const string childEdgeName = "Call child Workflow";
 
@@ -669,15 +669,16 @@ namespace App.BL.AIAgent.GenericAgent
                         Index = 0,
                         Title = "Create Automation + placeholder tasks",
                         Detail =
-                            "Confirm Application if unclear. create_workflow (NEW parent only), then under the root Composition: " +
-                            "attach_external {transaction:<existing child Workflow id>, task:<child root Composition command id>}. " +
+                            "Confirm Application if unclear. create_workflow (NEW parent only), then add_task {key:'" + loopTaskKey + "',name:'" + loopTaskName + "',actionType:200} under the root. " +
+                            "attach_external {parent:'" + loopTaskKey + "',transaction:<existing child Workflow id>,task:<child root Composition command id>}. " +
+                            "Required tree: Workflow root -> independent Iteration Loop -> external child. Keep Iteration off on the Workflow root. " +
                             "Do NOT copy Call API / Prompt LLM / Execute SQL tasks into the parent — those stay in the child. " +
                             "workflow_open / reload so the left tree shows Iteration-ready shell + External child. " +
                             "Omit Iteration DataSet / KEY / batchLoopKeyMap until later fill steps.",
                         OwnerSkillKey = WorkflowSkillKey,
                         OwnerName = WorkflowConfigConstants.DisplayName,
                         DoneWhen =
-                            "New parent Workflow exists with attach_external edge to the named child Workflow (bindings may be empty).",
+                            "New parent Workflow has an independent Iteration Loop task containing the named external child Workflow (bindings may be empty).",
                         Kind = "trunk",
                         TaskKey = "",
                         TaskName = "",
@@ -695,9 +696,10 @@ namespace App.BL.AIAgent.GenericAgent
                                 Index = 2,
                                 Title = "Attach child Workflow (placeholder edge)",
                                 Detail =
-                                    "attach_external to the existing child Workflow root Composition. " +
-                                    "Parent tree: Composition → External: <child>. No setting ids yet.",
-                                DoneWhen = "Left tree shows External child under the parent Composition."
+                                    "add_task an independent Composition named Iteration Loop under the Workflow root; " +
+                                    "attach_external the existing child Workflow root with parent='" + loopTaskKey + "'. " +
+                                    "Parent tree: Workflow root -> Iteration Loop -> External: <child>. No setting ids yet.",
+                                DoneWhen = "Left tree shows an independent Iteration Loop task containing the external child."
                             }
                         }
                     },
@@ -706,14 +708,14 @@ namespace App.BL.AIAgent.GenericAgent
                         Index = 1,
                         Title = "Configure task: " + loopTaskName,
                         Detail =
-                            "Enable Iteration Main Loop on the parent Composition ('" + loopTaskName + "' / " + loopTaskKey + "): " +
+                            "Enable Iteration Main Loop on the independent loop task ('" + loopTaskName + "' / " + loopTaskKey + "'), not the Workflow root: " +
                             "optionsJson.iteration={enabled:true, sourceType:'dataset', dataSetId, keyFieldName} on a real DataSet " +
                             "that SELECTs the KEY column from the user table. NEVER leave Iteration off; NEVER use the auto stub " +
                             "DataSet that only lists AppWorkflowAutomation. upsert_dataset + get_dataset_columns if needed.",
                         OwnerSkillKey = WorkflowSkillKey,
                         OwnerName = WorkflowConfigConstants.DisplayName,
                         DoneWhen =
-                            "Parent Composition has Iteration enabled with a usable DataSet and KEY column.",
+                            "Independent Iteration Loop task has Iteration enabled with a usable DataSet and KEY column; Workflow root is not a loop.",
                         Kind = "trunk",
                         TaskKey = loopTaskKey,
                         TaskName = loopTaskName,
@@ -763,7 +765,7 @@ namespace App.BL.AIAgent.GenericAgent
                 Index = plan.Steps.Count,
                 Title = "Done",
                 Detail =
-                    "Parent loops KEY rows and calls the existing child Workflow. Validate / run / schedule as needed.",
+                    "Read back root -> Iteration Loop -> external child and validate the expected child/input/key/error policy. Save without running unless execution was explicitly requested.",
                 OwnerSkillKey = "",
                 OwnerName = "",
                 DoneWhen = "User is satisfied.",

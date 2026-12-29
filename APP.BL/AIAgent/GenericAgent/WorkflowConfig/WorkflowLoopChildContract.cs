@@ -39,11 +39,14 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
                         && byId.TryGetValue(e.CommandId.Value, out var child)) Visit(child);
             }
             foreach (var root in byId.Values.Where(c => c.ActionAttribute?.IsWorkflowRootCommand == true)) Visit(root);
+            if (byId.Values.Any(c => c.ActionAttribute?.IsWorkflowRootCommand == true && c.ActionAttribute.IsBatchCommand))
+                errors.Add("Keep the Workflow root outside Iteration; create an independent Iteration Loop task under it.");
             var loops = byId.Values.Where(c => reachable.Contains(Convert.ToInt32(c.Id)) && c.ActionType == 200
+                && c.ActionAttribute?.IsWorkflowRootCommand != true
                 && c.ActionAttribute?.IsBatchCommand == true && c.ActionAttribute.BatchCommandSourceFromType == 1
                 && c.ActionAttribute.BatchCommandDataSetId > 0
                 && string.Equals(c.ActionAttribute.BatchCommandSourceDataSetFieldName, keyFieldName, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (loops.Count == 0) errors.Add("No reachable enabled DataSet Iteration uses the expected key column '" + keyFieldName + "'.");
+            if (loops.Count == 0) errors.Add("No reachable enabled DataSet Iteration task outside the Workflow root uses the expected key column '" + keyFieldName + "'.");
             var childCommands = resolveExternal?.Invoke(childTransactionId);
             var childRoots = childCommands?.Where(c => c.ActionAttribute?.IsWorkflowRootCommand == true).ToList();
             var rootCommand = childRoots?.Count == 1 ? childRoots[0] : null;
@@ -68,30 +71,43 @@ namespace App.BL.AIAgent.GenericAgent.WorkflowConfig
         internal static string ScaffoldError(AgentPlan plan, IReadOnlyList<AppProjectWorkFlowActionExDto> commands,
             Func<int, IReadOnlyList<AppProjectWorkFlowActionExDto>> resolveExternal)
         {
-            if (!Applies(plan) || commands == null || commands.Count <= 1) return null;
+            if (!Applies(plan) || commands == null || commands.Count == 0) return null;
+            if (commands.Count == 1 && (commands[0].ActionAttribute?.ChildActionList?.Count ?? 0) == 0) return null;
             var required = Regex.Matches(PlanText(plan), @"child\s+workflow\s*(?:\(\s*)?(?:#|id\s*[:=]?\s*)?(?<id>\d+)", RegexOptions.IgnoreCase)
                 .Select(m => int.Parse(m.Groups["id"].Value)).Distinct().ToList();
             var byId = commands.Where(c => c.Id != null).ToDictionary(c => Convert.ToInt32(c.Id));
             var found = new HashSet<int>();
+            var underLoop = new HashSet<int>();
             var visited = new HashSet<int>();
             void Visit(AppProjectWorkFlowActionExDto command)
             {
                 if (command?.Id == null || !visited.Add(Convert.ToInt32(command.Id))) return;
                 foreach (var edge in command.ActionAttribute?.ChildActionList ?? new())
                 {
-                    if (edge.IsSkip == true || !edge.CommandId.HasValue || string.IsNullOrWhiteSpace(edge.CommandDisplay)) continue;
+                    if (edge.IsSkip == true || edge.PredictValue.HasValue || !edge.CommandId.HasValue || string.IsNullOrWhiteSpace(edge.CommandDisplay)) continue;
                     if (edge.ExternalTransactionId > 0)
                     {
                         var child = resolveExternal?.Invoke(edge.ExternalTransactionId.Value)
                             ?.FirstOrDefault(c => Convert.ToInt32(c.Id) == edge.CommandId.Value);
                         if (child?.ActionType == 200 && child.ActionAttribute?.IsWorkflowRootCommand == true)
+                        {
                             found.Add(edge.ExternalTransactionId.Value);
+                            if (command.ActionType == 200 && command.ActionAttribute?.IsWorkflowRootCommand != true)
+                                underLoop.Add(edge.ExternalTransactionId.Value);
+                        }
                     }
                     else if (byId.TryGetValue(edge.CommandId.Value, out var owned)) Visit(owned);
                 }
             }
             foreach (var root in commands.Where(c => c.ActionAttribute?.IsWorkflowRootCommand == true)) Visit(root);
-            if (found.Count > 0 && required.All(found.Contains)) return null;
+            if (found.Count > 0 && required.All(found.Contains))
+            {
+                if (underLoop.Count > 0 && required.All(underLoop.Contains)
+                    && !commands.Any(c => c.ActionAttribute?.IsWorkflowRootCommand == true && c.ActionAttribute.IsBatchCommand)) return null;
+                return "ITERATION_LOOP_TASK_MISSING: create an independent Composition task (actionType:200) under the Workflow root, "
+                    + "then attach_external the actual child root with parent:<loop task key/id>. Required tree: Workflow root -> Iteration Loop -> external child Workflow. "
+                    + "Keep Iteration off on the Workflow root; configure the loop task's DataSet and KEY in the fill step. Root Iteration alone does not satisfy this build.";
+            }
             return "CHILD_WORKFLOW_REFERENCE_MISSING: resolve the requested child Workflow and attach its real root command with attach_external. "
                 + "An empty Composition named 'Call Child Workflow' is not a child call. If the requested ID is missing or inaccessible, ask for the correct target; "
                 + "do not substitute another Workflow, invent command IDs, or mark scaffold complete.";

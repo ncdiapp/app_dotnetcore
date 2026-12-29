@@ -40,7 +40,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             "create_workflow {name,applicationId?} (first op only) | attach_external {transaction,task,parent?,position?,skip?,continueOnError?,predictValue?} (run a command of ANOTHER Transaction; task = its command id) | detach_external {transaction,task,parent?} | add_task {key,name,actionType(200|42|49|50|205|44|45|43|59|71|66|76|87|88),llmPrompt?(88: promptTemplate,resultFieldId,timeoutSeconds,skills:[{dataSourceId,skillId,name?}]),aiAgent?(87: entryAgentSkillKey,promptTemplate,decisionInstructions,timeoutSeconds,maxSteps,maxHandoffDepth,inputFieldMappings,resultFieldId),parent?,position?,sql?(42),dataTransferSettingId?(required for 43/59),restApiDbImportSettingId? (optional for 71 — scaffold first, bind after API/Import Setting return),jsonImportSettingId?/filePath? (optional for 66/76 — scaffold first, bind after Import Setting return),queryParamMappingsJson?/pathParamMappingsJson? (71; {\"referenceid\":-1}=Iteration KEY),skip?,continueOnError?,predictValue?,description?} | " +
             "attach_task {task,parent?,position?,skip?,continueOnError?,predictValue?} (re-attach an existing/orphan command) | " +
             "detach {task,parent?} | remove_task {task} (deletes the command; must have no children) | reorder {parent?,order:[every current task]} | " +
-            "set_edge {task,parent?,skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name} | " +
+            "set_edge {task,parent?,transaction?(required for external child),skip?,continueOnError?,predictValue?} | set_sql {task,sql} (type 42) | rename_task {task,name} | " +
             "remove_param {param} (deletes a temp parameter; refused while this Workflow's commands still use it) | set_binding {task,dataTransferSettingId} (bind an existing Execute Data Transfer 43 / Call API Operation 59 command to an existing Data Transfer setting) | add_param {key,name,defaultValue?,batchLogDescription?} (new temp parameter: text, no database column) | set_param {param,name?,defaultValue?,batchLogDescription?} (param = field id from workflow_get_tasks_hierarchy includeParameters=true, an add_param key, or the exact name; the formula token never changes; not available in a plan that creates the Workflow) | " +
             "publish_to_menu {applicationId?} (after confirmation, same as editor Add To Main Menu — publish Form/Search under left Workflow Automation submenu; applicationId for Search ownership when Workflow has none) | upsert_start_trigger {name,scheduleType,startTime,repeatEvery?} (legacy plan op: creates a BACKEND schedule job; prefer dedicated tools workflow_setup_scheduler / workflow_run_scheduler_now for full date/TZ, activate, and Run Now; name is letters, digits, spaces, hyphens, underscores; scheduleType is MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY or ONCE; startTime is HH:mm). " +
             "During approved shell creation only, 59/88/42 may omit dataTransferSettingId/llmPrompt/sql: save a placeholder of the REAL operation type, then fill it. Never substitute Composition or SELECT 1. " +
@@ -453,6 +453,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     peerKeyMap = opts["peerKeyMap"] as JObject ?? opts["PeerKeyMap"] as JObject;
                     if (peerKeyMap != null)
                     {
+                        var peerOptionError = ValidatePeerKeyMapOptions(peerKeyMap);
+                        if (peerOptionError != null) return ApiIntegrationConfigBL.Fail(peerOptionError);
                         opts.Remove("peerKeyMap");
                         opts.Remove("PeerKeyMap");
                         primaryOptionsJson = opts.ToString(Newtonsoft.Json.Formatting.None);
@@ -1804,6 +1806,20 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         && !string.IsNullOrWhiteSpace(continuation.Value<string>("nextSkillKey"))))
                 && continuation.Value<bool?>("agentPlanFinished") != true && continuation.Value<bool?>("specialistHandoffProposed") != true
                 && commands != null && commands.Count > 1;
+
+        internal static string ValidatePeerKeyMapOptions(JObject options)
+        {
+            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "commandId", "peerCommandId", "batchLoopKeyMapToFieldId", "batchLoopKeyMapToTransFieldId", "batchLoopKeyMapToFieldName"
+            };
+            var unknown = options.Properties().Where(p => !allowed.Contains(p.Name)).Select(p => p.Name).ToList();
+            return unknown.Count == 0 ? null : "Unsupported peerKeyMap option(s): " + string.Join(", ", unknown)
+                + ". peerKeyMap only maps the KEY. Set failure handling via workflow_plan_configuration set_edge "
+                + "{parent:<loop>,transaction:<child Workflow>,task:<child root>,continueOnError:true}. "
+                + "Set child logging via workflow_config_one_task(workflowTransactionId=<parent Workflow>,commandId=<child root>,"
+                + "optionsJson={actionAttribute:{IsLogCommandStartEnd:true,IsLogErrorDetails:true}}).";
+        }
 
         internal static string ValidateRootDetailOptions(AppProjectWorkFlowActionExDto command, bool attachedExternal,
             string notificationMessage, JObject options)

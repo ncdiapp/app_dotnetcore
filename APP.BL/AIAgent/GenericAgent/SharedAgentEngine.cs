@@ -91,8 +91,10 @@ Order (shell-first — do not reorder):
 3) workflow_open / request_workflow_reload so the left tree shows the empty shell.
 4) Only THEN fill Current tasks (Iteration DataSet/KEY, batchLoopKeyMap, API/DT, Prompt LLM, Execute SQL, or Hand off leaf specialists when the plan says so).
 Loop table → call existing child Workflow:
-✓ Shell = NEW parent create_workflow + attach_external(child Workflow id, child root Composition). Do NOT copy child tasks into the parent.
-✓ Fill after shell: enable Iteration on a real DataSet KEY column; map KEY → child Level-1 field (batchLoopKeyMapToFieldId).
+Resolve the exact requested child name and real root command before attaching it. If missing or ambiguous, ask the user; never substitute a similar Workflow. Preserve the requested parent name and source table. A missing source table also requires clarification; do not silently switch tables or restrict an each-row loop.
+✓ Shell = NEW parent create_workflow + add_task {key:'iterate_each_row',name:'Iteration Loop',actionType:200} + attach_external {parent:'iterate_each_row',transaction:<child Workflow id>,task:<child root Composition id>}. Required tree: Workflow root -> independent Iteration Loop -> external child Workflow. Keep Iteration off on the Workflow root. Do NOT copy child tasks into the parent.
+✓ Fill after shell: enable Iteration on the independent loop task with a real DataSet KEY column; map KEY → child Level-1 field (batchLoopKeyMapToFieldId).
+For continue-on-child-failure, update the parent's external edge with set_edge {parent:<loop command>,transaction:<child Workflow id>,task:<child root id>,continueOnError:true}. peerKeyMap only maps the KEY. Configure child logging with workflow_config_one_task scoped to the parent Workflow and commandId=<child root>, actionAttribute.IsLogCommandStartEnd=true and IsLogErrorDetails=true. Validate the parent with expected child, input field, KEY and requireContinueOnError=true before claiming completion.
 ✗ Forbidden: skip Approve; configure Iteration/DataSet before the placeholder tree; invent a second create_workflow for an existing child.";
 
         private static readonly string WorkflowOwnedLiveImportHardRule = @"
@@ -173,7 +175,7 @@ The user already approved the agent plan in the platform Steps UI (Approve plan)
 ✗ FORBIDDEN: api_cfg_upsert_api / Reuse-vs-Create-API ask_user / import_cfg_* / Forms while Current is Create Automation + placeholder tasks — platform removes those tools and REFUSES them.
 ✗ FORBIDDEN: propose_specialist_handoff to app-api-configurator / app-import-configurator / app-builder while Current is Create Automation + placeholder tasks — platform REFUSES until the new shell exists.
 ✓ List→loop→detail: Step 1 = Create Automation + placeholder tasks (list 71 → Iteration → detail 71, omit setting ids). Later steps fill each named Workflow task (API → Import Setting → bind). Then Iteration KEY + detail param→-1.
-✓ Loop table → call existing child Workflow: Step 1 = create_workflow + attach_external(child tx, child root Composition) only. Later steps: Iteration DataSet/KEY, then batchLoopKeyMapToFieldId on the external peer. Do NOT copy child tasks into the parent.
+✓ Loop table → call existing child Workflow: Step 1 = create_workflow + add_task(actionType:200, name:'Iteration Loop', key:'iterate_each_row') + attach_external(parent:'iterate_each_row', child transaction/root). Later steps fill that independent loop's Iteration DataSet/KEY, then the child's input mapping. Keep the Workflow root outside Iteration. Do NOT copy child tasks into the parent.
 ✓ For JSON/Excel/API live-import trunk: workflow_plan_configuration (create_workflow + Import-type task tree 66/76/71) then apply (AUTO-APPLIES); omit jsonImportSettingId / restApiDbImportSettingId until Import Setting returns — shell-first, bind later; then FilePath gate for 66/76 only.
 ✗ Do NOT invent samples / skip the approved order of Steps. ✗ Do NOT Hand off to API Config before the Workflow placeholder task tree exists.";
 
@@ -551,6 +553,13 @@ A render button click arrives as a user message. If the user picked a row or a f
                 var workflowIntent = isWorkflowSkill && BackgroundAgentExecution.Current == null && !context.IsDeterministic
                     ? await WorkflowTurnIntent.ClassifyAsync(userMessage, chatHistory, kernel, ct).ConfigureAwait(false)
                     : null;
+                if (workflowIntent?.ClassificationFailed == true)
+                {
+                    AgentLoopLog.Write("RUN_STOP", "reason=workflow-intent-classification-unavailable");
+                    await Safe(callbacks?.OnDone,
+                        "Workflow request classification is unavailable after retry. This turn did not configure or run a Workflow. Please retry the request.").ConfigureAwait(false);
+                    return;
+                }
                 var readOnlyWorkflowTurn = workflowIntent?.ReadOnly == true;
                 // A new creation goal needs fresh approval; only explicit continuation recovers an old plan.
                 var workflowPlanTurn = isWorkflowSkill && (workflowIntent == null || workflowIntent.UsesConstructionPlan);
@@ -3022,7 +3031,7 @@ Agent-plan Current is Create Automation + placeholder tasks. Available tools thi
 ✓ Then, on THAT new parent only (workflowTransactionId = the id returned by apply): add_task placeholders using REAL operation types (59 Call API, 49 Save, 88 Prompt AI LLM, 42 Execute SQL, Import types, or Composition) and/or attach_external to an existing child Workflow; omit setting ids, llmPrompt and sql until fill. Never replace API tasks with Composition or SQL with SELECT 1.
 ✓ Child specified by name? First workflow_list_workflows query=the name, then workflow_get_tasks_hierarchy on its real ID (read-only). explore_platform is not a Workflow directory. Ask only if that dedicated lookup finds no exact match or multiple exact matches. Do NOT plan changes on the child and do NOT workflow_open the child.
 ✗ FORBIDDEN: changing or opening an existing Workflow (e.g. the child 2246, or any Workflow id you were not given by this plan's apply) while Current is Scaffold — the platform refuses it.
-✓ Loop→child shell: create_workflow + attach_external only — do not copy child tasks into the parent.";
+✓ Loop→child shell: create_workflow + independent Iteration Loop add_task (200) + attach_external under that loop. Keep the Workflow root outside Iteration; child tasks stay in the child Workflow.";
 
         /// <summary>After shell exists: fill Current task only; ask before reusing old Import Setting / DataSet.</summary>
         private static readonly string FillPhaseRecursiveHardRule = @"
