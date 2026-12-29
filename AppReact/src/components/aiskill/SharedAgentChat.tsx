@@ -32,6 +32,7 @@ import { MicButton } from '../common/MicButton';
 import AppFilePickOrUploadDialog from '../common/AppFilePickOrUploadDialog';
 import { stashBeforeOpenTargetUi } from './agentUiOpenHandoff';
 import { stashWorkflowConfigChatHandoff } from './workflowConfigChatHandoff';
+import { continueWorkflowAfterScaffold } from './workflowScaffoldContinuation';
 import AgentPlanRail, { formatAgentPlanPointer } from './AgentPlanRail';
 import { CollapsibleChatText, shouldCollapseChatText } from './CollapsibleChatText';
 import { refreshUserTreeMenu } from '../../helper/userMenuHelper';
@@ -1404,7 +1405,9 @@ const SharedAgentChat: React.FC<Props> = ({
                 return;
             }
             if (s.Type === 'workflow_scaffold_ready') {
-                pendingScaffoldFillRef.current = String(s.Details || '').trim();
+                const workflowId = Number(s.Details);
+                if (s.IsSuccess && Number.isSafeInteger(workflowId) && workflowId > 0)
+                    pendingScaffoldFillRef.current = String(workflowId);
                 return;
             }
             if (s.Type === 'agent_plan' || s.Type === 'trunk_plan') {
@@ -2123,10 +2126,19 @@ const SharedAgentChat: React.FC<Props> = ({
             if (!stopped && scaffoldWorkflowId && skillKeyRef.current === 'app-workflow-configurator') {
                 window.setTimeout(() => {
                     if (!mountedRef.current || isRunningRef.current || pendingAskUserRef.current || pendingPlanRef.current || pendingSchemaRef.current) return;
-                    void runAgentTurnRef.current({
-                        userMessage: `[platform_continue] Workflow ${scaffoldWorkflowId} task skeleton is saved. Resume the remaining configuration with the fill tools now. Read the original request and current plan; complete the requested task settings, Iteration source/key, real child Workflow reference and input mapping, error policy and per-key outcome logging, or API/LLM/SQL bindings as applicable. Do not recreate the skeleton, report completion early, or return manual editor instructions for available tools. Verify saved configuration before finishing.`,
-                        hideUserBubble: true,
-                    });
+                    try {
+                        continueWorkflowAfterScaffold({
+                            workflowTransactionId: Number(scaffoldWorkflowId),
+                            hostContextJson: getHostContextRef.current?.(),
+                            chatSessionKey: chatSessionKeyRef.current || genericAgentSvc.currentChatSessionKey,
+                            navigate: addTabAndNavigate,
+                            continueFill: userMessage => {
+                                void runAgentTurnRef.current({ userMessage, hideUserBubble: true });
+                            },
+                        });
+                    } catch (e: any) {
+                        setError(e?.message || 'Could not open the Workflow editor to continue configuration.');
+                    }
                 }, 0);
             }
         },
