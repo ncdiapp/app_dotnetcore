@@ -19,6 +19,74 @@ public class StandaloneTransactionRequestTests
         Save and verify the transaction and command configuration. Do not execute the SQL.
         """;
 
+    private const string InlineSqlRequest = """
+        Create or reuse the Master-Detail transaction "PlmImportQuery_EntityTable", using the existing table dbo.PlmImportQuery_EntityTable as its root unit.
+        Include EntityId as the record key.
+        On this transaction, create the command "Import Entity Relation Data From MetaData":
+        - Action Type: Execute SQL.
+        - SQL Query:
+        SET NOCOUNT ON;
+        DECLARE @EntityId nvarchar(4000) = [TF_xxxx_EntityId];
+        DECLARE @Apply bit = 1;
+        IF OBJECT_ID(N'dbo.Plm_Relation_ProductClass_ProductType',N'U') IS NULL
+            THROW 51000, N'The saved user relation target is missing. Repair the Workflow/catalogue; no replacement table will be created.', 1;
+        SELECT @EntityId;
+        - Replace [TF_xxxx_EntityId] with the actual EntityId TransactionField token.
+        - Load the existing record before executing the command.
+        Save and verify the transaction and command configuration. Do not execute the SQL.
+        """;
+
+    [Fact]
+    public async Task Inline_relation_sql_error_text_does_not_turn_a_transaction_command_request_into_workflow_construction()
+    {
+        Assert.True(StandaloneTransactionRequest.Matches(InlineSqlRequest));
+        var result = await StandaloneTransactionRequest.TryRouteAsync(InlineSqlRequest, null!,
+            new AgentToolContext { SkillKey = AgentPlanBL.WorkflowSkillKey }, goal =>
+            {
+                Assert.StartsWith(InlineSqlRequest, goal);
+                Assert.Contains("[TF_xxxx_EntityId]", goal);
+                Assert.Contains("Repair the Workflow/catalogue", goal);
+                Assert.Contains("without executing business SQL", goal);
+                return Task.FromResult("routed-to-builder");
+            });
+        Assert.Equal("routed-to-builder", result);
+        Assert.False(StandaloneTransactionRequest.Matches(InlineSqlRequest
+            + "\nThen create a Workflow to iterate all entity IDs and attach this command."));
+    }
+
+    [Theory]
+    [InlineData("-- The Workflow runtime loads the transaction first.\nSELECT 1;")]
+    [InlineData("/* Workflow Automation execution context */\nSELECT 1;")]
+    [InlineData("THROW 51000, N'Workflow can''t find the table.', 1;")]
+    [InlineData("```sql\nSELECT Workflow FROM Automation;\n```")]
+    public void Implementation_comments_strings_and_code_fences_do_not_change_request_scope(string sql)
+    {
+        Assert.True(StandaloneTransactionRequest.Matches(Request + "\nSQL Query:\n" + sql));
+        Assert.False(StandaloneTransactionRequest.Matches(Request + "\nSQL Query:\n" + sql
+            + "\nThen create an Automation to loop the table."));
+    }
+
+    [Fact]
+    public void Recovery_skips_generated_plan_answers_but_respects_a_new_explicit_workflow_request()
+    {
+        const string approval = "Approve — build, save and add Workflow to menu";
+        var history = new List<JObject>
+        {
+            new() { ["role"] = "user", ["content"] = InlineSqlRequest },
+            new() { ["role"] = "assistant", ["content"] = "Review the Workflow Steps.", ["askUserSummary"] = true },
+            new() { ["role"] = "user", ["content"] = approval, ["askUserAnswer"] = true },
+            new() { ["role"] = "assistant", ["content"] = "Create Workflow shell and Iteration." }
+        };
+        Assert.Equal(InlineSqlRequest, StandaloneTransactionRequest.ResolveGoal("continue", history));
+        Assert.Equal(InlineSqlRequest, StandaloneTransactionRequest.ResolveGoal(approval, history));
+        Assert.Null(StandaloneTransactionRequest.ResolveGoal("Create a Workflow to run the existing command.", history));
+        history.Add(new() { ["role"] = "user", ["content"] = "Create a Workflow to run the existing command." });
+        Assert.Null(StandaloneTransactionRequest.ResolveGoal("continue", history));
+        history[^1]["askUserAnswer"] = true;
+        Assert.Null(StandaloneTransactionRequest.ResolveGoal("Create a Workflow to run the existing command.", history));
+        Assert.Null(StandaloneTransactionRequest.ResolveGoal("continue", history));
+    }
+
     [Fact]
     public async Task Exact_split_request_routes_before_workflow_exploration_and_preserves_the_whole_goal()
     {

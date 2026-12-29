@@ -12,7 +12,12 @@ namespace App.BL.AIAgent.GenericAgent
     {
         internal static bool Matches(string request)
         {
-            var text = request ?? "";
+            // Supplied SQL is configuration data, not a request to construct a Workflow.
+            // In particular, SQL errors/comments can mention Workflow or Automation.
+            // Keep the original request intact for the specialist's command configuration.
+            var text = Regex.Replace(request ?? "",
+                @"```[\s\S]*?```|~~~[\s\S]*?~~~|(?<![\p{L}\p{N}_])N?'(?:''|[^'])*'|--[^\r\n]*|/\*[\s\S]*?\*/",
+                " ", RegexOptions.IgnoreCase);
             return Regex.IsMatch(text, @"^\s*(?:\d+[.)]\s*)?(?:(?:please|can you|could you|i need you to|i want to)\s+)?(?:create|reuse|build|configure)\b", RegexOptions.IgnoreCase)
                 && Regex.IsMatch(text, @"\bmaster[\s-]+detail\s+transaction\b", RegexOptions.IgnoreCase)
                 && Regex.IsMatch(text, @"\btable\b", RegexOptions.IgnoreCase)
@@ -22,11 +27,23 @@ namespace App.BL.AIAgent.GenericAgent
         private static bool IsContinuation(string text) => Regex.IsMatch(text?.Trim() ?? "",
             @"^(?:\[platform_continue\]|(?:continue|resume|retry|继续|重试)[.!。！\s]*$)", RegexOptions.IgnoreCase);
 
+        private static bool IsPlanApprovalAnswer(JObject message) => message?.Value<bool?>("askUserAnswer") == true
+            && Regex.IsMatch(message.Value<string>("content")?.Trim() ?? "",
+                @"^(?:Approve(?: plan)?\s*[—-]\s*(?:build, save and add Workflow to menu|continue in Workflow Builder Agent)|approve_agent_plan|approve_trunk_plan)$",
+                RegexOptions.IgnoreCase);
+
         internal static string ResolveGoal(string request, IEnumerable<JObject> messages)
         {
             var goal = request;
-            if (IsContinuation(goal))
-                goal = messages?.LastOrDefault(m => m.Value<string>("role") == "user"
+            var history = messages?.ToList();
+            var lastUser = history?.LastOrDefault(m => m.Value<string>("role") == "user");
+            // A generated plan button is not a new substantive user goal. On recovery,
+            // retain the transaction request rather than the mistaken Workflow plan/approval.
+            var isRecordedAnswer = IsPlanApprovalAnswer(lastUser)
+                && string.Equals(lastUser.Value<string>("content")?.Trim(), request?.Trim(), StringComparison.Ordinal);
+            if (IsContinuation(goal) || isRecordedAnswer)
+                goal = history?.LastOrDefault(m => m.Value<string>("role") == "user"
+                    && !IsPlanApprovalAnswer(m)
                     && !IsContinuation(m.Value<string>("content")))?.Value<string>("content");
             return Matches(goal) ? goal.Trim() : null;
         }
@@ -60,6 +77,7 @@ namespace App.BL.AIAgent.GenericAgent
 ## Transaction metadata without an open editor
 For standalone transaction/command requests, resolve or create the requested business transaction, then pass its actual transactionId explicitly to find_fields, get_unit_fields, get_commands, get_command_detail and upsert_command. These tools support an explicit business transaction on App Builder even without an open Form editor.
 Reuse an existing exact transaction name/root-table match and completed command configuration; do not duplicate a partial result after an earlier error. Read source/commands-knowledge.md before command writes. Use returned field tokens and real root key metadata. Read back saved command owner, type and SQL-field binding. Do not run stored SQL to validate metadata.
+When the user supplies an inline SQL Query, preserve the complete script as the Execute SQL command's NotificationMessage and replace only placeholder field tokens with actual tokens returned by field tools. A key token alone is not a substitute for that script. Read back the saved SQL and the requested load-existing-record setting; do not return manual UI instructions while these metadata tools are available.
 An unrelated Workflow is never a substitute for missing Form HostContext. Do not open old Workflows to obtain context. If an application package is needed, reuse an eligible existing package; ask for the target package/name if none is specified or available rather than inventing a new application name.";
     }
 }
