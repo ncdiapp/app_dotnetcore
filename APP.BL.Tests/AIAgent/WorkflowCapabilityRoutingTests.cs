@@ -43,6 +43,9 @@ public class WorkflowCapabilityRoutingTests
             KernelFunctionFactory.CreateFromMethod(() => "", "create_hierarchy_from_tables"),
             KernelFunctionFactory.CreateFromMethod(() => "", "workflow_get_tasks_hierarchy"),
             KernelFunctionFactory.CreateFromMethod(() => "", "upsert_command"),
+            KernelFunctionFactory.CreateFromMethod(() => "", "upsert_data_transfer"),
+            KernelFunctionFactory.CreateFromMethod(() => "", "get_data_transfers"),
+            KernelFunctionFactory.CreateFromMethod(() => "", "get_data_transfer_detail"),
             KernelFunctionFactory.CreateFromMethod(() => "", "propose_specialist_handoff")
         });
         var plan = PeerPlan();
@@ -55,9 +58,13 @@ public class WorkflowCapabilityRoutingTests
         Assert.DoesNotContain("create_hierarchy_from_tables", trunkTools);
         Assert.Contains("workflow_get_tasks_hierarchy", trunkTools);
         Assert.Contains("upsert_command", trunkTools);
+        Assert.Contains("upsert_data_transfer", trunkTools);
+        Assert.Contains("get_data_transfers", trunkTools);
+        Assert.Contains("get_data_transfer_detail", trunkTools);
         var shellTools = AgentCapabilityRoutingBL.FilterPluginForWorkflowPhase(plugin, plan, true).Select(f => f.Name).ToArray();
         Assert.DoesNotContain("create_hierarchy_from_tables", shellTools);
         Assert.DoesNotContain("propose_specialist_handoff", shellTools);
+        Assert.DoesNotContain("upsert_data_transfer", shellTools);
         Assert.Contains("workflow_get_tasks_hierarchy", shellTools);
         Assert.Same(plugin, AgentCapabilityRoutingBL.FilterPluginForWorkflowPhase(plugin, null!, false));
     }

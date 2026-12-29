@@ -1,4 +1,5 @@
 using App.BL.AIAgent.GenericAgent.Plugins;
+using App.BL.AIAgent.GenericAgent;
 using App.BL.AIAgent.GenericAgent.WorkflowConfig;
 using APP.Components.EntityDto;
 using APP.Framework.Communication;
@@ -44,6 +45,102 @@ public class WorkflowApiLlmSqlPipelineTests
 
     private static List<string> Verify(List<AppProjectWorkFlowActionExDto> commands, AppTransactionDataTransferSettingExDto transfer)
         => WorkflowApiLlmSqlPipeline.Verify(commands, transfer, 2, 4, 6, 58, 65, "{{Skill.2100.7}}");
+
+    [Theory]
+    [InlineData("{apiOperationId:3,pathParamMappings:[{name:'entityId',fieldId:56}],assignSqlResultToFiledId:41}")]
+    [InlineData("{dataTransferSetting:{transferTypeId:4,mappings:[]}}")]
+    [InlineData("{actionAttribute:{ExternalMethodRegisterId:3,PathParamMappingList:[]}}")]
+    [InlineData("{transferTypeId:4,responseMappings:[{jsonPropertyPathName:'$',targetFieldId:41}]}")]
+    public void Call_api_rejects_observed_attribute_substitutes_before_reporting_a_success(string options)
+    {
+        var command = Command(10, 59);
+        var error = FormConfigCommandDataTransferService.ApplyCommandOptions(command, JObject.Parse(options));
+        Assert.Contains("CALL_API_MAPPING_REQUIRED", error);
+        Assert.Contains("upsert_data_transfer", error);
+        Assert.Null(command.DataTransferSettingId);
+        Assert.Null(command.ActionAttribute.PathParamMappingList);
+    }
+
+    [Fact]
+    public void Real_api_binding_and_non_api_path_mapping_still_use_the_supported_options()
+    {
+        var command = Command(10, 59);
+        Assert.Null(FormConfigCommandDataTransferService.ApplyCommandOptions(command, JObject.Parse("{dataTransferSettingId:19}")));
+        Assert.Equal(19, command.DataTransferSettingId);
+        command.ActionType = 71;
+        Assert.Null(FormConfigCommandDataTransferService.ApplyCommandOptions(command,
+            JObject.Parse("{pathParamMappings:[{name:'entityId',fieldId:56}]}")));
+        Assert.NotNull(command.ActionAttribute.PathParamMappingList);
+    }
+
+    [Theory]
+    [InlineData(59, 59)]
+    [InlineData(43, 43)]
+    [InlineData(null, 43)]
+    public void Binding_a_data_transfer_preserves_the_call_api_executor(int? before, int after)
+    {
+        var command = new AppProjectWorkFlowActionExDto { Id = 10, ActionType = before };
+        FormConfigCommandDataTransferService.ApplyDataTransferBinding(command, 19, false);
+        Assert.Equal(after, command.ActionType);
+        Assert.Equal(19, command.DataTransferSettingId);
+        Assert.False(command.ActionAttribute.IsNeedToOpenNewForm);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Dump_json_coverage_keeps_request_parameter_validation(bool omitSource, bool expectedReady)
+    {
+        var transfer = new AppTransactionDataTransferSettingExDto
+        {
+            TransferTypeId = 4,
+            TargetApiInputParameterList = new() { "Path Parameter - entityId" },
+            AppTransactionSaveAsMappingList = new()
+            {
+                new() { Name = "Path Parameter - entityId", SourceFiledId = omitSource ? null : 56 },
+                new() { IsBlankTargetField = true, JsonPropertyPathName = "$", TargetFiledId = 41 }
+            }
+        };
+        Assert.True(FormConfigCommandDataTransferService.HasDumpJsonResponseMapping(transfer));
+        var coverage = FormConfigCommandDataTransferService.BuildCallApiMappingCoverage(transfer);
+        Assert.Equal(expectedReady, coverage.Ready);
+        Assert.Equal(1, coverage.ResponseMappingCount);
+        Assert.Equal(expectedReady, coverage.UnmappedApiInputParameters.Count == 0);
+    }
+
+    [Fact]
+    public void Workflow_cannot_advance_to_done_while_the_saved_api_binding_fails_validation()
+    {
+        var plan = new AgentPlan
+        {
+            TemplateKey = AgentPlanBL.TemplateWorkflowLedConstruction, FromPlanner = true,
+            ScaffoldWorkflowTransactionId = 2248, CurrentStepIndex = 1,
+            Steps = new()
+            {
+                new() { Title = "Create Automation + placeholder tasks", OwnerSkillKey = AgentPlanBL.WorkflowSkillKey, Kind = "trunk" },
+                new() { Title = "Configure pipeline", OwnerSkillKey = AgentPlanBL.WorkflowSkillKey, Kind = "trunk" },
+                new() { Title = "Done", Kind = "finish" }
+            }
+        };
+        var advanced = AgentPlanBL.AdvanceToStepIndex(plan, 2);
+        var (commands, _) = Pipeline();
+        commands[1].DataTransferSettingId = null;
+        string ValidateSaved(int id)
+        {
+            Assert.Equal(2248, id);
+            var errors = WorkflowValidator.Validate(commands).Where(i => i.Severity == "error").ToList();
+            return JObject.FromObject(new { ok = true, valid = errors.Count == 0, issues = errors }).ToString();
+        }
+        Assert.Contains("API_BINDING_MISSING", AgentPlanAdvancePlugin.ValidateWorkflowCompletion(plan, advanced, ValidateSaved));
+        Assert.Equal(1, plan.CurrentStepIndex);
+        commands[1].DataTransferSettingId = 19;
+        Assert.Null(AgentPlanAdvancePlugin.ValidateWorkflowCompletion(plan, advanced, ValidateSaved));
+        Assert.Contains("WORKFLOW_NOT_COMPLETE", AgentPlanAdvancePlugin.ValidateWorkflowCompletion(plan, advanced, _ => "{ok:false,error:'unavailable'}"));
+        // Earlier work steps may advance with unfinished future tasks; validation is mandatory at Done.
+        Assert.Null(AgentPlanAdvancePlugin.ValidateWorkflowCompletion(plan, plan, _ => throw new Exception("unexpected validation")));
+        Assert.Null(AgentPlanAdvancePlugin.ValidateWorkflowCompletion(plan, advanced,
+            _ => throw new Exception("specialist branch must not validate the whole Workflow"), AgentPlanBL.ImportSkillKey));
+    }
 
     [Fact]
     public void Real_json_skill_field_and_sql_bindings_pass_without_executing_anything()

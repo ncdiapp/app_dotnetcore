@@ -736,9 +736,8 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     nextStep =
                         "Call API DT " + savedIdInt + " mappingReady=true" +
                         (autoCompleted > 0 ? " (auto-completed " + autoCompleted + " After Publish maps)" : "") +
-                        ". Path A NEXT (do not FinalResponse yet): create peer Composition + Call API 59 (bind dataTransferSettingId=" +
-                        savedIdInt + ") + Save 49 on this destination TX, then Workflow Iteration + attach_external. " +
-                        "Workflow Tasks must not stay empty.";
+                        ". Bind dataTransferSettingId=" + savedIdInt + " to the Call API (59) task owned by this transaction, " +
+                        "then read back the setting and task. Continue the approved Workflow plan and validate before completion.";
                 }
 
                 if (bindToCommandId.HasValue && bindToCommandId.Value > 0)
@@ -758,8 +757,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         ". Call request_form_reload. Do not claim success unless get_command_detail shows that id.";
                     if (dto.TransferTypeId == (int)EmAppTransactionDataTransferType.FromDataModelToApi)
                     {
-                        nextStep +=
-                            " Path A: continue Composition + Call API 59 + Save 49 + Workflow Iteration/attach_external — do not stop with empty Workflow Tasks.";
+                        nextStep += " Continue the approved Workflow plan; verify the saved API mappings and task pipeline before completion.";
                     }
                 }
 
@@ -797,11 +795,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var cmd = tx.CommandActionList.FirstOrDefault(c => c.Id != null && Convert.ToInt32(c.Id) == commandId);
                 if (cmd == null) return (false, $"Command {commandId} not found on transaction {transactionId}.", null);
 
-                cmd.DataTransferSettingId = dataTransferSettingId;
-                cmd.ActionAttribute ??= new AppActionAttributeDto { ChildActionList = new List<ChildTransactionCommandDto>() };
-                cmd.ActionAttribute.IsNeedToOpenNewForm = isNeedToOpenNewForm;
-                if (cmd.ActionType == null || Convert.ToInt32(cmd.ActionType) != (int)EmAppTransactionCommandType.ExecuteFormDataTransfer)
-                    cmd.ActionType = (int)EmAppTransactionCommandType.ExecuteFormDataTransfer;
+                ApplyDataTransferBinding(cmd, dataTransferSettingId, isNeedToOpenNewForm);
 
                 var saveResult = AppTransactionCommandBL.SaveOneTransactionCommandActionList(tx);
                 if (saveResult?.ValidationResult?.HasErrors == true)
@@ -837,6 +831,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             {
                 return (false, ex.Message, null);
             }
+        }
+
+        internal static void ApplyDataTransferBinding(AppProjectWorkFlowActionExDto command, int settingId, bool openNewForm)
+        {
+            command.DataTransferSettingId = settingId;
+            command.ActionAttribute ??= new AppActionAttributeDto { ChildActionList = new List<ChildTransactionCommandDto>() };
+            command.ActionAttribute.IsNeedToOpenNewForm = openNewForm;
+            // Both executors use this FK. Binding a Call API mapping must preserve its real task type.
+            if (command.ActionType != (int)EmAppTransactionCommandType.CallApiOperation
+                && command.ActionType != (int)EmAppTransactionCommandType.ExecuteFormDataTransfer)
+                command.ActionType = (int)EmAppTransactionCommandType.ExecuteFormDataTransfer;
         }
 
         static bool IsValidTransferType(int typeId) =>
@@ -1223,7 +1228,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             try
             {
                 var txId = dto.TransactionId.HasValue ? Convert.ToInt32(dto.TransactionId) : 0;
-                if (txId > 0)
+                // Whole/node JSON deliberately targets one text field; unrelated form fields must stay untouched.
+                // Save already accepts this mode, so preview/readback must not label it incomplete.
+                if (txId > 0 && !HasDumpJsonResponseMapping(dto))
                 {
                     var tx = AppTransactionBL.GetHierarchyTranscationFromDatabase(txId);
                     var root = WorkflowParameterModel.RootUnit(tx);
@@ -2110,6 +2117,28 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             JObject jo,
             IList<AppProjectWorkFlowActionExDto> allCommands = null)
         {
+            // Type 59 reads its request/response maps from DataTransferSettingId, not ActionAttribute.
+            // Reject the observed substitute shapes before any mutation instead of returning a false success.
+            if ((jo.Value<int?>("actionType") ?? cmd.ActionType) == (int)EmAppTransactionCommandType.CallApiOperation)
+            {
+                var unsupported = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "apiOperationId", "settingParameterId", "externalMethodRegisterId", "paramId1",
+                    "dataTransferSetting", "transferTypeId", "autoCompleteResponseMappings", "mappings", "mappingsJson",
+                    "pathParamMappings", "pathParamMappingList", "queryParamMappings", "queryParamMappingList",
+                    "responseMappings", "assignSqlResultToFiledId", "assignSqlResultToFieldId"
+                };
+                var misplaced = jo.Properties().FirstOrDefault(p => unsupported.Contains(p.Name))
+                    ?? (jo.GetValue("actionAttribute", StringComparison.OrdinalIgnoreCase) as JObject)?.Properties()
+                        .FirstOrDefault(p => unsupported.Contains(p.Name));
+                if (misplaced != null)
+                    return "CALL_API_MAPPING_REQUIRED: optionsJson." + misplaced.Name
+                        + " does not configure Call API (59). Use upsert_data_transfer on the command-owner transaction "
+                        + "with transferTypeId=4, internalCode=the API operation id string, mappingsJson for request/response rows, "
+                        + "and bindToCommandId=this command. Or bind its returned dataTransferSettingId here. "
+                        + "Request rows use name='Path Parameter - name'/'Query Parameter - name' + sourceFieldId; "
+                        + "whole JSON uses isBlankTargetField=true, jsonPropertyPathName='$', targetFieldId and an empty name.";
+            }
             if (jo["notificationMessage"] != null) cmd.NotificationMessage = jo.Value<string>("notificationMessage");
             // UI: Notification Subject (Send Message 60–62). Column on command row — NOT ActionAttribute.
             if (TryGetPropertyIgnoreCase(jo, out var subjProp, "notificationSubject", "subject")

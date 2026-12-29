@@ -1684,6 +1684,11 @@ namespace App.BL.AIAgent.GenericAgent
             if (n.Equals("get_dataset_columns", StringComparison.OrdinalIgnoreCase)) return true;
             if (n.Equals("upsert_dataset", StringComparison.OrdinalIgnoreCase)) return true;
             if (n.Equals("upsert_command", StringComparison.OrdinalIgnoreCase)) return true;
+            // Call API (59) executes a type-4 mapping owned by the command's transaction.
+            // These are task configuration tools, including when the owner is the Workflow itself.
+            if (n.Equals("get_data_transfers", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("get_data_transfer_detail", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.Equals("upsert_data_transfer", StringComparison.OrdinalIgnoreCase)) return true;
             if (n.Equals("get_command_detail", StringComparison.OrdinalIgnoreCase)) return true;
             if (n.Equals("find_fields", StringComparison.OrdinalIgnoreCase)) return true;
             if (n.Equals("get_unit_fields", StringComparison.OrdinalIgnoreCase)) return true;
@@ -1707,7 +1712,7 @@ namespace App.BL.AIAgent.GenericAgent
                        + "Do NOT re-Approve the trunk plan.";
             }
             return "REFUSED: Fill-phase tool gate blocked " + n + " while Current is '" + title + "'. "
-                   + "Use Workflow / api_cfg_* / import_cfg_* list tools, agent_plan_advance, or "
+                   + "Use Workflow / api_cfg_* / import_cfg_* / Data Transfer configuration tools, agent_plan_advance, or "
                    + "propose_specialist_handoff — not Forms/Search leaf tools before data tasks are done.";
         }
 

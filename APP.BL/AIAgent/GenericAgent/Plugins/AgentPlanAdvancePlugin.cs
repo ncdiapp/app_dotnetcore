@@ -49,6 +49,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 if (AgentPlanBL.IsPlanCompleteOrFinish(plan))
                 {
+                    var completionError = ValidateWorkflowCompletion(plan, plan,
+                        id => new WorkflowConfigPlugin().Validate(context, id), skill);
+                    if (completionError != null) return Fail(completionError);
                     return Ok(new JObject
                     {
                         ["advanced"] = false,
@@ -107,6 +110,10 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     return Fail("Could not advance agent-plan Current (pointer unchanged).");
                 }
 
+                var finishError = ValidateWorkflowCompletion(plan, advanced,
+                    id => new WorkflowConfigPlugin().Validate(context, id), skill);
+                if (finishError != null) return Fail(finishError);
+
                 var content =
                     "Agent plan advanced by model decision. "
                     + "Reason: " + Trunc(why, 280)
@@ -161,6 +168,20 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             {
                 return Fail(ex.Message);
             }
+        }
+
+        internal static string ValidateWorkflowCompletion(AgentPlan plan, AgentPlan advanced, Func<int, string> validate,
+            string skillKey = WorkflowConfigConstants.SkillKey)
+        {
+            if (!WorkflowConfigConstants.IsWorkflowConfigKey(skillKey)
+                || !AgentPlanBL.IsWorkflowTrunkPlan(plan) || !AgentPlanBL.IsPlanCompleteOrFinish(advanced)) return null;
+            var tid = plan.ScaffoldWorkflowTransactionId;
+            if (tid <= 0) return "WORKFLOW_NOT_COMPLETE: saved Workflow id is missing; keep configuring before Done.";
+            var result = JObject.Parse(validate(tid));
+            if (result.Value<bool?>("ok") == true && result.Value<bool?>("valid") == true) return null;
+            return "WORKFLOW_NOT_COMPLETE: saved Workflow " + tid + " failed workflow_validate. "
+                + "The plan was not advanced to Done. Fix the saved bindings and verify the requested pipeline before finishing. "
+                + result.ToString(Newtonsoft.Json.Formatting.None);
         }
 
         static string BuildPostAdvanceNote(

@@ -3029,7 +3029,7 @@ Agent-plan Current is Create Automation + placeholder tasks. Available tools thi
 
 ## Fill phase (platform tool gate active)
 Scaffold is done. Available tools depend on agent-plan Current:
-• Workflow-owned Current: workflow_*, api_cfg_*, import_cfg_* (configure/sample/map/stage/test/bind), agent_plan_advance, propose_specialist_handoff, ask_user.
+• Workflow-owned Current: workflow_*, api_cfg_*, import_cfg_* (configure/sample/map/stage/test/bind), get_data_transfers / get_data_transfer_detail / upsert_data_transfer (Call API task mapping), agent_plan_advance, propose_specialist_handoff, ask_user.
 • Specialist-owned Current: only propose_specialist_handoff / agent_plan_advance / ask_user — do leaf work after Hand off.
 ✓ Reuse Import Setting ⇒ parent API done ⇒ agent_plan_advance (do NOT Hand off API Provider).
 ✓ Platform asks Reuse vs Create before binding leftover Import Setting / DataSet.
