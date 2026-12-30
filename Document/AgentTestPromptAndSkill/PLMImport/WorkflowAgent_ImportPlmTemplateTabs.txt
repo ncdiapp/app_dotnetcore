@@ -1,0 +1,99 @@
+------------------------------------------------------------------------------------------------------
+11. Import All Tab Ids and MetaData 
+
+    Prepare loop base Table: Plm_TabList___PLM_GetAllTabs
+
+------------------------------------------------------------------------------------------------------
+	11.1
+	
+	Create Wokrflow: "11.1 Import all PLM Tab basic info". 
+	
+	which will:	import all PLM Tab basic info into an app table "Plm_TabList___PLM_GetAllTabs" from a given plm api:
+	 http://localhost/PlmAg/webapi/DataExchange/GetAllTabs
+	 which returns a object array.	 
+
+	all PLM API need to set api header parameter:	
+	 IntergrationAccessToken=OEbI7z3bvrkeqa4wUzhxKgmDSDxHTC3jaDlmr2wSZpE=
+
+------------------------------------------------------------------------------------------------------
+
+	11.2
+	
+	Prompt: (on workflow Agent)
+	
+		For the table Plm_TabList___PLM_GetAllTabs,
+		Add following columns needed for import:	
+			
+			PlmTabMetaData: string max
+			AppImportMetaData: string max
+		
+	
+
+------------------------------------------------------------------------------------------------------
+	11.3
+
+	Create or reuse the Master-Detail transaction Plm_TabList___PLM_GetAllTabs, rooted in the existing table dbo.Plm_TabList___PLM_GetAllTabs.		
+		Create the command "Get one Plm Tab MetaData From API":
+		which calls the PLM API of Tab MetaData, and then stores the full JSON response text on PlmTabMetaData Field.
+		
+		We have this API from PLM:
+
+		Get PLM Tab MetaData by TabId (the TabId is the path parameter), returns one JSON Object.
+		http://localhost/PlmAg/webapi/Metadata/Tab/3994
+		where 3994 is the TabId.
+		
+		Then create a composition command, "Generate Inser SQL and Save", which includes the 2 commands, "Get one Plm Tab MetaData From API" and a "save".
+
+------------------------------------------------------------------------------------------------------
+	11.4
+
+	Create Wokrflow: "11.4 Import All PLM Tab MetaData". 
+
+	Create a new DataSet using exactly:
+	select * from Plm_TabList___PLM_GetAllTabs
+	where PlmTabMetaData is null or PlmTabMetaData = ''
+
+	Add an Iteration task that processes all DataSet rows at runtime, using TabId as its key.
+
+	Inside the loop, call the workflow workflow "PlmImportQuery_EntityTable" by EntityId and call its existing command "Generate Inser SQL and Save". Resolve the transaction and command by name.
+	
+
+	Save, validate and publish the Workflow to the menu. Do not run it.  
+	
+------------------------------------------------------------------------------------------------------
+12. Convert PLM Tab MetaData to App Transaction MetaData
+
+------------------------------------------------------------------------------------------------------
+12.1   
+
+
+		
+		
+		
+		   
+		   
+	
+	
+
+
+
+------------------------------------------------------------------------------------------------------
+  
+  4.1 Build Child Workflow: import one entity data collection JSON to temp table
+------------------------------------------------------------------------------------------------------
+      
+	I need a Workflow， Wokrflow name: 4.1 Import One PLM Entity DataCollection To Json， which will do:
+	For a given PLM entityid as a imput parameter, stored on UserDefinedField1, 
+	Task 1. calls the PLM API of Entity DataCollection, and then stores the full JSON response text on the Workflow's UserDefinedField2
+	Task 2. Update Table PlmImportQuery_EntityTable by current entityid, set the PlmImportQuery_EntityTable.EntityDataCollection = UserDefinedField2
+
+	all PLM API need to set api header parameter:
+	 IntergrationAccessToken=OEbI7z3bvrkeqa4wUzhxKgmDSDxHTC3jaDlmr2wSZpE=
+
+	We have this API from PLM:
+
+	Get Entity DataCollection by entityid (the entityid is the path parameter), returns one JSON Array.
+	http://localhost/PlmAg/webapi/DataCollection/Entity/4
+	where 4 is the entityid.
+
+	Use Call API (dump whole JSON to a text field UserDefinedField1). Do not use ApiTableImport.

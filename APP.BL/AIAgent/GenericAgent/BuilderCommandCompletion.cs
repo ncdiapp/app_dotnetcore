@@ -33,11 +33,19 @@ namespace App.BL.AIAgent.GenericAgent
             text = text.Substring(start.Index).Split(new[] { "Flow-tree:" }, StringSplitOptions.None)[0].Trim();
             if (!StandaloneTransactionRequest.Matches(text)) return null;
             var transaction = Regex.Match(text, @"master[\s-]+detail\s+transaction\s+(?:""(?<name>[^""]+)""|`(?<name>[^`]+)`|(?<name>\w+))", RegexOptions.IgnoreCase);
-            var command = Regex.Match(text, "create\\s+(?:or\\s+update\\s+)?(?:the\\s+)?command\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase);
+            var command = Regex.Match(text, "create\\s+(?:or\\s+update\\s+)?(?:(?:the|a)\\s+)?command\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase);
             if (!transaction.Success || !command.Success) return null;
             var composition = Regex.Match(text, @"\bcreate\s+(?:the\s+|a\s+)?composition(?:\s+command)?\s*,?\s*[""`](?<name>[^""`]+)[""`]", RegexOptions.IgnoreCase);
             var compositionName = composition.Success ? composition.Groups["name"].Value : null;
             var requiresSave = composition.Success && Regex.IsMatch(text.Substring(composition.Index + composition.Length), @"\bsave\b", RegexOptions.IgnoreCase);
+            if (Regex.IsMatch(text, @"\b(?:calls?|call)\b[^.\r\n]*\bAPI\b", RegexOptions.IgnoreCase)
+                && Regex.IsMatch(text, @"\b(?:full|complete|whole)\s+JSON\b", RegexOptions.IgnoreCase)
+                && Regex.IsMatch(text, @"\bentityId\b[^.\r\n]*\bpath\s+parameter\b", RegexOptions.IgnoreCase))
+            {
+                var output = Regex.Match(text, @"\b(?:stores?|saves?|writes?)\b[^.\r\n]*?\b(?:on|in|into|to)\s+[`""*]*(\w+)[`""*]*\s+field\b", RegexOptions.IgnoreCase);
+                return output.Success ? new(transaction.Groups["name"].Value, command.Groups[1].Value,
+                    output.Groups[1].Value, 59, CompositionName: compositionName, RequiresSave: requiresSave) : null;
+            }
             if (Regex.IsMatch(text, @"Generate Table Upsert SQL From Json Array", RegexOptions.IgnoreCase))
             {
                 var table = Regex.Match(text, @"Table name input:\s*field binding to\s+[`""*]*(\w+)", RegexOptions.IgnoreCase);
@@ -53,7 +61,8 @@ namespace App.BL.AIAgent.GenericAgent
                     CompositionName: compositionName, RequiresSave: requiresSave) : null;
         }
 
-        internal static string Validate(Requirement request, AppTransactionExDto transaction)
+        internal static string Validate(Requirement request, AppTransactionExDto transaction,
+            AppTransactionDataTransferSettingExDto apiTransfer = null)
         {
             if (request == null) return null;
             if (transaction?.Id == null || !string.Equals(transaction.TransactionName, request.TransactionName, StringComparison.OrdinalIgnoreCase))
@@ -67,6 +76,33 @@ namespace App.BL.AIAgent.GenericAgent
             if (commands == null || commands.Count != 1)
                 return "The requested command is not saved uniquely on this transaction. Use upsert_command, then read it back; do not return yet.";
             var command = commands[0];
+            if (request.ActionType == 59)
+            {
+                var root = transaction.AppTransactionUnitList?.FirstOrDefault();
+                var keys = root?.AppTransactionFieldList?.Where(f => f.IsPrimaryKey).ToList();
+                var maps = apiTransfer?.AppTransactionSaveAsMappingList?.ToList();
+                var pathParameters = apiTransfer?.TargetApiInputParameterList?.Where(p =>
+                    p.StartsWith(AppMasterDetailApiFormDataLoadBL.ApiPathParamPrefix, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (command.Id == null || command.ActionType != 59
+                    || command.CommandTransactionId != Convert.ToInt32(transaction.Id)
+                    || command.DataTransferSettingId <= 0 || apiTransfer?.Id == null
+                    || command.DataTransferSettingId != Convert.ToInt32(apiTransfer.Id)
+                    || apiTransfer.TransactionId != Convert.ToInt32(transaction.Id) || apiTransfer.TransferTypeId != 4
+                    || !int.TryParse(apiTransfer.InternalCode, out var apiId) || apiId <= 0
+                    || apiTransfer.TargetApiOperationId != apiId
+                    || keys?.Count != 1 || maps == null || pathParameters?.Count != 1
+                    || !maps.Any(m => m.IsBlankTargetField != true && m.SourceFiledId == Convert.ToInt32(keys[0].Id)
+                        && string.Equals(m.Name, pathParameters[0], StringComparison.OrdinalIgnoreCase)
+                        && string.IsNullOrWhiteSpace(m.JsonPropertyPathName))
+                    || !maps.Any(m => m.IsBlankTargetField == true && string.IsNullOrWhiteSpace(m.Name)
+                        && m.JsonPropertyPathName?.Trim() == "$" && !m.SourceFiledId.HasValue
+                        && fields.Any(f => f.Id != null && Convert.ToInt32(f.Id) == m.TargetFiledId)))
+                    return "The saved Call API (59) command must bind a saved type-4 Data Transfer on this transaction, "
+                        + "with the actual API operation, its path parameter mapped from the root record key, and the complete JSON response '$' "
+                        + "mapped to the requested field with an empty response name. Use upsert_data_transfer with autoCompleteResponseMappings=false, "
+                        + "bind its dataTransferSettingId through upsert_command, and read both back without executing the API.";
+                return ValidateComposition(request, transaction, command);
+            }
             if (request.ActionType == 89)
             {
                 var settings = command.ActionAttribute?.TableUpsertSql;
@@ -94,7 +130,7 @@ namespace App.BL.AIAgent.GenericAgent
             var compositions = transaction.CommandActionList.Where(c =>
                 string.Equals(c.Name, request.CompositionName, StringComparison.OrdinalIgnoreCase)).ToList();
             const string error = "The requested Composition must be saved uniquely on this transaction with actual local command references "
-                + "in the requested order (generation command, then Save (49) when requested). Verify owner, type, child IDs and Sort; "
+                + "in the requested order (requested command, then Save (49) when requested). Verify owner, type, child IDs and Sort; "
                 + "children must run unconditionally and stop on error. Read back without executing the commands.";
             if (compositions.Count != 1) return error;
             var composition = compositions[0];
@@ -138,7 +174,11 @@ namespace App.BL.AIAgent.GenericAgent
                         AppCacheManagerBL.RefreshOnetHierarchyTranscation(id);
                         transaction = AppTransactionBL.GetHierarchyTranscationFromDatabase(id);
                     }
-                    return (request, transaction, Validate(request, transaction));
+                    var apiCommand = request.ActionType == 59 ? transaction?.CommandActionList?.FirstOrDefault(c =>
+                        string.Equals(c.Name, request.CommandName, StringComparison.OrdinalIgnoreCase)) : null;
+                    var transfer = apiCommand?.DataTransferSettingId > 0
+                        ? AppTransactionDataTransferSettingBL.RetrieveOneAppTransactionDataTransferSettingExDto(apiCommand.DataTransferSettingId.Value) : null;
+                    return (request, transaction, Validate(request, transaction, transfer));
                 });
             }
             catch (Exception ex) { return (request, null, "Cannot verify saved transaction/command metadata: " + ex.Message); }

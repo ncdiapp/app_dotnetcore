@@ -1,5 +1,6 @@
 using System.Data.SqlClient;
 using System.Text.Json;
+using App.BL;
 using App.BL.AIAgent.GenericAgent;
 using APP.Framework;
 using APP.Framework.Plugin;
@@ -28,8 +29,9 @@ public class BuilderCommandCompletionTenantTests(ITestOutputHelper output)
             .GetProperty("AppMasterDBConnectionString").GetString()) { InitialCatalog = database };
         using var connection = new SqlConnection(builder.ConnectionString);
         connection.Open();
+        var transactionName = Environment.GetEnvironmentVariable("BUILDER_COMPLETION_VALIDATION_TRANSACTION") ?? "PlmImportQuery_EntityTable";
         using var command = new SqlCommand("SELECT DB_NAME(); SELECT TransactionID FROM dbo.AppTransaction WHERE TransactionName=@name", connection);
-        command.Parameters.AddWithValue("@name", "PlmImportQuery_EntityTable");
+        command.Parameters.AddWithValue("@name", transactionName);
         using var reader = command.ExecuteReader();
         Assert.True(reader.Read());
         Assert.Equal(database, reader.GetString(0));
@@ -43,7 +45,7 @@ public class BuilderCommandCompletionTenantTests(ITestOutputHelper output)
             CompanyId = int.Parse(Environment.GetEnvironmentVariable("BUILDER_COMPLETION_VALIDATION_COMPANY")!),
             DataSourceId = int.Parse(Environment.GetEnvironmentVariable("BUILDER_COMPLETION_VALIDATION_SOURCE")!)
         };
-        const string request = """
+        var request = Environment.GetEnvironmentVariable("BUILDER_COMPLETION_VALIDATION_REQUEST") ?? """
             Create or reuse the Master-Detail transaction PlmImportQuery_EntityTable, rooted in existing table dbo.PlmImportQuery_EntityTable.
             Create the command "Generate one entity data insert query":
             Action Type: Generate Table Upsert SQL From Json Array (89).
@@ -61,7 +63,13 @@ public class BuilderCommandCompletionTenantTests(ITestOutputHelper output)
             Assert.NotNull(result.Request);
             Assert.NotNull(result.Transaction);
             Assert.Equal(transactionId, Convert.ToInt32(result.Transaction.Id));
-            Assert.Equal(BuilderCommandCompletion.Validate(result.Request, result.Transaction), result.Error);
+            var api = result.Request.ActionType == 59 ? result.Transaction.CommandActionList.FirstOrDefault(c =>
+                string.Equals(c.Name, result.Request.CommandName, StringComparison.OrdinalIgnoreCase)) : null;
+            var transfer = api?.DataTransferSettingId > 0 ? BuilderCommandCompletion.WithTenantContext(context,
+                () => AppTransactionDataTransferSettingBL.RetrieveOneAppTransactionDataTransferSettingExDto(api.DataTransferSettingId.Value)) : null;
+            Assert.Equal(BuilderCommandCompletion.Validate(result.Request, result.Transaction, transfer), result.Error);
+            var expectedError = Environment.GetEnvironmentVariable("BUILDER_COMPLETION_VALIDATION_EXPECTED_ERROR");
+            if (!string.IsNullOrWhiteSpace(expectedError)) Assert.Contains(expectedError, result.Error);
             Assert.Null(ServerContext.Instance.CurrnetClientIdentity);
             output.WriteLine($"Database={database}; TransactionId={transactionId}; SavedCommands={result.Transaction.CommandActionList?.Count ?? 0}; Completion={result.Error ?? "verified"}");
         }

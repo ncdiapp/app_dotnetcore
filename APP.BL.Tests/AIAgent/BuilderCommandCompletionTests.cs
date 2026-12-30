@@ -12,6 +12,86 @@ namespace APP.BL.Tests.AIAgent;
 
 public class BuilderCommandCompletionTests
 {
+    private const string ApiRequest = """
+        Create or reuse the Master-Detail transaction Plm_TabList___PLM_GetAllTabs, rooted in the existing table dbo.Plm_TabList___PLM_GetAllTabs.
+        1. Create a command "Get one Plm Tab MetaData From API":
+        which calls the PLM API of Tab MetaData, use the transaction's entityId as api path parameter, and then stores the full JSON response text on PlmTabMetaData Field.
+        Get PLM Tab MetaData by TabId (the TabId is the path parameter), returns one JSON Object.
+        http://localhost/PlmAg/webapi/Metadata/Tab/3994
+        2. Then create a composition command, "Generate Inser SQL and Save", which includes the 2 commands, "Get one Plm Tab MetaData From API" and a "save".
+        """;
+
+    [Theory]
+    [InlineData("valid", true)]
+    [InlineData("save-only", false)]
+    [InlineData("no-transfer", false)]
+    [InlineData("wrong-type", false)]
+    [InlineData("wrong-owner", false)]
+    [InlineData("wrong-transfer", false)]
+    [InlineData("transfer-owner", false)]
+    [InlineData("transfer-type", false)]
+    [InlineData("wrong-api", false)]
+    [InlineData("wrong-key", false)]
+    [InlineData("wrong-param", false)]
+    [InlineData("constant-param", false)]
+    [InlineData("wrong-output", false)]
+    [InlineData("partial-response", false)]
+    [InlineData("named-response", false)]
+    [InlineData("no-composition", false)]
+    [InlineData("reversed", false)]
+    public void Api_completion_requires_saved_call_mapping_and_ordered_save(string scenario, bool valid)
+    {
+        var requirement = BuilderCommandCompletion.Parse(new[] { new JObject { ["role"] = "user", ["content"] = ApiRequest } });
+        Assert.NotNull(requirement);
+        Assert.Equal(59, requirement.ActionType);
+        Assert.Equal("PlmTabMetaData", requirement.FieldName);
+        Assert.Equal("Generate Inser SQL and Save", requirement.CompositionName);
+        Assert.True(requirement.RequiresSave);
+        var transaction = Transaction();
+        transaction.TransactionName = "Plm_TabList___PLM_GetAllTabs";
+        var fields = transaction.AppTransactionUnitList.Single().AppTransactionFieldList.ToList();
+        fields[0].DataBaseFieldName = "TabID";
+        fields[0].IsPrimaryKey = true;
+        fields[1].DataBaseFieldName = "PlmTabMetaData";
+        var api = new AppProjectWorkFlowActionExDto {
+            Id = 79, Name = requirement.CommandName, ActionType = 59, CommandTransactionId = 2256, DataTransferSettingId = 7
+        };
+        var composition = new AppProjectWorkFlowActionExDto {
+            Id = 81, Name = requirement.CompositionName, ActionType = 200, CommandTransactionId = 2256,
+            ActionAttribute = new() { ChildActionList = new() {
+                new() { CommandId = 79, Sort = 1, CommandDisplay = requirement.CommandName },
+                new() { CommandId = 80, Sort = 2, CommandDisplay = "Save" }
+            } }
+        };
+        transaction.CommandActionList.Add(new() { Id = 80, Name = "Save", ActionType = 49, CommandTransactionId = 2256 });
+        if (scenario != "save-only") transaction.CommandActionList.Add(api);
+        if (scenario != "no-composition") transaction.CommandActionList.Add(composition);
+        var transfer = new AppTransactionDataTransferSettingExDto {
+            Id = 7, TransactionId = 2256, TransferTypeId = 4, InternalCode = "12", TargetApiOperationId = 12,
+            TargetApiInputParameterList = new() { "Path Parameter - TabId" },
+            AppTransactionSaveAsMappingList = new() {
+                new() { Name = "Path Parameter - TabId", SourceFiledId = 182, IsBlankTargetField = false },
+                new() { Name = "", TargetFiledId = 185, IsBlankTargetField = true, JsonPropertyPathName = "$" }
+            }
+        };
+        var request = transfer.AppTransactionSaveAsMappingList.First();
+        var response = transfer.AppTransactionSaveAsMappingList.Last();
+        if (scenario == "wrong-type") api.ActionType = 49;
+        if (scenario == "wrong-owner") api.CommandTransactionId = 1;
+        if (scenario == "wrong-transfer") api.DataTransferSettingId = 99;
+        if (scenario == "transfer-owner") transfer.TransactionId = 1;
+        if (scenario == "transfer-type") transfer.TransferTypeId = 3;
+        if (scenario == "wrong-api") transfer.InternalCode = "99";
+        if (scenario == "wrong-key") request.SourceFiledId = 185;
+        if (scenario == "wrong-param") request.Name = "Path Parameter - EntityId";
+        if (scenario == "constant-param") { request.SourceFiledId = null; request.JsonPropertyPathName = "3994"; }
+        if (scenario == "wrong-output") response.TargetFiledId = 999;
+        if (scenario == "partial-response") response.JsonPropertyPathName = "$.TabId";
+        if (scenario == "named-response") response.Name = "PlmTabMetaData";
+        if (scenario == "reversed") composition.ActionAttribute.ChildActionList[0].Sort = 3;
+        Assert.Equal(valid, BuilderCommandCompletion.Validate(requirement, transaction, scenario == "no-transfer" ? null : transfer) == null);
+    }
+
     private const string Request = "Create or reuse the Master-Detail transaction \"PlmImportQuery_EntityTable\", using the existing table dbo.PlmImportQuery_EntityTable as its root unit. "
         + "Include EntityId as the record key and QueryInsertData as a transaction field. On this transaction, create the command \"Execute one entity data insert query\": "
         + "Action: Execute SQL. SQL source: the current record's QueryInsertData field, referenced using its actual transaction field token. "
@@ -267,10 +347,12 @@ public class BuilderCommandCompletionTests
         var selected = BuilderCommandCapabilities.Select(new[] {
             Tool("platform-form-config", "upsert_command"), Tool("platform-form-config", "get_command_detail"),
             Tool("agent-files", "file_read"), Tool("platform-form-config", "delete_command"),
+            Tool("platform-form-config", "get_data_transfers"), Tool("platform-form-config", "get_data_transfer_detail"),
+            Tool("platform-form-config", "upsert_data_transfer"), Tool("platform-form-config", "delete_data_transfer"),
             Tool("platform-form-config", "execute_command"), Tool("platform-form-config", "upsert_command", false),
             Tool("unrelated", "upsert_command")
         }).ToList();
-        Assert.Equal(new[] { "upsert_command", "get_command_detail", "file_read" }, selected.Select(t => t.ToolName));
+        Assert.Equal(new[] { "upsert_command", "get_command_detail", "file_read", "get_data_transfers", "get_data_transfer_detail", "upsert_data_transfer" }, selected.Select(t => t.ToolName));
         Assert.True(BuilderCommandCapabilities.Applies("app-builder"));
         Assert.False(BuilderCommandCapabilities.Applies(AgentPlanBL.WorkflowSkillKey));
     }

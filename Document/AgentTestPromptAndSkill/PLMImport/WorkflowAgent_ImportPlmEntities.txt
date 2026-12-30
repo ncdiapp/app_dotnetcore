@@ -1,5 +1,5 @@
 ------------------------------------------------------------------------------------------------------
-1. Import All Entity Ids and basic info, it will be the base of loop.
+1. Import All Entity Ids and basic info
 ------------------------------------------------------------------------------------------------------
 
 I need to import all PLM entity basic info into a app table "Plm_EntityList" from plm api.
@@ -620,7 +620,7 @@ If some tables creation were failed, we can try 3.3 to fix, loop from here until
 6. Create APP Entities From PlmImportQuery_EntityTable
 
 -------------------------------------------------------------------------------------------------------------
-	Ask on workflow Agent:
+  6.1 Ask on workflow Agent:
 	
 	User:
 	
@@ -876,6 +876,20 @@ If some tables creation were failed, we can try 3.3 to fix, loop from here until
 		DROP TABLE #ParsedEntities;
 
 -------------------------------------------------------------------------------------------------------------
+	6.2 Query to Set New Imported AppEntityInfo DataSourceFrom and SaasApplicationID
+	
+		Declare @DataSourceFrom int;
+		Declare @SaasApplicationID int;
+		
+		select top 1 @DataSourceFrom=DataSourceFrom from AppEntityInfo where DataSourceFrom is not null 
+		select @DataSourceFrom
+
+		select top 1 @SaasApplicationID = MenuID from AppListMenu where ParentID is null and LinkType = 10 and name like '%PLM%'
+		select @SaasApplicationID
+
+		update  AppEntityInfo set DataSourceFrom = @DataSourceFrom, SaasApplicationID = @SaasApplicationID where EntityCode like 'Plm_%'
+
+
 -------------------------------------------------------------------------------------------------------------
 -------------------------------------------------------------------------------------------------------------
 -------------------------------------------------------------------------------------------------------------
