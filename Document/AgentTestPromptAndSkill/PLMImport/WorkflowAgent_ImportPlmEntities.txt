@@ -146,11 +146,12 @@ http://localhost/PlmAg/webapi/DataExchange/GetAllEntityList
 			ELSE
 				(SELECT SUBSTRING(m.EntityCode, n.n, 1) AS [text()]
 				 FROM Numbers AS n
-				 WHERE n.n <= LEN(m.EntityCode)
+				 WHERE n.n <= LEN(m.EntityCode + N'#') - 1
 				   AND SUBSTRING(m.EntityCode, n.n, 1)
 					   COLLATE Latin1_General_100_BIN2 LIKE N'[A-Za-z0-9_]'
 				 ORDER BY n.n
 				 FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)')
+				+ N'_' + CONVERT(NVARCHAR(20), TRY_CONVERT(BIGINT, t.EntityId))
 		 END)
 	) AS x(BaseName)
 	WHERE NULLIF(m.EntityTypeName, N'') IS NOT NULL

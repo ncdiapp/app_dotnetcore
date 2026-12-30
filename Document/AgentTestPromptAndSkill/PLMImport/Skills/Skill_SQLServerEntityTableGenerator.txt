@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Convert a PLM entity JSON definition into a Microsoft SQL Server `CREATE TABLE` statement. Follow the entity naming rules and derive primary-key columns from `ColumnList`.
+Convert a PLM entity JSON definition into a Microsoft SQL Server `CREATE TABLE` statement. Follow the entity naming rules and derive columns and keys from `ColumnList`, or from the association mapping rules below when its `ColumnList` is empty.
 
 ## Inputs
 
@@ -11,7 +11,9 @@ Expect an entity JSON object containing:
 - `EntityTypeName`
 - `TableName`
 - `EntityCode`
+- `EntityId`, required as a numeric identifier for non-system entities
 - `ColumnList`, an array of column objects containing at least `Name` and optionally `IsKeyColumn`
+- `Relations`, required for an association whose `ColumnList` is empty; its matching node supplies `MappingEntities`
 
 A column may contain other metadata such as `ControlType` and `ControlTypeName`. Do not assume these values define a SQL Server data type unless the user supplies an explicit mapping.
 
@@ -20,21 +22,34 @@ A column may contain other metadata such as `ControlType` and `ControlTypeName`.
 Apply these rules exactly:
 
 1. If `EntityTypeName` is exactly `SystemTable`, use `Plm_` + `TableName`.
-2. Otherwise, use `Plm_` + `EntityCode`, after removing spaces and special characters from `EntityCode`.
+2. Otherwise, use `Plm_` + sanitized `EntityCode` + `_` + `EntityId`. Remove spaces and special characters from `EntityCode` before appending the entity ID.
 
-For non-system entities, retain only ASCII letters, digits, and underscores in the sanitized `EntityCode`. Do not silently change the prefix `Plm_`.
+For non-system entities, retain only ASCII letters, digits, and underscores in the sanitized `EntityCode`; remove every other character. Append `_` followed by the numeric `EntityId` in decimal form without leading zeros. Never omit the ID suffix or substitute the entity code for a missing ID. For example, EntityId `123` / EntityCode `A-B` becomes `Plm_AB_123`; `3802` / `Brand.` becomes `Plm_Brand_3802`, while `3804` / `Brand` becomes `Plm_Brand_3804`. Do not silently change the prefix `Plm_`.
 
 Use the `dbo` schema unless the user specifies another schema.
 
 ## Column and primary-key rules
 
-1. Create one SQL column for every entry in `ColumnList`, preserving the source order.
+Apply the association fallback below first when `EntityTypeName` is exactly `Association` and `ColumnList` is an empty array. Otherwise apply these normal column rules:
+
+1. Create one SQL column for every entry in `ColumnList`, preserving the source order. An empty list on a non-association is invalid; never generate a table without columns.
 2. Use each entry's `Name` as the SQL column name.
 3. A column is a primary-key column when `IsKeyColumn` is the Boolean value `true`.
 4. If multiple columns have `IsKeyColumn = true`, create a composite primary key in the same order as `ColumnList`.
 5. Do not infer a primary key from the top-level `KeyColumn` field when the `ColumnList` flags disagree or are absent. Report the missing or conflicting key metadata and ask for clarification when necessary.
 6. If no `ColumnList` entry is marked as a key, do not invent a primary key. Explain that the input does not identify one.
-7. need to check table exists before create table, don't create duplicated table names
+7. Check whether the table exists before creating it; do not create it again.
+
+### Association fallback for an empty ColumnList
+
+1. Find exactly one node in `Relations` whose `RelationEntityId` equals the current top-level `EntityId`. Do not use the first node or guess from its property name.
+2. Read that node's `MappingEntities` array, which must contain 2 through 16 entries. Create one column for each entry using its `EntityCode`, in array order.
+3. Preserve these column names exactly, including spaces and punctuation, and bracket-quote them. The table-name sanitization rule does not apply to column names. For example, `Component Types - Test` becomes `[Component Types - Test]`.
+4. All these mapping columns are `NOT NULL` and together form one composite primary key in the same order. This is an explicit association convention, not an inferred `Id` column. Do not add an extra identity or surrogate key.
+5. `MappingData` contains relation rows, not column definitions. An empty `MappingData: []` does not suppress table creation or remove its mapping columns.
+6. If the matching node is missing or ambiguous, mapping columns are missing/duplicated/invalid, or the resulting column list is empty, emit only a valid `THROW 51000, N'<specific reason including EntityId>', 1;` statement. Never emit `CREATE TABLE ... ();`, invent columns, or return prose to the Execute SQL task.
+
+For example, association `3834` has mapping column names `ProductType` and `Component Types - Test`; even with `ColumnList: []` and `MappingData: []`, generate both columns and their composite primary key in `Plm_Relation_ProductType_ComponentTypesTest_3834`.
 
 ## SQL data types
 
@@ -42,10 +57,11 @@ The JSON may not provide SQL data types or lengths. Never present guessed types 
 
 When no explicit type mapping is provided, use this clearly labeled default convention:
 
-- Primary-key columns: `NVARCHAR(450) NOT NULL`
+- One primary-key column: `NVARCHAR(450) NOT NULL`
+- A composite primary key with `n` columns: each column is `NVARCHAR(FLOOR(450 / n)) NOT NULL`; for two mapping columns use `NVARCHAR(225) NOT NULL` each
 - Other columns: `NVARCHAR(MAX) NULL`
 
-`NVARCHAR(450)` is used for string primary-key columns because SQL Server does not allow `NVARCHAR(MAX)` as an index key. This is a fallback convention, not a claim about the application's actual schema.
+The combined maximum width of the fallback clustered primary key must not exceed 900 bytes. SQL Server does not allow `NVARCHAR(MAX)` as an index key. These are fallback conventions, not claims about the application's actual schema.
 
 If the user supplies a mapping, apply it instead. If a supplied mapping assigns an index-ineligible type (such as `NVARCHAR(MAX)`) to a primary-key column, flag the issue and propose an indexable type rather than emitting invalid DDL.
 
@@ -54,19 +70,20 @@ If the user supplies a mapping, apply it instead. If a supplied mapping assigns 
 - Bracket-quote every schema, table, column, and constraint identifier using SQL Server identifier quoting (equivalent to `QUOTENAME`).
 - Never concatenate raw JSON values into executable SQL without identifier quoting.
 - Validate that `ColumnList` exists and is an array, each column has a non-empty `Name`, and column names are unique (case-insensitive comparison is a prudent SQL Server default).
+- For the association fallback, validate the resulting `MappingEntities.EntityCode` names instead. Every resulting table must have at least one valid column before emitting DDL.
 - Reject or ask about malformed identifiers rather than silently dropping columns.
 - Check for duplicate generated table names only if database metadata is available; do not claim the target table is absent without checking.
-- Do not add foreign keys, indexes, defaults, identity properties, or nullability rules unless the JSON or user explicitly specifies them.
+- Do not add foreign keys, extra indexes, defaults, identity properties, or nullability rules beyond the JSON, the user's explicit instructions, and the association/fallback conventions above.
 
 ## Workflow
 
 1. Parse the supplied JSON. If it is in an uploaded file, inspect the file rather than relying on a filename or an earlier partial excerpt.
-2. Read `EntityTypeName`, `TableName`, `EntityCode`, and `ColumnList`.
+2. Read `EntityTypeName`, `TableName`, `EntityCode`, `EntityId`, `ColumnList`, and, for the association fallback, `Relations`.
 3. Compute the table name using the rules above.
-4. Validate the column list and identify all primary-key columns from `IsKeyColumn`.
-5. Determine data types from explicit user-provided mappings. Otherwise apply the fallback convention and state that assumption.
+4. Resolve and validate association mapping columns and their composite key when the fallback applies; otherwise validate `ColumnList` and identify keys from `IsKeyColumn`.
+5. Determine data types from explicit user-provided mappings. Otherwise apply the fallback convention, including the composite-key width limit.
 6. Generate a complete `CREATE TABLE` statement, including a named primary-key constraint when a key is present.
-7. Briefly list assumptions, warnings, and any metadata that was missing.
+7. Return only executable SQL. For invalid metadata, return a specific `THROW` statement instead of malformed DDL or explanatory prose.
 
 ## Output format
 
