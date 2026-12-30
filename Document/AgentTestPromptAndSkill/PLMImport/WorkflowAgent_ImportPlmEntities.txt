@@ -60,7 +60,7 @@ http://localhost/PlmAg/webapi/DataExchange/GetAllEntityList
 
   Create and fully configure a workflow "3.1 Create All Entity Tables".
 
-	1. Iterate over each row in dbo.Plm_EntityList___PLM_GetAllEntityList, using EntityID as the loop key.
+	1. Iterate over each row in dbo.Plm_EntityList___PLM_GetAllEntityList where EntityType in (1,4) , using EntityID as the loop key.
 	2. For each key, call the existing child workflow named "2.2 Create One Entity Table". Find it by name and resolve its actual workflow and root command IDs.
 	3. Map the loop key to the child workflow's EntityId input field, not its workflow record ID.
 	4. Continue with the next entity if the child workflow fails. Log each EntityID, whether its child workflow succeeded or failed, and any error details.
@@ -258,7 +258,7 @@ If some tables creation were failed, we can try 3.3 to fix, loop from here until
   
   *** need to replace the workflow id 2250 with the actual id of "Wokrflow name: 4.1 Import One PLM Entity DataCollection To Json"
 
-   Create a workflow.
+   Create a workflow "4.2 Import All Entity DataCollection JSON".
    1. Create an iteration Task to Loop each row's EntityId on table [PlmImportQuery_EntityTable], 
       The iteration task should use a new dataset with this query: 
 	    select * from PlmImportQuery_EntityTable where EntityDataCollection is null or EntityDataCollection = ''
