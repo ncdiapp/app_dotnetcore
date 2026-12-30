@@ -94,7 +94,7 @@ namespace App.BL.AIAgent.GenericAgent
                 var builderMessages = BuilderCommandCapabilities.Applies(callerSkill)
                     ? AppGenericAgentSessionBL.LoadBySessionKey(context.ChatSessionKey, callerSkill, context.UserId, context.DataSourceId)?.Messages
                     : null;
-                var builderCheck = BuilderCommandCompletion.Check(callerSkill, builderMessages);
+                var builderCheck = BuilderCommandCompletion.Check(callerSkill, builderMessages, context);
                 if (builderCheck.Error != null) return ApiJsonFail(builderCheck.Error);
 
                 return await EmitReturnProposalAsync(

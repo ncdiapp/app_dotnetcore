@@ -52,7 +52,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 RequireSession(context);
                 path = GenericAgentExcelFileHelper.NormalizeRelativePath(path);
                 if (string.IsNullOrWhiteSpace(path))
-                    return Task.FromResult(JsonConvert.SerializeObject(new { Error = "path is required." }));
+                    return Task.FromResult(JsonConvert.SerializeObject(new { ok = false, Error = "path is required." }));
 
                 // Previously text-written ".xlsx" cannot be opened by GemBox — report clearly.
                 if (GenericAgentExcelFileHelper.IsExcelPath(path))
@@ -60,7 +60,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     GenericAgentFileBL.EnsureRoot(context.ChatSessionKey, context.CompanyId, context.SkillKey);
                     var full = GenericAgentFileBL.Resolve(context.ChatSessionKey, path, context.CompanyId);
                     if (!File.Exists(full))
-                        return Task.FromResult(JsonConvert.SerializeObject(new { Error = "FILE_NOT_FOUND", RelativePath = path }));
+                        return Task.FromResult(JsonConvert.SerializeObject(new { ok = false, Error = "FILE_NOT_FOUND", RelativePath = path }));
 
                     try
                     {
@@ -76,6 +76,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     {
                         return Task.FromResult(JsonConvert.SerializeObject(new
                         {
+                            ok = false,
                             Error = "Not a valid Excel file (often a UTF-8 text file wrongly named .xlsx). Delete it and rewrite with file_write. Detail: " + ex.Message,
                             RelativePath = path
                         }));
@@ -112,8 +113,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                         kb = GenericAgentFileBL.ReadDefaultSourceText(AgentCommandsKbSessionStore.SharedConfiguratorSkillKey,
                             AgentCommandsKbSessionStore.KbFileName, context.CompanyId);
                     }
-                    if (AgentCommandsKbSessionStore.IsUsableKbContent(kb?.Content))
-                        AgentCommandsKbSessionStore.MarkLoaded(context.ChatSessionKey);
+                    if (!AgentCommandsKbSessionStore.IsUsableKbContent(kb?.Content))
+                        return Task.FromResult(JsonConvert.SerializeObject(new { ok = false, Error = "COMMANDS_KB_UNUSABLE: commands-knowledge.md is empty, disabled or incomplete." }));
+                    AgentCommandsKbSessionStore.MarkLoaded(context.ChatSessionKey);
                     return Task.FromResult(JsonConvert.SerializeObject(kb));
                 }
 
@@ -122,7 +124,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
             }
             catch (Exception ex)
             {
-                return Task.FromResult(JsonConvert.SerializeObject(new { Error = ex.Message }));
+                return Task.FromResult(JsonConvert.SerializeObject(new { ok = false, Error = ex.Message }));
             }
         }
 

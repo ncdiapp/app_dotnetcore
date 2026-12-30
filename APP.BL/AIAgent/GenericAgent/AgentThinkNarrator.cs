@@ -183,12 +183,14 @@ namespace App.BL.AIAgent.GenericAgent
             {
                 var o = JToken.Parse(resultText) as JObject;
                 if (o == null) return false;
-                var ok = o["IsSuccess"] ?? o["isSuccess"] ?? o["ok"] ?? o["success"];
-                if (ok != null && ok.Type == JTokenType.Boolean && !ok.Value<bool>())
-                    return true;
+                var ok = o["IsSuccess"] ?? o["isSuccess"] ?? o["ok"] ?? o["Ok"] ?? o["success"];
+                if (ok != null && ok.Type == JTokenType.Boolean)
+                    return !ok.Value<bool>();
                 if (ok != null && ok.Type == JTokenType.String
-                    && bool.TryParse(ok.ToString(), out var b) && !b)
-                    return true;
+                    && bool.TryParse(ok.ToString(), out var b))
+                    return !b;
+                // Legacy tools report only Error. An explicit success flag above takes precedence.
+                return !string.IsNullOrWhiteSpace((o["Error"] ?? o["error"])?.ToString());
             }
             catch { /* not JSON */ }
             return false;

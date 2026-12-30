@@ -1303,7 +1303,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                             ? WorkflowConfig.WorkflowBuildApproval.Load(context) : null;
                         var madeProgress = invocationFilter.CompletedConfigurationWrites > writesBefore;
                         var builderCheck = BuilderCommandCompletion.Check(skillKey,
-                            (chatHistory ?? new List<JObject>()).Concat(new[] { new JObject { ["role"] = "user", ["content"] = userMessage } }));
+                            (chatHistory ?? new List<JObject>()).Concat(new[] { new JObject { ["role"] = "user", ["content"] = userMessage } }), context);
                         if (builderCheck.Error != null && !invocationFilter.StoppedForUserInteraction
                             && BackgroundAgentExecution.Current == null
                             && retry < WorkflowConfig.WorkflowTurnRecovery.MaxProgressContinuations)
@@ -1335,7 +1335,7 @@ A render button click arrives as a user message. If the user picked a row or a f
                     }
 
                     var completedBuilder = BuilderCommandCompletion.Check(skillKey,
-                        (chatHistory ?? new List<JObject>()).Concat(new[] { new JObject { ["role"] = "user", ["content"] = userMessage } }));
+                        (chatHistory ?? new List<JObject>()).Concat(new[] { new JObject { ["role"] = "user", ["content"] = userMessage } }), context);
                     if (completedBuilder.Request != null && completedBuilder.Error == null && completedBuilder.Transaction != null)
                         await Safe(callbacks?.OnStep, new AgentStepEvent
                         {

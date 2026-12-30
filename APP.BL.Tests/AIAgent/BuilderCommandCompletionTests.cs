@@ -2,6 +2,10 @@ using System.Reflection;
 using App.BL.AIAgent.GenericAgent;
 using AppAgentToolRegisterDto = App.BL.TenantBusiness.AppAgentToolRegisterDto;
 using APP.Components.EntityDto;
+using APP.Components.Dto;
+using APP.Framework;
+using APP.Framework.Communication;
+using APP.Framework.Plugin;
 using Newtonsoft.Json.Linq;
 
 namespace APP.BL.Tests.AIAgent;
@@ -22,6 +26,135 @@ public class BuilderCommandCompletionTests
         - SQL output: QueryInsertData.
         Save the transaction and command configuration. Read back and verify all three bindings without executing SQL.
         """;
+
+    [Theory]
+    [InlineData("valid", true)]
+    [InlineData("missing", false)]
+    [InlineData("duplicate", false)]
+    [InlineData("type", false)]
+    [InlineData("owner", false)]
+    [InlineData("children", false)]
+    [InlineData("order", false)]
+    [InlineData("same-sort", false)]
+    [InlineData("missing-sort", false)]
+    [InlineData("wrong-id", false)]
+    [InlineData("external", false)]
+    [InlineData("external-rid", false)]
+    [InlineData("skipped", false)]
+    [InlineData("conditional", false)]
+    [InlineData("continue-on-error", false)]
+    [InlineData("batch", false)]
+    [InlineData("missing-save", false)]
+    [InlineData("save-type", false)]
+    [InlineData("save-owner", false)]
+    [InlineData("missing-attributes", false)]
+    public void Composition_completion_requires_saved_generation_then_save_on_the_same_transaction(string scenario, bool valid)
+    {
+        const string compositionName = "Generate Inser SQL and Save";
+        var request = BuilderCommandCompletion.Parse(new[] { new JObject { ["role"] = "user",
+            ["content"] = GenerateRequest + " Then create a composition command, \"" + compositionName
+                + "\", which includes the 2 commands, \"Generate one entity data insert query\" and a \"save\"." } });
+        Assert.NotNull(request);
+        Assert.Equal(compositionName, request.CompositionName);
+        Assert.True(request.RequiresSave);
+        var transaction = Transaction();
+        transaction.AppTransactionUnitList.Single().AppTransactionFieldList.Add(new() { Id = 206, DataBaseFieldName = "EntityDataCollection" });
+        transaction.AppTransactionUnitList.Single().AppTransactionFieldList.Add(new() { Id = 207, DataBaseFieldName = "ImportToTableName" });
+        transaction.CommandActionList.Add(new() {
+            Id = 79, Name = request.CommandName, ActionType = 89, CommandTransactionId = 2256,
+            ActionAttribute = new() { TableUpsertSql = new() {
+                TableNameInput = new() { Source = "field", FieldId = 207 },
+                JsonArrayInput = new() { Source = "field", FieldId = 206 }, ResultFieldId = 185
+            } }
+        });
+        var save = new AppProjectWorkFlowActionExDto { Id = 80, Name = "Save", ActionType = 49, CommandTransactionId = 2256 };
+        var composition = new AppProjectWorkFlowActionExDto {
+            Id = 81, Name = compositionName, ActionType = 200, CommandTransactionId = 2256,
+            ActionAttribute = new() { ChildActionList = new() {
+                new() { CommandId = 79, Sort = 1, CommandDisplay = request.CommandName },
+                new() { CommandId = 80, Sort = 2, CommandDisplay = "Save" }
+            } }
+        };
+        if (scenario != "missing-save") transaction.CommandActionList.Add(save);
+        if (scenario != "missing") transaction.CommandActionList.Add(composition);
+        if (scenario == "duplicate") transaction.CommandActionList.Add(new() { Id = 82, Name = compositionName });
+        if (scenario == "type") composition.ActionType = 42;
+        if (scenario == "owner") composition.CommandTransactionId = 1;
+        var children = composition.ActionAttribute.ChildActionList;
+        if (scenario == "children") children.Clear();
+        if (scenario == "order") children[0].Sort = 3;
+        if (scenario == "same-sort") children[0].Sort = 2;
+        if (scenario == "missing-sort") children[0].Sort = null;
+        if (scenario == "wrong-id") children[0].CommandId = 999;
+        if (scenario == "external") children[0].ExternalTransactionId = 99;
+        if (scenario == "external-rid") children[0].ExternalTransactionRId = "other";
+        if (scenario == "skipped") children[0].IsSkip = true;
+        if (scenario == "conditional") children[0].PredictValue = 1;
+        if (scenario == "continue-on-error") children[0].IsGoToNextCommandWithError = true;
+        if (scenario == "batch") composition.ActionAttribute.IsBatchCommand = true;
+        if (scenario == "save-type") save.ActionType = 42;
+        if (scenario == "save-owner") save.CommandTransactionId = 99;
+        if (scenario == "missing-attributes") composition.ActionAttribute = null;
+        Assert.Equal(valid, BuilderCommandCompletion.Validate(request, transaction) == null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Completion_restores_captured_tenant_and_preserves_prior_identity_even_on_error(bool fail)
+    {
+        var original = ServerContext.Instance.CurrnetClientIdentity;
+        IClientIdentity prior = new AppClientIdentity { CurrentUserDataBaseName = "OtherTenant", UserId = 9 };
+        var context = new AgentToolContext {
+            ConnectionString = "Server=example.invalid;Database=TenantDB_WORKFLOW13;Integrated Security=True",
+            DatabaseName = "TenantDB_WORKFLOW13", UserId = 15814, CompanyId = 6059, DataSourceId = 2111,
+            UserSessionId = "test-session", LoginUserType = 2
+        };
+        try
+        {
+            ServerContext.OverrideThreadIdentity(prior);
+            int Read()
+            {
+                var identity = Assert.IsType<AppClientIdentity>(ServerContext.Instance.CurrnetClientIdentity);
+                Assert.Equal(context.ConnectionString, identity.CurrentUserDbConnectionString);
+                Assert.Equal(context.DatabaseName, identity.CurrentUserDataBaseName);
+                Assert.Equal(context.UserId, identity.UserId);
+                Assert.Equal(context.CompanyId, identity.CurrentWorkingCompanyId);
+                Assert.Equal(context.DataSourceId, identity.DataSourceId);
+                Assert.Equal(context.UserSessionId, identity.SessionId);
+                Assert.Equal(context.LoginUserType, identity.CurrentLoginUserType);
+                if (fail) throw new InvalidOperationException("read failed");
+                return 1;
+            }
+            if (fail) Assert.Throws<InvalidOperationException>(() => BuilderCommandCompletion.WithTenantContext(context, Read));
+            else Assert.Equal(1, BuilderCommandCompletion.WithTenantContext(context, Read));
+            Assert.Same(prior, ServerContext.Instance.CurrnetClientIdentity);
+        }
+        finally { ServerContext.OverrideThreadIdentity(original); }
+    }
+
+    [Fact]
+    public void Missing_captured_context_never_falls_back_to_another_tenant()
+    {
+        var invoked = false;
+        Assert.Throws<InvalidOperationException>(() => BuilderCommandCompletion.WithTenantContext(new AgentToolContext(), () => invoked = true));
+        Assert.False(invoked);
+    }
+
+    [Fact]
+    public void Latest_composition_handoff_retains_the_full_active_goal()
+    {
+        var goal = GenerateRequest + "\n- Then create a composition command, \"Generate Inser SQL and Save\", "
+            + "which includes the 2 commands, \"Generate one entity data insert query\" and a \"save\".";
+        var handoff = "Transferred from Workflow Builder Agent.\nOriginal user request:\n" + Request
+            + "\nFlow-tree: Complete this branch only.\n\nGoal:\n- " + goal
+            + "\n\nDecisions already made:\n- Routed to App Builder Agent.";
+        var requirement = BuilderCommandCompletion.Parse(new[] { new JObject { ["role"] = "user", ["content"] = handoff } });
+        Assert.NotNull(requirement);
+        Assert.Equal(89, requirement.ActionType);
+        Assert.Equal("Generate Inser SQL and Save", requirement.CompositionName);
+        Assert.True(requirement.RequiresSave);
+    }
 
     [Theory]
     [InlineData("valid", true)]

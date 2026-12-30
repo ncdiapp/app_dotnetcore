@@ -21,6 +21,8 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <None Include="..\AppAI.Web\AgentStarterSeeds\app-configurator\commands-knowledge.md"
+          Link="AgentStarterSeeds\app-configurator\commands-knowledge.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

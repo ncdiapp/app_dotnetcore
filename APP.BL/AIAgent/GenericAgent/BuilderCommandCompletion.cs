@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using APP.Components.Dto;
 using APP.Components.EntityDto;
+using APP.Framework;
+using APP.Framework.Plugin;
 using Newtonsoft.Json.Linq;
 
 namespace App.BL.AIAgent.GenericAgent
@@ -10,7 +13,8 @@ namespace App.BL.AIAgent.GenericAgent
     internal static class BuilderCommandCompletion
     {
         internal sealed record Requirement(string TransactionName, string CommandName, string FieldName,
-            int ActionType = 42, string TableNameField = null, string JsonArrayField = null);
+            int ActionType = 42, string TableNameField = null, string JsonArrayField = null,
+            string CompositionName = null, bool RequiresSave = false);
 
         internal static Requirement Parse(IEnumerable<JObject> messages)
         {
@@ -31,6 +35,9 @@ namespace App.BL.AIAgent.GenericAgent
             var transaction = Regex.Match(text, @"master[\s-]+detail\s+transaction\s+(?:""(?<name>[^""]+)""|`(?<name>[^`]+)`|(?<name>\w+))", RegexOptions.IgnoreCase);
             var command = Regex.Match(text, "create\\s+(?:or\\s+update\\s+)?(?:the\\s+)?command\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase);
             if (!transaction.Success || !command.Success) return null;
+            var composition = Regex.Match(text, @"\bcreate\s+(?:the\s+|a\s+)?composition(?:\s+command)?\s*,?\s*[""`](?<name>[^""`]+)[""`]", RegexOptions.IgnoreCase);
+            var compositionName = composition.Success ? composition.Groups["name"].Value : null;
+            var requiresSave = composition.Success && Regex.IsMatch(text.Substring(composition.Index + composition.Length), @"\bsave\b", RegexOptions.IgnoreCase);
             if (Regex.IsMatch(text, @"Generate Table Upsert SQL From Json Array", RegexOptions.IgnoreCase))
             {
                 var table = Regex.Match(text, @"Table name input:\s*field binding to\s+[`""*]*(\w+)", RegexOptions.IgnoreCase);
@@ -38,11 +45,12 @@ namespace App.BL.AIAgent.GenericAgent
                 var output = Regex.Match(text, @"SQL output:\s*[`""*]*(\w+)", RegexOptions.IgnoreCase);
                 return table.Success && json.Success && output.Success
                     ? new(transaction.Groups["name"].Value, command.Groups[1].Value, output.Groups[1].Value,
-                        89, table.Groups[1].Value, json.Groups[1].Value) : null;
+                        89, table.Groups[1].Value, json.Groups[1].Value, compositionName, requiresSave) : null;
             }
             var field = Regex.Match(text, @"record['’]s\s+(\w+)\s+field", RegexOptions.IgnoreCase);
             return transaction.Success && command.Success && field.Success
-                ? new(transaction.Groups["name"].Value, command.Groups[1].Value, field.Groups[1].Value) : null;
+                ? new(transaction.Groups["name"].Value, command.Groups[1].Value, field.Groups[1].Value,
+                    CompositionName: compositionName, RequiresSave: requiresSave) : null;
         }
 
         internal static string Validate(Requirement request, AppTransactionExDto transaction)
@@ -72,34 +80,88 @@ namespace App.BL.AIAgent.GenericAgent
                     || !fields.Any(f => f.Id != null && Convert.ToInt32(f.Id) == settings.ResultFieldId))
                     return "The saved command must belong to this transaction and use Generate Table Upsert SQL From Json Array (89) "
                         + "with the actual requested table-name, JSON-array and SQL-output field bindings. Correct it and read it back without executing SQL.";
-                return null;
+                return ValidateComposition(request, transaction, command);
             }
             if (command.Id == null || command.ActionType != 42 || !fields.Any(f =>
                 string.Equals(command.NotificationMessage?.Trim(), $"[TF_{f.Id}_{f.DataBaseFieldName}]", StringComparison.Ordinal)))
                 return "The saved command must use Execute SQL (42) and the actual requested field sqlToken alone. Correct it and verify without executing SQL.";
+            return ValidateComposition(request, transaction, command);
+        }
+
+        private static string ValidateComposition(Requirement request, AppTransactionExDto transaction, AppProjectWorkFlowActionExDto command)
+        {
+            if (string.IsNullOrWhiteSpace(request.CompositionName)) return null;
+            var compositions = transaction.CommandActionList.Where(c =>
+                string.Equals(c.Name, request.CompositionName, StringComparison.OrdinalIgnoreCase)).ToList();
+            const string error = "The requested Composition must be saved uniquely on this transaction with actual local command references "
+                + "in the requested order (generation command, then Save (49) when requested). Verify owner, type, child IDs and Sort; "
+                + "children must run unconditionally and stop on error. Read back without executing the commands.";
+            if (compositions.Count != 1) return error;
+            var composition = compositions[0];
+            var children = composition.ActionAttribute?.ChildActionList?.OrderBy(c => c?.Sort ?? 0).ToList();
+            if (composition.Id == null || composition.ActionType != 200
+                || composition.CommandTransactionId != Convert.ToInt32(transaction.Id)
+                || composition.ActionAttribute?.IsBatchCommand == true
+                || children == null || children.Count != (request.RequiresSave ? 2 : 1)
+                || children.Any(c => c == null || !c.Sort.HasValue || !c.CommandId.HasValue
+                    || c.ExternalTransactionId.HasValue || !string.IsNullOrEmpty(c.ExternalTransactionRId)
+                    || string.IsNullOrWhiteSpace(c.CommandDisplay) || c.IsSkip || c.PredictValue.HasValue
+                    || c.IsBatchCommand || c.IsGoToNextCommandWithError == true)
+                || children.Select(c => c.Sort).Distinct().Count() != children.Count
+                || children[0].CommandId != Convert.ToInt32(command.Id)) return error;
+            if (request.RequiresSave)
+            {
+                var saves = transaction.CommandActionList.Where(c => c.Id != null
+                    && Convert.ToInt32(c.Id) == children[1].CommandId).ToList();
+                if (saves.Count != 1 || saves[0].ActionType != 49
+                    || saves[0].CommandTransactionId != Convert.ToInt32(transaction.Id)) return error;
+            }
             return null;
         }
 
         // Read saved metadata only. Never execute the configured SQL as a completion check.
-        internal static (Requirement Request, AppTransactionExDto Transaction, string Error) Check(string skillKey, IEnumerable<JObject> messages)
+        internal static (Requirement Request, AppTransactionExDto Transaction, string Error) Check(string skillKey, IEnumerable<JObject> messages, AgentToolContext context)
         {
             if (!BuilderCommandCapabilities.Applies(skillKey)) return (null, null, null);
             var request = Parse(messages);
             if (request == null) return (null, null, null);
             try
             {
-                var matches = AppTransactionBL.RetrieveAllAppTransactionDto(false)
-                    .Where(t => string.Equals(t.TransactionName, request.TransactionName, StringComparison.OrdinalIgnoreCase)).ToList();
-                AppTransactionExDto transaction = null;
-                if (matches.Count == 1)
+                return WithTenantContext(context, () =>
                 {
-                    var id = Convert.ToInt32(matches[0].Id);
-                    AppCacheManagerBL.RefreshOnetHierarchyTranscation(id);
-                    transaction = AppTransactionBL.GetHierarchyTranscationFromDatabase(id);
-                }
-                return (request, transaction, Validate(request, transaction));
+                    var matches = AppTransactionBL.RetrieveAllAppTransactionDto(false)
+                        .Where(t => string.Equals(t.TransactionName, request.TransactionName, StringComparison.OrdinalIgnoreCase)).ToList();
+                    AppTransactionExDto transaction = null;
+                    if (matches.Count == 1)
+                    {
+                        var id = Convert.ToInt32(matches[0].Id);
+                        AppCacheManagerBL.RefreshOnetHierarchyTranscation(id);
+                        transaction = AppTransactionBL.GetHierarchyTranscationFromDatabase(id);
+                    }
+                    return (request, transaction, Validate(request, transaction));
+                });
             }
             catch (Exception ex) { return (request, null, "Cannot verify saved transaction/command metadata: " + ex.Message); }
+        }
+
+        internal static T WithTenantContext<T>(AgentToolContext context, Func<T> read)
+        {
+            if (context == null || string.IsNullOrWhiteSpace(context.ConnectionString) || string.IsNullOrWhiteSpace(context.DatabaseName)
+                || context.UserId <= 0 || context.CompanyId <= 0)
+                throw new InvalidOperationException("The captured agent tenant context is required for completion verification.");
+            var previous = ServerContext.Instance.CurrnetClientIdentity;
+            try
+            {
+                ServerContext.OverrideThreadIdentity(new AppClientIdentity
+                {
+                    UserId = context.UserId, CurrentWorkingCompanyId = context.CompanyId,
+                    CurrentUserDbConnectionString = context.ConnectionString, CurrentUserDataBaseName = context.DatabaseName,
+                    SessionId = context.UserSessionId, DataSourceId = context.DataSourceId,
+                    CurrentLoginUserType = context.LoginUserType
+                });
+                return read();
+            }
+            finally { ServerContext.OverrideThreadIdentity(previous); }
         }
     }
 }

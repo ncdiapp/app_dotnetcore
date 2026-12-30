@@ -123,6 +123,8 @@ namespace App.BL.AIAgent.GenericAgent
 
         public static byte[] ReadDefaultSourceBytes(string skillKey, string relativePath, int companyId)
         {
+            // A shared starter can be read before its owning agent has ever opened a chat.
+            EnsureStarterRoot(skillKey, companyId);
             var full = ResolveStarter(skillKey, relativePath, companyId);
             if (!File.Exists(full))
                 throw new FileNotFoundException("Default Source File not found.", relativePath);
