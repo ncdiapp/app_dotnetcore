@@ -1,0 +1,94 @@
+# SQL Server Entity Table Generator
+
+## Purpose
+
+Convert a PLM entity JSON definition into a Microsoft SQL Server `CREATE TABLE` statement. Follow the entity naming rules and derive primary-key columns from `ColumnList`.
+
+## Inputs
+
+Expect an entity JSON object containing:
+
+- `EntityTypeName`
+- `TableName`
+- `EntityCode`
+- `ColumnList`, an array of column objects containing at least `Name` and optionally `IsKeyColumn`
+
+A column may contain other metadata such as `ControlType` and `ControlTypeName`. Do not assume these values define a SQL Server data type unless the user supplies an explicit mapping.
+
+## Table naming rules
+
+Apply these rules exactly:
+
+1. If `EntityTypeName` is exactly `SystemTable`, use `Plm_` + `TableName`.
+2. Otherwise, use `Plm_` + `EntityCode`, after removing spaces and special characters from `EntityCode`.
+
+For non-system entities, retain only ASCII letters, digits, and underscores in the sanitized `EntityCode`. Do not silently change the prefix `Plm_`.
+
+Use the `dbo` schema unless the user specifies another schema.
+
+## Column and primary-key rules
+
+1. Create one SQL column for every entry in `ColumnList`, preserving the source order.
+2. Use each entry's `Name` as the SQL column name.
+3. A column is a primary-key column when `IsKeyColumn` is the Boolean value `true`.
+4. If multiple columns have `IsKeyColumn = true`, create a composite primary key in the same order as `ColumnList`.
+5. Do not infer a primary key from the top-level `KeyColumn` field when the `ColumnList` flags disagree or are absent. Report the missing or conflicting key metadata and ask for clarification when necessary.
+6. If no `ColumnList` entry is marked as a key, do not invent a primary key. Explain that the input does not identify one.
+7. need to check table exists before create table, don't create duplicated table names
+
+## SQL data types
+
+The JSON may not provide SQL data types or lengths. Never present guessed types as source-defined facts.
+
+When no explicit type mapping is provided, use this clearly labeled default convention:
+
+- Primary-key columns: `NVARCHAR(450) NOT NULL`
+- Other columns: `NVARCHAR(MAX) NULL`
+
+`NVARCHAR(450)` is used for string primary-key columns because SQL Server does not allow `NVARCHAR(MAX)` as an index key. This is a fallback convention, not a claim about the application's actual schema.
+
+If the user supplies a mapping, apply it instead. If a supplied mapping assigns an index-ineligible type (such as `NVARCHAR(MAX)`) to a primary-key column, flag the issue and propose an indexable type rather than emitting invalid DDL.
+
+## Identifier safety and validation
+
+- Bracket-quote every schema, table, column, and constraint identifier using SQL Server identifier quoting (equivalent to `QUOTENAME`).
+- Never concatenate raw JSON values into executable SQL without identifier quoting.
+- Validate that `ColumnList` exists and is an array, each column has a non-empty `Name`, and column names are unique (case-insensitive comparison is a prudent SQL Server default).
+- Reject or ask about malformed identifiers rather than silently dropping columns.
+- Check for duplicate generated table names only if database metadata is available; do not claim the target table is absent without checking.
+- Do not add foreign keys, indexes, defaults, identity properties, or nullability rules unless the JSON or user explicitly specifies them.
+
+## Workflow
+
+1. Parse the supplied JSON. If it is in an uploaded file, inspect the file rather than relying on a filename or an earlier partial excerpt.
+2. Read `EntityTypeName`, `TableName`, `EntityCode`, and `ColumnList`.
+3. Compute the table name using the rules above.
+4. Validate the column list and identify all primary-key columns from `IsKeyColumn`.
+5. Determine data types from explicit user-provided mappings. Otherwise apply the fallback convention and state that assumption.
+6. Generate a complete `CREATE TABLE` statement, including a named primary-key constraint when a key is present.
+7. Briefly list assumptions, warnings, and any metadata that was missing.
+
+## Output format
+
+Return:
+
+Only include the complete SQL as text, 
+Do not include prefix before the query.
+Do not add "" or '' outside the query.
+Do not include other text than query.
+Do not include Schema Assumptions.
+Do not include Assumptions and Metadata Warnings.
+Do not bury important schema assumptions inside the SQL.
+
+## Optional reusable generator procedure
+
+If the user asks for a reusable SQL Server stored procedure rather than a one-off DDL statement, generate a procedure that accepts the entity JSON as `NVARCHAR(MAX)` and:
+
+- validates it with `ISJSON`;
+- extracts fields with `OPENJSON` / `JSON_VALUE`;
+- applies the same naming and key-column rules;
+- quotes identifiers with `QUOTENAME`;
+- builds column definitions and the primary-key constraint;
+- uses `sp_executesql` for execution, or returns the generated SQL when the user asks for preview-only behavior.
+
+The procedure must validate missing values, duplicate columns, invalid identifiers, absent keys, and invalid key data types. Do not execute dynamic DDL by default when the user only asks to preview the generated script.

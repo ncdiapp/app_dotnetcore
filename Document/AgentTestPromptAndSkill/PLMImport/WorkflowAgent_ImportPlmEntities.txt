@@ -1,0 +1,888 @@
+------------------------------------------------------------------------------------------------------
+1. Import All Entity Ids and basic info, it will be the base of loop.
+------------------------------------------------------------------------------------------------------
+
+I need to import all PLM entity basic info into a app table "Plm_EntityList" from plm api.
+
+all PLM API need to set api header parameter:	
+ IntergrationAccessToken=OEbI7z3bvrkeqa4wUzhxKgmDSDxHTC3jaDlmr2wSZpE=
+
+We have this APIs from PLM:
+
+Get all PLM data source Entity basic info, returns an object array.
+http://localhost/PlmAg/webapi/DataExchange/GetAllEntityList
+
+
+
+
+------------------------------------------------------------------------------------------------------
+2. Create Workflow： Create One Entity Table from PLM Entity Metadata API, By entityId
+------------------------------------------------------------------------------------------------------
+
+   2.1 Create Skill "sql-server-entity-table-generator"
+
+   2.2
+
+	Create and fully configure Workflow "2.2 Create One Entity Table".
+
+	Input: entityId, default 4.
+	Tasks: Call API → Save → Prompt AI LLM → Save → Execute SQL.
+
+	Task 1:
+	GET http://localhost/PlmAg/webapi/Metadata/Entity/{entityId}
+	Header: IntergrationAccessToken=OEbI7z3bvrkeqa4wUzhxKgmDSDxHTC3jaDlmr2wSZpE=
+	Bind the path parameter to the workflow's entityId input.
+	Map the entire response JSON ($) to the current workflow instance's Description.
+
+	Task 3 — Prompt AI LLM:
+	Find the saved skill named "SQL Server Entity Table Generator" and insert its actual Skill token into LlmPrompt.PromptTemplate.
+	Include the actual Description field token as the metadata input.
+	Generate only SQL Server CREATE TABLE SQL.
+	Save the result to UserDefinedField1 and preserve Description.
+
+	Task 5:
+	Set NotificationMessage to the actual UserDefinedField1 SQL field token alone, so the generated SQL executes against the app database.
+
+	Use real task types and complete all bindings. Do not use ApiTableImport, Composition substitutes or SELECT 1 placeholders.
+	Verify the saved API → Save → LLM → Save → SQL pipeline. Save without running it.
+
+-------------------------------------------------------------------------------------------------------------------
+
+
+
+------------------------------------------------------------------------------------------------------
+3. Create All Entity Tables
+------------------------------------------------------------------------------------------------------
+
+------------------------------------------------------------------------------------------------------
+  3.1 Create All Entity Tables (Initial Run)
+------------------------------------------------------------------------------------------------------
+
+  Create and fully configure a workflow "3.1 Create All Entity Tables".
+
+	1. Iterate over each row in dbo.Plm_EntityList___PLM_GetAllEntityList, using EntityID as the loop key.
+	2. For each key, call the existing child workflow named "2.2 Create One Entity Table". Find it by name and resolve its actual workflow and root command IDs.
+	3. Map the loop key to the child workflow's EntityId input field, not its workflow record ID.
+	4. Continue with the next entity if the child workflow fails. Log each EntityID, whether its child workflow succeeded or failed, and any error details.
+
+	Complete and verify all saved settings and bindings. Save without running.
+	If the named child workflow is missing or ambiguous, ask me to clarify.
+   
+
+-------------------------------------------------------------------------------------------------------
+  3.2 Build a Entity Import Key Data Table [PlmImportQuery_EntityTable] with this query 
+      (Query write by AI like chatgpt)
+	  
+	 *** Need to replace {workflowId_CreateOneEntityTable}
+	     with the actual workflowid of "Create Entity Table from PLM Metadata" ***
+  
+  
+  SELECT
+    JSON_VALUE(Description, '$.EntityId') AS EntityId,
+    Description AS EntityMetaData,
+    UserDefinedField1 AS QueryCreateTable,
+    CAST('' AS NVARCHAR(MAX)) AS QueryInsertData
+   INTO PlmImportQuery_EntityTable
+	FROM AppWorkflowAutomation
+	WHERE WorkflowTransactionId = {workflowId_CreateOneEntityTable}
+  GO
+	
+	IF COL_LENGTH('dbo.PlmImportQuery_EntityTable', 'EntityCode') IS NULL
+		ALTER TABLE dbo.PlmImportQuery_EntityTable ADD EntityCode NVARCHAR(MAX) NULL;
+
+	IF COL_LENGTH('dbo.PlmImportQuery_EntityTable', 'Description') IS NULL
+		ALTER TABLE dbo.PlmImportQuery_EntityTable ADD [Description] NVARCHAR(MAX) NULL;
+
+	IF COL_LENGTH('dbo.PlmImportQuery_EntityTable', 'EntityType') IS NULL
+		ALTER TABLE dbo.PlmImportQuery_EntityTable ADD EntityType INT NULL;
+
+	IF COL_LENGTH('dbo.PlmImportQuery_EntityTable', 'SysTableName') IS NULL
+		ALTER TABLE dbo.PlmImportQuery_EntityTable ADD SysTableName NVARCHAR(MAX) NULL;
+
+	IF COL_LENGTH('dbo.PlmImportQuery_EntityTable', 'IsRelationEntity') IS NULL
+		ALTER TABLE dbo.PlmImportQuery_EntityTable ADD IsRelationEntity BIT NULL;
+
+	IF COL_LENGTH('dbo.PlmImportQuery_EntityTable', 'MasterEntityID') IS NULL
+		ALTER TABLE dbo.PlmImportQuery_EntityTable ADD MasterEntityID INT NULL;
+
+	IF COL_LENGTH('dbo.PlmImportQuery_EntityTable', 'ChildEntityID') IS NULL
+		ALTER TABLE dbo.PlmImportQuery_EntityTable ADD ChildEntityID INT NULL;
+	
+	IF COL_LENGTH('dbo.PlmImportQuery_EntityTable', 'EntityDataCollection') IS NULL
+		ALTER TABLE dbo.PlmImportQuery_EntityTable ADD EntityDataCollection NVARCHAR(MAX) NULL;
+		
+	IF COL_LENGTH('dbo.PlmImportQuery_EntityTable', 'ImportToTableName') IS NULL
+		ALTER TABLE dbo.PlmImportQuery_EntityTable ADD ImportToTableName NVARCHAR(400) NULL;
+	GO
+	
+	
+	;WITH Numbers AS
+	(
+		SELECT TOP (4000)
+			ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n
+		FROM sys.all_objects AS a
+		CROSS JOIN sys.all_objects AS b
+	)
+	UPDATE t
+	SET ImportToTableName = N'Plm_' + x.BaseName
+	OUTPUT inserted.EntityId,
+		   deleted.ImportToTableName AS OldTableName,
+		   inserted.ImportToTableName AS NewTableName
+	FROM dbo.PlmImportQuery_EntityTable AS t
+	CROSS APPLY (VALUES
+		(CASE WHEN ISJSON(t.EntityMetaData) = 1
+			  THEN t.EntityMetaData ELSE N'{}' END)
+	) AS j(JsonText)
+	CROSS APPLY (VALUES
+		(JSON_VALUE(j.JsonText, '$.EntityTypeName'),
+		 JSON_VALUE(j.JsonText, '$.TableName'),
+		 JSON_VALUE(j.JsonText, '$.EntityCode'))
+	) AS m(EntityTypeName, TableName, EntityCode)
+	CROSS APPLY (VALUES
+		(CASE
+			WHEN m.EntityTypeName COLLATE Latin1_General_100_BIN2 = N'SystemTable'
+				 AND DATALENGTH(m.EntityTypeName) = DATALENGTH(N'SystemTable')
+			THEN m.TableName
+			ELSE
+				(SELECT SUBSTRING(m.EntityCode, n.n, 1) AS [text()]
+				 FROM Numbers AS n
+				 WHERE n.n <= LEN(m.EntityCode)
+				   AND SUBSTRING(m.EntityCode, n.n, 1)
+					   COLLATE Latin1_General_100_BIN2 LIKE N'[A-Za-z0-9_]'
+				 ORDER BY n.n
+				 FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)')
+		 END)
+	) AS x(BaseName)
+	WHERE NULLIF(m.EntityTypeName, N'') IS NOT NULL
+	  AND NULLIF(x.BaseName, N'') IS NOT NULL
+	  AND DATALENGTH(N'Plm_' + x.BaseName) <= 256;
+	GO
+	
+	
+	
+	UPDATE T
+	SET
+		T.EntityCode = S.EntityCode,
+		T.[Description] = S.[Description],
+		T.EntityType = S.EntityType,
+		T.SysTableName = S.SysTableName,
+		T.IsRelationEntity = S.IsRelationEntity,
+		T.MasterEntityID = S.MasterEntityID,
+		T.ChildEntityID = S.ChildEntityID
+	FROM PlmImportQuery_EntityTable T
+	INNER JOIN Plm_EntityList___PLM_GetAllEntityList S
+		ON T.EntityId = CAST(S.EntityID AS NVARCHAR(50));
+	GO	
+-------------------------------------------------------------------------------------------------------
+
+use this query to check: 
+
+select * from PlmImportQuery_EntityTable
+		where QueryCreateTable not like 'IF OBJECT_ID%' 
+		 and QueryCreateTable not like 'IF NOT EXISTS%'
+	 
+
+If some tables creation were failed, we can try 3.3 to fix, loop from here until all entity tables are created.
+
+
+
+------------------------------------------------------------------------------------------------------
+  3.3 Retry and Fix Failed Entity on 3.1
+------------------------------------------------------------------------------------------------------
+
+
+   Create a workflow.
+   1. Create an iteration Task base on this query (you can create a dataset from this query):
+      select * from PlmImportQuery_EntityTable
+		where 
+		and QueryCreateTable not like 'IF OBJECT_ID%' 
+		 and QueryCreateTable not like 'IF NOT EXISTS%'
+   2. Inside the iteration loop, Use the EntityId as the loop key, do this:
+        take the loop key entityid as input parameter, Call child workflow (Id:2246 Name: "Create One Plm Entity Table"), 
+	   (mapping the input loop key entityid to the workflow #2246's EntityId Field.
+
+
+------------------------------------------------------------------------------------------------------
+  3.4 Merge fixed query into Result Table [PlmImportQuery_EntityTable] 
+      (Query write by AI like chatgpt)
+  
+  
+  MERGE INTO PlmImportQuery_EntityTable AS Target
+	USING
+	(
+		SELECT
+			UserDefinedField1 AS EntityId,
+			UserDefinedField2 AS EntityMetaData,
+			UserDefinedField3 AS QueryCreateTable,
+			CAST('' AS NVARCHAR(MAX)) AS QueryInsertData
+		FROM AppWorkflowAutomation
+		WHERE WorkflowTransactionId = 2246
+		  AND WorkflowAutomationId > 460
+	) AS Source
+	ON Target.EntityId = Source.EntityId
+
+	WHEN MATCHED THEN
+		UPDATE SET
+			Target.EntityMetaData = Source.EntityMetaData,
+			Target.QueryCreateTable = Source.QueryCreateTable;
+
+------------------------------------------------------------------------------------------------------
+
+4. Import all Entity Tables data
+
+------------------------------------------------------------------------------------------------------
+  
+  4.1 Build Child Workflow: import one entity data collection JSON to temp table
+------------------------------------------------------------------------------------------------------
+      
+	I need a Workflow， Wokrflow name: 4.1 Import One PLM Entity DataCollection To Json， which will do:
+	For a given PLM entityid as a imput parameter, stored on UserDefinedField1, 
+	Task 1. calls the PLM API of Entity DataCollection, and then stores the full JSON response text on the Workflow's UserDefinedField2
+	Task 2. Update Table PlmImportQuery_EntityTable by current entityid, set the PlmImportQuery_EntityTable.EntityDataCollection = UserDefinedField2
+
+	all PLM API need to set api header parameter:
+	 IntergrationAccessToken=OEbI7z3bvrkeqa4wUzhxKgmDSDxHTC3jaDlmr2wSZpE=
+
+	We have this API from PLM:
+
+	Get Entity DataCollection by entityid (the entityid is the path parameter), returns one JSON Array.
+	http://localhost/PlmAg/webapi/DataCollection/Entity/4
+	where 4 is the entityid.
+
+	Use Call API (dump whole JSON to a text field UserDefinedField1). Do not use ApiTableImport.
+
+------------------------------------------------------------------------------------------------------
+  4.2 Build Workflow to import all entity data collection JSON to temp table
+------------------------------------------------------------------------------------------------------
+  
+  *** need to replace the workflow id 2250 with the actual id of "Wokrflow name: 4.1 Import One PLM Entity DataCollection To Json"
+
+   Create a workflow.
+   1. Create an iteration Task to Loop each row's EntityId on table [PlmImportQuery_EntityTable], 
+      The iteration task should use a new dataset with this query: 
+	    select * from PlmImportQuery_EntityTable where EntityDataCollection is null or EntityDataCollection = ''
+   2. Inside the iteration loop, Use the EntityId as the loop key, do this:
+       take the loop key entityid as input parameter, Call child workflow (Id:2250 Name: "4.1 Import One PLM Entity DataCollection To Json"), 
+	   (mapping the input loop key entityid to the workflow (id: 2250) UserDefinedField1 field
+    
+
+
+
+
+------------------------------------------------------------------------------------------------------
+  4.5 Execute Entity Table Insert Query
+  ------------------------------------------------------------------------------------------------------
+   4.5.1
+      Create or reuse the Master-Detail transaction PlmImportQuery_EntityTable, rooted in the existing table dbo.PlmImportQuery_EntityTable.		
+		Create the command "Generate one entity data insert query":
+		- Action Type: Generate Table Upsert SQL From Json Array (89).
+		- Table name input: field binding to ImportToTableName.
+		- JSON array input: field binding to EntityDataCollection.
+		- SQL output: QueryInsertData.
+		- Resolve and use the actual transaction field IDs.
+		Save the transaction and command configuration. Read back and verify the command’s owning transaction, ActionType Generate Table Upsert SQL From Json Array (89), 
+		and all three bindings. Verify configuration without executing the generated SQL.
+		
+		Then create a composition command, "Generate Inser SQL and Save", which includes the 2 commands, "Generate one entity data insert query" and a "save".
+		
+------------------------------------------------------------------------------------------------------
+
+  4.5.2
+     Create the Workflow "4.5.2 Generate All Entity Table Insert Query".
+
+	Create a new DataSet using exactly:
+	select * from PlmImportQuery_EntityTable
+	where QueryInsertData is null or QueryInsertData = ''
+
+	Add an Iteration task that processes all DataSet rows at runtime, using EntityId as its key.
+
+	Inside the loop, load the existing record of transaction "PlmImportQuery_EntityTable" by EntityId and call its existing command "Generate Inser SQL and Save". Resolve the transaction and command by name.
+	
+
+	Save, validate and publish the Workflow to the menu. Do not run it.  
+------------------------------------------------------------------------------------------------------
+   4.5.3
+      Create or reuse the Master-Detail transaction "PlmImportQuery_EntityTable", using the existing table dbo.PlmImportQuery_EntityTable as its root unit.
+
+		Include EntityId as the record key and QueryInsertData as a transaction field.
+
+		On this transaction, create the command "Execute one entity data insert query":
+		- Action Type: Execute SQL.
+		- SQL source: the current record's QueryInsertData field, referenced using its actual transaction field token.
+		- Load the existing record before executing the command.
+
+		Save and verify the transaction and command configuration. Do not execute the SQL.
+   
+------------------------------------------------------------------------------------------------------
+
+  4.5.4
+     Create the Workflow "4.5.4 Execute All Entity Table Insert Query".
+
+	Create a new DataSet using exactly:
+	select * from PlmImportQuery_EntityTable
+	where QueryInsertData is not null and QueryInsertData <> ''
+
+	Add an Iteration task that processes all DataSet rows at runtime, using EntityId as its key.
+
+	Inside the loop, load the existing record of transaction "PlmImportQuery_EntityTable" by EntityId and call its existing command "Execute one entity data insert query". Resolve the transaction and command by name.
+
+	Save, validate and publish the Workflow to the menu. Do not run it.  
+	
+-------------------------------------------------------------------------------------------------------------	
+	
+5. Import Entity Relation Table Data
+	
+	
+-------------------------------------------------------------------------------------------------------------
+	5.1 /*
+	      We use AI created a json query, which: 
+		  1. take entityid as input parameter, read one record of json on [PlmImportQuery_EntityTable].[EntityMetaData].
+		  2. Create Entity Relation Tables
+		  3. Insert Relation Mapping Data.
+		  
+		  @EntityId = current iteration key; NULL processes all saved metadata.
+		  @Apply = 0 validates/previews using temporary tables only; 1 creates/inserts.
+		  System relations: create missing tables from MappingEntities, then import MappingData.
+		  User relations: process the EntityType=6 entity's own relation, resolved by RelationEntityId.
+		  Reuse its saved ImportToTableName and physical types; NEVER create a user relation table.
+		  Insert missing tuples only. Supported existing keys: NVARCHAR and integral SQL types.
+		*/
+
+----------------------------------------------------------------------------------------------------------	
+        
+		
+		Create or reuse the Master-Detail transaction "PlmImportQuery_EntityTable", using the existing table dbo.PlmImportQuery_EntityTable as its root unit.
+
+		Include EntityId as the record key.
+
+		On this transaction, create the command "Import Entity Relation Data From MetaData":
+		- Action Type: Execute SQL.
+		- SQL Query: 			
+			
+			SET NOCOUNT ON;
+			DECLARE @EntityId nvarchar(4000) = [TF_xxxx_EntityId];
+			DECLARE @Apply bit = 1;
+
+
+			IF @EntityId IS NOT NULL AND
+			   (SELECT COUNT_BIG(*) FROM dbo.PlmImportQuery_EntityTable WHERE EntityId = @EntityId) = 0
+				THROW 51000, N'EntityId must identify exactly one saved metadata row.', 1;
+			IF EXISTS (SELECT 1 FROM dbo.PlmImportQuery_EntityTable
+					   WHERE (@EntityId IS NULL OR EntityId = @EntityId)
+						 AND ISNULL(ISJSON(EntityMetaData), 0) <> 1)
+				THROW 51000, N'Invalid EntityMetaData JSON.', 1;
+			IF EXISTS (SELECT EntityId FROM dbo.PlmImportQuery_EntityTable WHERE EntityType=6 GROUP BY EntityId HAVING COUNT(*)<>1)
+				THROW 51000, N'User relation EntityId catalogue is ambiguous.', 1;
+			IF EXISTS (SELECT ImportToTableName FROM dbo.PlmImportQuery_EntityTable WHERE EntityType=6
+					   GROUP BY ImportToTableName HAVING COUNT(*)>1)
+				THROW 51000, N'Multiple user relation entities share one target; resolve the catalogue collision first.', 1;
+			-- An association's own MappingData is authoritative. Do not import its copies on endpoint entities.
+			IF EXISTS
+			(
+				SELECT 1 FROM dbo.PlmImportQuery_EntityTable e
+				WHERE e.EntityType=6 AND (@EntityId IS NULL OR e.EntityId=@EntityId)
+				  AND (SELECT COUNT(*) FROM OPENJSON(e.EntityMetaData, '$.Relations') r
+					   WHERE JSON_VALUE(r.value, '$.Source')=N'User_Defined_Relation'
+						 AND JSON_VALUE(r.value, '$.RelationEntityId')=e.EntityId)<>1
+			)
+				THROW 51000, N'Each selected EntityType=6 entity must have exactly one own relation matched by RelationEntityId.', 1;
+
+			DECLARE @Relations table
+			(
+				RowNo int IDENTITY PRIMARY KEY,
+				EntityId nvarchar(4000),
+				RelationName nvarchar(4000),
+				Definition nvarchar(max),
+				SavedTarget nvarchar(4000)
+			);
+			INSERT @Relations(EntityId, RelationName, Definition, SavedTarget)
+			SELECT e.EntityId, r.[key], r.value,
+				   CASE WHEN JSON_VALUE(r.value, '$.Source')=N'User_Defined_Relation' THEN e.ImportToTableName END
+			FROM dbo.PlmImportQuery_EntityTable e
+			CROSS APPLY OPENJSON(e.EntityMetaData, '$.Relations') r
+			WHERE (@EntityId IS NULL OR e.EntityId = @EntityId)
+			  AND r.type = 5
+			  AND (JSON_VALUE(r.value, '$.Source') = N'System_Defined_Relation'
+				   OR (JSON_VALUE(r.value, '$.Source') = N'User_Defined_Relation'
+					   AND e.EntityType=6 AND JSON_VALUE(r.value, '$.RelationEntityId')=e.EntityId));
+
+			DECLARE @Log table
+			(
+				EntityId nvarchar(4000), RelationName nvarchar(4000), Source nvarchar(100),
+				TargetTable nvarchar(260), TableExisted bit,
+				DistinctSourceRows bigint, MissingRows bigint, InsertedRows bigint
+			);
+			DECLARE @Cols table (Ordinal int, Code nvarchar(4000), SqlType nvarchar(100), MaxBytes int, CollationName sysname NULL);
+			DECLARE @Id nvarchar(4000), @Name nvarchar(4000), @Def nvarchar(max),
+					@SavedTarget nvarchar(4000), @Source nvarchar(100),
+					@Entities nvarchar(max), @Data nvarchar(max), @Table sysname,
+					@Qualified nvarchar(260), @ObjectId int, @N int, @KeyLen int,
+					@ColumnList nvarchar(max), @Declarations nvarchar(max),
+					@With nvarchar(max), @Projection nvarchar(max), @Predicate nvarchar(max),
+					@Invalid nvarchar(max), @Sql nvarchar(max), @Create nvarchar(max),
+					@Count bigint, @Missing bigint, @Inserted bigint, @Existed bit,
+					@OwnTransaction bit = CASE WHEN @@TRANCOUNT = 0 THEN 1 ELSE 0 END,
+					@LockResult int, @Resource nvarchar(255), @Error nvarchar(2048);
+
+			DECLARE relations CURSOR LOCAL FAST_FORWARD FOR
+				SELECT EntityId, RelationName, Definition, SavedTarget FROM @Relations ORDER BY RelationName, EntityId, RowNo;
+
+			BEGIN TRY
+				IF @Apply = 1
+				BEGIN
+					IF @OwnTransaction = 1 BEGIN TRANSACTION;
+					ELSE SAVE TRANSACTION PlmRelationImport;
+				END;
+				OPEN relations;
+				FETCH NEXT FROM relations INTO @Id, @Name, @Def, @SavedTarget;
+				WHILE @@FETCH_STATUS = 0
+				BEGIN
+					SET @Source=JSON_VALUE(@Def, '$.Source');
+					IF @Source=N'User_Defined_Relation'
+					BEGIN
+						-- SavedTarget comes only from the matched EntityType=6 catalogue row.
+						IF @SavedTarget IS NULL OR LEN(@SavedTarget)=0 OR DATALENGTH(@SavedTarget)>256
+							THROW 51000, N'User relation requires a valid saved ImportToTableName; no fallback naming is allowed.', 1;
+						SET @Table=CONVERT(sysname, @SavedTarget);
+					END
+					ELSE
+					BEGIN
+						IF LEN(@Name)>124 OR @Name=N''
+						   OR @Name COLLATE Latin1_General_100_BIN2 LIKE N'%[^A-Za-z0-9_]%'
+							THROW 51000, N'Unsupported system relation name (ASCII letters/digits/underscore; max 124).', 1;
+						SET @Table = N'Plm_' + @Name;
+						IF EXISTS (SELECT 1 FROM dbo.PlmImportQuery_EntityTable WHERE EntityType=6 AND ImportToTableName=@Table)
+							THROW 51000, N'System relation target collides with a user relation target.', 1;
+					END;
+					SET @Qualified = N'dbo.' + QUOTENAME(@Table);
+					IF (SELECT COUNT(*) FROM OPENJSON(@Def) WHERE [key] = N'MappingEntities' AND type = 4) <> 1
+					   OR (SELECT COUNT(*) FROM OPENJSON(@Def) WHERE [key] = N'MappingData' AND type = 4) <> 1
+						THROW 51000, N'MappingEntities and MappingData must each be one JSON array.', 1;
+					SET @Entities = JSON_QUERY(@Def, '$.MappingEntities');
+					SET @Data = JSON_QUERY(@Def, '$.MappingData');
+					IF EXISTS (SELECT 1 FROM OPENJSON(@Entities) WHERE type <> 5)
+						THROW 51000, N'MappingEntities entries must be objects.', 1;
+					DELETE @Cols;
+					INSERT @Cols(Ordinal, Code)
+					SELECT CONVERT(int, [key]), JSON_VALUE(value, '$.EntityCode') FROM OPENJSON(@Entities);
+					SET @N = (SELECT COUNT(*) FROM @Cols);
+					IF @N < 2 OR @N > 16
+						THROW 51000, N'Expected between 2 and 16 mapping entities.', 1;
+					IF EXISTS (SELECT 1 FROM @Cols WHERE Code IS NULL OR LEN(Code)=0 OR DATALENGTH(Code)>256)
+					   OR EXISTS (SELECT Code FROM @Cols GROUP BY Code HAVING COUNT(*) > 1)
+						THROW 51000, N'Mapping entity codes must be unique SQL column names, at most 128 characters.', 1;
+					-- NVARCHAR: 450 characters total keeps the clustered PK within 900 bytes.
+					SET @KeyLen = 450 / @N;
+					UPDATE @Cols SET SqlType=N'nvarchar('+CONVERT(nvarchar(10),@KeyLen)+N')', MaxBytes=@KeyLen*2,
+									 CollationName=CONVERT(sysname,DATABASEPROPERTYEX(DB_NAME(),'Collation'));
+					IF EXISTS (SELECT 1 FROM OPENJSON(@Data) WHERE type <> 5)
+						THROW 51000, N'MappingData entries must be objects.', 1;
+					IF EXISTS
+					(
+						SELECT 1 FROM OPENJSON(@Data) d
+						WHERE (SELECT COUNT(*) FROM OPENJSON(d.value)) <> @N
+						   OR EXISTS
+							  (SELECT 1 FROM OPENJSON(d.value) p
+							   WHERE p.type NOT IN (1, 2) OR NOT EXISTS
+									 (SELECT 1 FROM @Cols c
+									  WHERE c.Code COLLATE Latin1_General_100_BIN2 = p.[key] COLLATE Latin1_General_100_BIN2))
+						   OR EXISTS (SELECT p.[key] FROM OPENJSON(d.value) p GROUP BY p.[key] HAVING COUNT(*) > 1)
+					)
+						THROW 51000, N'Each mapping row must have exactly one non-null string/number for each mapping entity.', 1;
+
+					IF @Apply = 1
+					BEGIN
+						SET @Resource = N'PlmRelation:' + @Table;
+						EXEC @LockResult = sys.sp_getapplock @Resource = @Resource,
+							@LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 30000;
+						IF @LockResult < 0 THROW 51000, N'Could not acquire relation import lock.', 1;
+					END;
+					SET @ObjectId = OBJECT_ID(@Qualified, N'U');
+					SET @Existed = CASE WHEN @ObjectId IS NULL THEN 0 ELSE 1 END;
+					IF @ObjectId IS NULL AND @Source=N'User_Defined_Relation'
+						THROW 51000, N'The saved user relation target is missing. Repair the Workflow/catalogue; no replacement table will be created.', 1;
+					IF OBJECT_ID(@Qualified) IS NOT NULL AND @ObjectId IS NULL
+						THROW 51000, N'Target name is occupied by a non-table object.', 1;
+					IF @ObjectId IS NOT NULL
+					BEGIN
+						-- Never change an existing table or guess conversions for incompatible keys.
+						IF (SELECT COUNT(*) FROM sys.columns WHERE object_id = @ObjectId) <> @N
+						   OR EXISTS
+						   (
+							   SELECT 1 FROM @Cols x LEFT JOIN sys.columns c
+								 ON c.object_id = @ObjectId AND c.name COLLATE DATABASE_DEFAULT = x.Code
+							   WHERE c.column_id IS NULL OR c.system_type_id NOT IN (231,48,52,56,127)
+								  OR c.user_type_id <> c.system_type_id OR c.max_length=-1
+								  OR c.is_nullable = 1 OR c.is_computed = 1
+						   )
+						   OR (SELECT COUNT(*) FROM sys.indexes i JOIN sys.index_columns ic
+							   ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+							   WHERE i.object_id = @ObjectId AND i.is_primary_key = 1
+								 AND i.is_disabled = 0 AND ic.key_ordinal > 0) <> @N
+							THROW 51000, N'Existing table must have matching NVARCHAR/integer columns and full composite primary key.', 1;
+						UPDATE x SET SqlType=CASE c.system_type_id
+									 WHEN 231 THEN N'nvarchar('+CONVERT(nvarchar(10),c.max_length/2)+N')'
+									 WHEN 48 THEN N'tinyint' WHEN 52 THEN N'smallint'
+									 WHEN 56 THEN N'int' WHEN 127 THEN N'bigint' END,
+									 MaxBytes=c.max_length, CollationName=c.collation_name
+						FROM @Cols x JOIN sys.columns c
+						  ON c.object_id=@ObjectId AND c.name COLLATE DATABASE_DEFAULT=x.Code;
+					END;
+					SELECT
+						@ColumnList = STRING_AGG(CONVERT(nvarchar(max), QUOTENAME(Code)), N',') WITHIN GROUP (ORDER BY Ordinal),
+						@Declarations = STRING_AGG(CONVERT(nvarchar(max), QUOTENAME(Code)+N' '+SqlType
+										 +CASE WHEN CollationName IS NULL THEN N'' ELSE N' COLLATE '+CollationName END+N' NOT NULL'), N',') WITHIN GROUP (ORDER BY Ordinal),
+						@With = STRING_AGG(CONVERT(nvarchar(max), QUOTENAME(Code)+N' nvarchar(max) ''$."'
+										 +REPLACE(STRING_ESCAPE(Code,'json'),N'''',N'''''')+N'"'''), N',') WITHIN GROUP (ORDER BY Ordinal),
+						@Projection = STRING_AGG(CONVERT(nvarchar(max), N'TRY_CONVERT('+SqlType+N','+QUOTENAME(Code)+N')'
+										 +CASE WHEN CollationName IS NULL THEN N'' ELSE N' COLLATE '+CollationName END
+										 +N' AS '+QUOTENAME(Code)), N',') WITHIN GROUP (ORDER BY Ordinal),
+						@Predicate = STRING_AGG(CONVERT(nvarchar(max), N't.'+QUOTENAME(Code)+N'=s.'+QUOTENAME(Code)), N' AND ') WITHIN GROUP (ORDER BY Ordinal),
+						@Invalid = STRING_AGG(CONVERT(nvarchar(max), QUOTENAME(Code)+N' IS NULL OR LEN(LTRIM(RTRIM('+QUOTENAME(Code)+N')))=0 OR '
+										 +CASE WHEN CollationName IS NOT NULL THEN N'DATALENGTH('+QUOTENAME(Code)+N')>'+CONVERT(nvarchar(10),MaxBytes)
+											   ELSE N'TRY_CONVERT('+SqlType+N','+QUOTENAME(Code)+N') IS NULL' END), N' OR ') WITHIN GROUP (ORDER BY Ordinal)
+					FROM @Cols;
+					SET @Create = N'CREATE TABLE ' + @Qualified + N' (' + @Declarations
+								+ N', PRIMARY KEY CLUSTERED (' + @ColumnList + N'));';
+					-- Parse at MAX length first; validate before narrowing to bounded key types.
+					-- JSON is always passed as a parameter, never interpolated into SQL text.
+					SET @Sql = N'
+			SELECT * INTO #Parsed FROM OPENJSON(@Json) WITH (' + @With + N');
+			IF EXISTS (SELECT 1 FROM #Parsed WHERE ' + @Invalid + N')
+				THROW 51000, N''Empty/null/oversized key or invalid integer; no truncation allowed.'', 1;
+			SELECT DISTINCT ' + @Projection + N' INTO #Keys FROM #Parsed;
+			SELECT @SourceCount=COUNT_BIG(*) FROM #Keys;
+			SET @InsertedCount=0;
+			' + CASE WHEN @Existed = 1 THEN
+				N'SELECT @MissingCount=COUNT_BIG(*) FROM #Keys s WHERE NOT EXISTS
+				  (SELECT 1 FROM ' + @Qualified + N' t WITH (UPDLOCK,HOLDLOCK) WHERE ' + @Predicate + N');'
+				ELSE N'SET @MissingCount=@SourceCount;' END + N'
+			IF @DoApply=1
+			BEGIN
+				' + CASE WHEN @Existed = 0 THEN @Create ELSE N'' END + N'
+				INSERT ' + @Qualified + N' (' + @ColumnList + N')
+				SELECT ' + @ColumnList + N' FROM #Keys s
+				WHERE NOT EXISTS (SELECT 1 FROM ' + @Qualified + N' t WITH (UPDLOCK,HOLDLOCK) WHERE ' + @Predicate + N');
+				SET @InsertedCount=@@ROWCOUNT;
+			END;';
+					-- For an absent target, preview must not compile references to that table.
+					IF @Apply = 0 AND @Existed = 0
+						SET @Sql = LEFT(@Sql, CHARINDEX(N'IF @DoApply=1', @Sql) - 1);
+					EXEC sys.sp_executesql @Sql,
+						N'@Json nvarchar(max),@DoApply bit,@SourceCount bigint OUTPUT,@MissingCount bigint OUTPUT,@InsertedCount bigint OUTPUT',
+						@Json = @Data, @DoApply = @Apply, @SourceCount = @Count OUTPUT,
+						@MissingCount = @Missing OUTPUT, @InsertedCount = @Inserted OUTPUT;
+					INSERT @Log VALUES (@Id, @Name, @Source, @Qualified, @Existed, @Count, @Missing, @Inserted);
+					FETCH NEXT FROM relations INTO @Id, @Name, @Def, @SavedTarget;
+				END;
+				CLOSE relations;
+				DEALLOCATE relations;
+				IF @Apply = 1 AND @OwnTransaction = 1 COMMIT TRANSACTION;
+			END TRY
+			BEGIN CATCH
+				IF CURSOR_STATUS('local', 'relations') >= 0 CLOSE relations;
+				IF CURSOR_STATUS('local', 'relations') >= -1 DEALLOCATE relations;
+				IF @Apply = 1
+				BEGIN
+					IF @OwnTransaction = 1 AND XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+					ELSE IF @OwnTransaction = 0 AND XACT_STATE() = 1 ROLLBACK TRANSACTION PlmRelationImport;
+					-- A doomed ambient transaction must be rolled back by its owner.
+				END;
+				SET @Error = LEFT(CONCAT(N'EntityId=', @Id, N'; Relation=', @Name, N'; ', ERROR_MESSAGE()), 2048);
+				THROW 51000, @Error, 1;
+			END CATCH;
+			SELECT EntityId, RelationName, Source, TargetTable, TableExisted,
+				   DistinctSourceRows, MissingRows, InsertedRows, @Apply AS Applied
+			FROM @Log ORDER BY RelationName, EntityId;
+
+		  
+		- at the begining of the query, we have: DECLARE @EntityId nvarchar(4000) = [TF_xxxx_EntityId]; Need to replace [TF_xxxx_EntityId] with the Actual EntityId TransacitonField Token.  
+		- Load the existing record before executing the command.
+		
+		Save and verify the transaction and command configuration. Do not execute the SQL.
+		
+-------------------------------------------------------------------------------------------------------------
+    5.2
+	Create the Workflow "5.2 Import All Entity Relation Data From MetaData".
+
+	Create a new DataSet using exactly:
+	select * from PlmImportQuery_EntityTable
+	where EntityMetaData is not null and EntityMetaData <> ''
+
+	Add an Iteration task that processes all DataSet rows at runtime, using EntityId as its key.
+
+	Inside the loop, load the existing record of transaction "PlmImportQuery_EntityTable" by EntityId and call its existing command "Import Entity Relation Data From MetaData". Resolve the transaction and command by name.
+
+	Save, validate and publish the Workflow to the menu. Do not run it.  
+-------------------------------------------------------------------------------------------------------------
+
+6. Create APP Entities From PlmImportQuery_EntityTable
+
+-------------------------------------------------------------------------------------------------------------
+	Ask on workflow Agent:
+	
+	User:
+	
+		we have imported PLM entity json data into table PlmImportQuery_EntityTable, and imported real entity table data into Plm_ tables.
+		can we use query to create appentityinfo for each plm entity? don't change any workflow or transaciton, 
+		only analyze the PlmImportQuery_EntityTable and the imported entity tables, and give me the answer.
+		
+		
+		
+		-1. Populate AppEntityInfo ONLY for Entities with Existing Physical Plm_* Tables, and only for PlmImportQuery_EntityTable.Entitytype in (1,4)	
+		
+		-2. PlmImportQuery_EntityTable.EntityMetaData contains ColumnList. 
+		  we need to consider the column's properties: IsKeyColumn, IsUsedByDropdownList.
+		  The column with {"IsKeyColumn": true}: should be set as AppEntityInfo.IdentityField
+		  The column with  {"IsUsedByDropdownList": true} or does not have the property IsUsedByDropdownList,are "display columns": should be set as AppEntityInfo.DisplayFiled1,2,3 depends on the total number of these columns.
+		  But the column with ("IsKeyColumn": true) should not be included in "display columns"
+		  
+		  
+		-3. The fixed values on AppEntityInfo: IsSystemDefine = 0, SchemaOwner = 'dbo'; and the EntityCode should have prefix "Plm_".
+		
+		-4. The EntityType on AppEntityInfo: Important, the AppEntityInfo.EntityType is not equal to the Plm entity type (PlmImportQuery_EntityTable.EntityType).
+		     then AppEntityInfo.EntityType = 1 (system table) by default, for both PlmImportQuery_EntityTable.EntityType 1 and 4, 
+			 but if ColumnList count <= 3, we use AppEntityInfo.EntityType = 4 (simple list), and use table [AppEntitySimpleListValue] to store the each entity data item.			 
+			 in short:
+		     if PlmImportQuery_EntityTable.EntityMetaData.ColumnList columns count > 3, then AppEntityInfo.EntityType = 1	(system table)
+			 if PlmImportQuery_EntityTable.EntityMetaData.ColumnList columns count <= 3, then AppEntityInfo.EntityType = 4	(simple list),  
+		-5. if AppEntityInfo.EntityType is 4, no need to give    IdentityField, DisplayFiled1, DisplayFiled2, DisplayFiled3, and TableName
+		
+		-6. Should avoid duplicated data insert when we execute the query multiple times
+		-7. At begining of the query, you should add a IntegrationId column on AppEntityInfo table if it does not exist. during the insert query to AppEntityInfo, the IntegrationId should store the original PlmImportQuery_EntityTable.EntityId.
+		
+		  Exaple of the json ColumnList.
+		  "ColumnList": [
+			  {
+				"Name": "SizeRunId",
+				"ControlType": 2,
+				"ControlTypeName": "Text",
+				"IsKeyColumn": true,
+				"IsUsedByDropdownList": true
+			  },
+			  {
+				"Name": "SizeRunCode",
+				"ControlType": 2,
+				"ControlTypeName": "Text",
+				"IsUsedByDropdownList": true
+			  },
+			  {
+				"Name": "Description",
+				"ControlType": 2,
+				"ControlTypeName": "Text",
+				"IsUsedByDropdownList": false
+			  },
+			  {
+				"Name": "NbSize",
+				"IsUsedByDropdownList": false
+			  },...]
+			  
+			in this example, the "key" column is SizeRunId, the "display columns" are: SizeRunCode
+		 
+			result (if EntityType = 1, system table):
+				AppEntityInfo columns: EntityType: 1, IdentityField: "SizeRunId", DisplayFiled1: "SizeRunId", DisplayFiled2: "SizeRunCode", DisplayFiled3: null
+			result (if EntityType = 4, simple list):
+				AppEntityInfo columns: EntityType: 4';
+				AppEntitySimpleListValue columns (insert from the imported entity table):							
+					EntityInfoID: the AppEntityInfo Id,
+					Sort: auto increased integer
+					InternalKey: PLM original entity table item Id of the column "IsKeyColumn = true"
+					Code: the entity data item's first display column SizeRunCode value
+					Description: the entity data item's 2rd display column if exist, otherwise set as ''				
+								
+-------------------------------------------------------------------------------------------------------------	
+		
+	Agent resposne query:
+		
+		SET NOCOUNT ON;
+
+		IF NOT EXISTS (
+			SELECT 1 
+			FROM sys.columns 
+			WHERE object_id = OBJECT_ID('dbo.AppEntityInfo') 
+			  AND name = 'IntegrationId'
+		)
+		BEGIN
+			ALTER TABLE dbo.AppEntityInfo ADD IntegrationId INT NULL;
+		END;
+
+		-- =========================================================================
+		-- STEP 1: Parse Metadata into Staging Temp Table
+		-- =========================================================================
+		IF OBJECT_ID('tempdb..#ParsedEntities') IS NOT NULL DROP TABLE #ParsedEntities;
+
+		CREATE TABLE #ParsedEntities (
+			EntityId INT,
+			EntityCode NVARCHAR(100) COLLATE DATABASE_DEFAULT,
+			Description NVARCHAR(500) COLLATE DATABASE_DEFAULT,
+			ImportToTableName NVARCHAR(128) COLLATE DATABASE_DEFAULT,
+			TotalColCount INT,
+			TargetAppEntityType INT,
+			IdentityField NVARCHAR(128) COLLATE DATABASE_DEFAULT,
+			DisplayFiled1 NVARCHAR(128) COLLATE DATABASE_DEFAULT,
+			DisplayFiled2 NVARCHAR(128) COLLATE DATABASE_DEFAULT,
+			DisplayFiled3 NVARCHAR(128) COLLATE DATABASE_DEFAULT
+		);
+
+		-- RULE -1: Filter for EntityType IN (1, 4) AND matching physical Plm_* tables
+		INSERT INTO #ParsedEntities (
+			EntityId,
+			EntityCode,
+			Description,
+			ImportToTableName,
+			TotalColCount,
+			TargetAppEntityType,
+			IdentityField,
+			DisplayFiled1,
+			DisplayFiled2,
+			DisplayFiled3
+		)
+		SELECT DISTINCT
+			e.EntityId, -- RULE -7: Original PlmImportQuery_EntityTable.EntityId
+			'Plm_' + e.EntityCode,
+			e.Description,
+			e.ImportToTableName,
+			(SELECT COUNT(*) FROM OPENJSON(e.EntityMetaData, '$.ColumnList')) AS TotalColCount,
+			-- RULE -4: Column count <= 3 -> EntityType 4 (Simple List), > 3 -> EntityType 1 (System Table)
+			CASE 
+				WHEN (SELECT COUNT(*) FROM OPENJSON(e.EntityMetaData, '$.ColumnList')) <= 3 THEN 4 
+				ELSE 1 
+			END AS TargetAppEntityType,
+			-- RULE -2: IdentityField (IsKeyColumn = true)
+			(SELECT TOP 1 JSON_VALUE(c.[value], '$.Name') 
+			 FROM OPENJSON(e.EntityMetaData, '$.ColumnList') c 
+			 WHERE JSON_VALUE(c.[value], '$.IsKeyColumn') = 'true') AS IdentityField,
+			-- RULE -2: DisplayFiled1 (Excluding Key Column)
+			(SELECT JSON_VALUE(c.[value], '$.Name') 
+			 FROM OPENJSON(e.EntityMetaData, '$.ColumnList') c 
+			 WHERE (JSON_VALUE(c.[value], '$.IsKeyColumn') IS NULL OR JSON_VALUE(c.[value], '$.IsKeyColumn') = 'false' OR JSON_VALUE(c.[value], '$.IsKeyColumn') = '0')
+			   AND (JSON_VALUE(c.[value], '$.IsUsedByDropdownList') = 'true' OR JSON_VALUE(c.[value], '$.IsUsedByDropdownList') IS NULL)
+			 ORDER BY CAST(c.[key] AS INT) OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY) AS DisplayFiled1,
+			-- RULE -2: DisplayFiled2 (Excluding Key Column)
+			(SELECT JSON_VALUE(c.[value], '$.Name') 
+			 FROM OPENJSON(e.EntityMetaData, '$.ColumnList') c 
+			 WHERE (JSON_VALUE(c.[value], '$.IsKeyColumn') IS NULL OR JSON_VALUE(c.[value], '$.IsKeyColumn') = 'false' OR JSON_VALUE(c.[value], '$.IsKeyColumn') = '0')
+			   AND (JSON_VALUE(c.[value], '$.IsUsedByDropdownList') = 'true' OR JSON_VALUE(c.[value], '$.IsUsedByDropdownList') IS NULL)
+			 ORDER BY CAST(c.[key] AS INT) OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY) AS DisplayFiled2,
+			-- RULE -2: DisplayFiled3 (Excluding Key Column)
+			(SELECT JSON_VALUE(c.[value], '$.Name') 
+			 FROM OPENJSON(e.EntityMetaData, '$.ColumnList') c 
+			 WHERE (JSON_VALUE(c.[value], '$.IsKeyColumn') IS NULL OR JSON_VALUE(c.[value], '$.IsKeyColumn') = 'false' OR JSON_VALUE(c.[value], '$.IsKeyColumn') = '0')
+			   AND (JSON_VALUE(c.[value], '$.IsUsedByDropdownList') = 'true' OR JSON_VALUE(c.[value], '$.IsUsedByDropdownList') IS NULL)
+			 ORDER BY CAST(c.[key] AS INT) OFFSET 2 ROWS FETCH NEXT 1 ROWS ONLY) AS DisplayFiled3
+		FROM dbo.PlmImportQuery_EntityTable e
+		INNER JOIN INFORMATION_SCHEMA.TABLES t 
+			ON t.TABLE_SCHEMA = 'dbo' 
+		   AND t.TABLE_NAME = e.ImportToTableName COLLATE DATABASE_DEFAULT
+		WHERE e.EntityType IN (1, 4);
+
+		-- =========================================================================
+		-- STEP 2: Populate AppEntityInfo (RULE -6: Idempotent - avoids duplicate inserts)
+		-- =========================================================================
+		INSERT INTO dbo.AppEntityInfo (
+			EntityCode,
+			Description,
+			EntityType,
+			TableName,
+			IdentityField,
+			DisplayFiled1,
+			DisplayFiled2,
+			DisplayFiled3,
+			IsSystemDefine,
+			SchemaOwner,
+			IntegrationId
+		)
+		SELECT 
+			p.EntityCode,
+			p.Description,
+			p.TargetAppEntityType,
+			-- RULE -5: If EntityType = 4, set TableName, IdentityField, and DisplayFields to NULL
+			CASE WHEN p.TargetAppEntityType = 4 THEN NULL ELSE p.ImportToTableName END AS TableName,
+			CASE WHEN p.TargetAppEntityType = 4 THEN NULL ELSE p.IdentityField END AS IdentityField,
+			CASE WHEN p.TargetAppEntityType = 4 THEN NULL ELSE p.DisplayFiled1 END AS DisplayFiled1,
+			CASE WHEN p.TargetAppEntityType = 4 THEN NULL ELSE p.DisplayFiled2 END AS DisplayFiled2,
+			CASE WHEN p.TargetAppEntityType = 4 THEN NULL ELSE p.DisplayFiled3 END AS DisplayFiled3,
+			0 AS IsSystemDefine,       -- RULE -3
+			'dbo' AS SchemaOwner,       -- RULE -3
+			p.EntityId AS IntegrationId  -- RULE -7: Original PlmImportQuery_EntityTable.EntityId
+		FROM #ParsedEntities p
+		WHERE NOT EXISTS (
+			SELECT 1 
+			FROM dbo.AppEntityInfo a 
+			WHERE a.EntityCode = p.EntityCode COLLATE DATABASE_DEFAULT
+		);
+
+		-- =========================================================================
+		-- STEP 3: Populate AppEntitySimpleListValue for EntityType = 4 (Simple List)
+		-- =========================================================================
+		DECLARE @EntityInfoID INT, 
+				@TableName NVARCHAR(128), 
+				@KeyCol NVARCHAR(128), 
+				@Disp1 NVARCHAR(128), 
+				@Disp2 NVARCHAR(128),
+				@CodeExpr NVARCHAR(256),
+				@Sql NVARCHAR(MAX);
+
+		DECLARE SimpleListCursor CURSOR FOR 
+		SELECT 
+			a.EntityInfoID, 
+			p.ImportToTableName, 
+			p.IdentityField, 
+			p.DisplayFiled1, 
+			p.DisplayFiled2
+		FROM dbo.AppEntityInfo a
+		INNER JOIN #ParsedEntities p 
+			ON a.EntityCode = p.EntityCode COLLATE DATABASE_DEFAULT
+		WHERE a.EntityType = 4;
+
+		OPEN SimpleListCursor;
+		FETCH NEXT FROM SimpleListCursor INTO @EntityInfoID, @TableName, @KeyCol, @Disp1, @Disp2;
+
+		WHILE @@FETCH_STATUS = 0
+		BEGIN
+			-- Fallback Code expression to KeyCol if Disp1 is NULL
+			SET @CodeExpr = CASE WHEN @Disp1 IS NOT NULL THEN QUOTENAME(@Disp1) ELSE QUOTENAME(@KeyCol) END;
+
+			SET @Sql = N'
+			INSERT INTO dbo.AppEntitySimpleListValue (
+				EntityInfoID,
+				Sort,
+				InternalKey,
+				Code,
+				Description
+			)
+			SELECT 
+				@EntityInfoID,
+				ROW_NUMBER() OVER (ORDER BY ' + QUOTENAME(@KeyCol) + N') AS Sort,
+				CAST(' + QUOTENAME(@KeyCol) + N' AS INT) AS InternalKey,
+				ISNULL(CAST(' + @CodeExpr + N' AS NVARCHAR(100)), '''') AS Code,
+				ISNULL(CAST(' + ISNULL(QUOTENAME(@Disp2), N'''''') + N' AS NVARCHAR(500)), '''') AS Description
+			FROM dbo.' + QUOTENAME(@TableName) + N' src
+			WHERE NOT EXISTS (
+				SELECT 1 FROM dbo.AppEntitySimpleListValue s 
+				WHERE s.EntityInfoID = @EntityInfoID 
+				  AND s.InternalKey = CAST(src.' + QUOTENAME(@KeyCol) + N' AS INT)
+			);';
+
+			EXEC sp_executesql @Sql, N'@EntityInfoID INT', @EntityInfoID = @EntityInfoID;
+
+			FETCH NEXT FROM SimpleListCursor INTO @EntityInfoID, @TableName, @KeyCol, @Disp1, @Disp2;
+		END;
+
+		CLOSE SimpleListCursor;
+		DEALLOCATE SimpleListCursor;
+
+		DROP TABLE #ParsedEntities;
+
+-------------------------------------------------------------------------------------------------------------
+-------------------------------------------------------------------------------------------------------------
+-------------------------------------------------------------------------------------------------------------
+-------------------------------------------------------------------------------------------------------------
+-------------------------------------------------------------------------------------------------------------   
+
+
+http://localhost/PlmAg/webapi/Metadata/Entity/4
+http://localhost/PlmAg/webapi/DataCollection/Entity/4
+http://localhost/PlmAg/webapi/LookupItemList/Entity/4
+
+
