@@ -32,17 +32,20 @@
 ------------------------------------------------------------------------------------------------------
 	11.3
 
-	Create or reuse the Master-Detail transaction Plm_TabList___PLM_GetAllTabs, rooted in the existing table dbo.Plm_TabList___PLM_GetAllTabs.		
-		Create the command "Get one Plm Tab MetaData From API":
-		which calls the PLM API of Tab MetaData, and then stores the full JSON response text on PlmTabMetaData Field.
+	Create or reuse the Master-Detail transaction "Plm Tab Import", rooted in the existing table dbo.Plm_TabList___PLM_GetAllTabs.		
+		1. Create a command "Get one Plm Tab MetaData From API":
+		which calls the PLM API of Tab MetaData, use the transaction's TabId field map to api path parameter, and then stores the full JSON response text on PlmTabMetaData Field.
 		
 		We have this API from PLM:
-
 		Get PLM Tab MetaData by TabId (the TabId is the path parameter), returns one JSON Object.
 		http://localhost/PlmAg/webapi/Metadata/Tab/3994
 		where 3994 is the TabId.
 		
-		Then create a composition command, "Generate Inser SQL and Save", which includes the 2 commands, "Get one Plm Tab MetaData From API" and a "save".
+		all PLM API need to set api header parameter:	
+		IntergrationAccessToken=OEbI7z3bvrkeqa4wUzhxKgmDSDxHTC3jaDlmr2wSZpE=
+	 
+	 
+		2. Then create a composition command, "Get Tab MetaData and Save", which includes the 2 commands, "Get one Plm Tab MetaData From API" and a "save".
 
 ------------------------------------------------------------------------------------------------------
 	11.4
@@ -53,9 +56,9 @@
 	select * from Plm_TabList___PLM_GetAllTabs
 	where PlmTabMetaData is null or PlmTabMetaData = ''
 
-	Add an Iteration task that processes all DataSet rows at runtime, using TabId as its key.
+	Add an Iteration task that processes all DataSet rows at runtime, using the table pk as iteration key.
 
-	Inside the loop, call the workflow workflow "PlmImportQuery_EntityTable" by EntityId and call its existing command "Generate Inser SQL and Save". Resolve the transaction and command by name.
+	Inside the loop, load the existing record of transaction "Plm Tab Import" and call its existing command "Get Tab MetaData and Save". Resolve the transaction and command by name.
 	
 
 	Save, validate and publish the Workflow to the menu. Do not run it.  

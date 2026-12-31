@@ -971,13 +971,17 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
             try
             {
-                if (AppTreeListMenuBL.FindWorkflowMainMenuByTransactionId(workflowTransactionId) != null)
-                    return true; // already on Workflow Automation menu
-
                 var dto = App.BL.AppTransactionBL.GetHierarchyTranscationFromDatabase(workflowTransactionId, null);
                 if (dto == null)
                 {
                     error = "Workflow " + workflowTransactionId + " was not found.";
+                    return false;
+                }
+
+                if (ShouldDeferMenuPublication(WorkflowValidator.Validate(
+                    dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>(), WorkflowConfigPlugin.ResolveExternalCommands), false))
+                {
+                    error = "Complete Workflow task configuration (including Iteration DataSet/KEY), then validate and publish to the menu.";
                     return false;
                 }
 
@@ -1670,9 +1674,14 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 // Phase 2c: menu and Windows Scheduler. Preview only described them; they run after the user confirmed and the Workflow is saved.
                 AppCacheManagerBL.RefreshOneHierarchyTransaction(tid);
+                // Publish the completed Workflow, not the initial task scaffold.
+                var menuPublicationDeferred = ops.Any(o => string.Equals(o.Op, "publish_to_menu", StringComparison.OrdinalIgnoreCase))
+                    && ShouldDeferMenuPublication(
+                    WorkflowValidator.Validate(freshCommands, WorkflowConfigPlugin.ResolveExternalCommands),
+                    real.NewTasks.Any(t => t.ConfigurationDeferred));
                 foreach (var op in ops.Where(o => string.Equals(o.Op, "publish_to_menu", StringComparison.OrdinalIgnoreCase)))
                 {
-                    if (created.ContainsKey("__menu")) continue;
+                    if (menuPublicationDeferred) continue;
                     // Same as editor Add To Main Menu → Workflow Automation left submenu.
                     var menu = PublishWorkflowToMainMenuCore(tid, op.ApplicationId, out var menuErr);
                     if (!menu)
@@ -1741,6 +1750,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                 var nextAfterApply = listLoopPlan != null
                     ? (openHint + " " + listLoopNext)
                     : (!string.IsNullOrWhiteSpace(scaffoldNext) ? (openHint + " " + scaffoldNext) : openHint);
+                if (menuPublicationDeferred)
+                    nextAfterApply += " Menu publication is deferred until configuration is complete. "
+                        + "Create a separate business Iteration DataSet (omit dataSetId), finish configuration, "
+                        + "then call workflow_validate and workflow_publish_to_main_menu. "
+                        + "Do not create or edit the menu Search/View/DataSet yourself.";
 
                 var result = new
                 {
@@ -1748,7 +1762,11 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
                     planRef = row.PlanRef,
                     workflowTransactionId = tid,
                     stepsTotal = real.Steps.Count,
-                    steps = real.Steps.Take(MaxModelSteps).Select(s => new { s.Index, s.Op, summary = Trunc(s.Summary, MaxSummaryChars) }).ToList(),
+                    steps = real.Steps.Take(MaxModelSteps).Select(s => new { s.Index, s.Op, summary =
+                        menuPublicationDeferred && string.Equals(s.Op, "publish_to_menu", StringComparison.OrdinalIgnoreCase)
+                            ? "Deferred: publish through workflow_publish_to_main_menu after configuration is complete."
+                            : Trunc(s.Summary, MaxSummaryChars) }).ToList(),
+                    menuPublicationDeferred,
                     createdWorkflow = creating,
                     createdCommandIds = created.Where(kv => kv.Key != CreatedWorkflowKey && !IsProgressAuxKey(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value),
                     createdParameterFieldIds = created.Where(kv => kv.Key.StartsWith(WorkflowChangeApplier.ParamKeyPrefix, StringComparison.OrdinalIgnoreCase)).ToDictionary(kv => kv.Key.Substring(WorkflowChangeApplier.ParamKeyPrefix.Length), kv => kv.Value),
@@ -1798,6 +1816,9 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         }
 
         // ── helpers ────────────────────────────────────────────────────────────
+
+        internal static bool ShouldDeferMenuPublication(IEnumerable<WorkflowIssue> issues, bool hasDeferredTask)
+            => hasDeferredTask || issues.Any(i => i.Severity == "error" || i.Code == "ITERATION_LOOP_NOT_CONFIGURED");
 
         internal static bool ShouldContinueWorkflowAfterScaffold(JObject continuation, IReadOnlyList<AppProjectWorkFlowActionExDto> commands)
             => continuation != null && (continuation.Value<bool?>("workflowOwnedNext") == true

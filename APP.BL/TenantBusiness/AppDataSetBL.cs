@@ -798,6 +798,19 @@ namespace App.BL
             ValidationResult validationResult = new ValidationResult();
             aOperationCallResult.ValidationResult = validationResult;
 
+            if (!aAppDataSetExDto.IsNew && aAppDataSetExDto.Id != null)
+            {
+                var original = RetrieveOneAppDataSetExDto(aAppDataSetExDto.Id);
+                var runtimeError = WorkflowMenuConfigurationBL.ValidateDataSetUpdate(original, aAppDataSetExDto,
+                    WorkflowMenuConfigurationBL.FindRuntimeDataSetOwner);
+                if (runtimeError != null)
+                {
+                    validationResult.Items.Add(new ValidationItem(typeof(AppDataSetExDto),
+                        "Workflow_RuntimeDataSet_Protected", ValidationItemType.Error, runtimeError));
+                    return aOperationCallResult;
+                }
+            }
+
             Dictionary<string, int> dictDbObjNameAndUsageType = new Dictionary<string, int>();
 
             if (aAppDataSetExDto.QueryType.HasValue && aAppDataSetExDto.QueryType.Value == (int)EmAppDataServiceType.QueryText)

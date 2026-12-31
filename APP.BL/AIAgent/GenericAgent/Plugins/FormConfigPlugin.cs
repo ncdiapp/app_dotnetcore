@@ -660,6 +660,7 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
         [AgentTool("upsert_dataset",
             "Create or update an AppDataSet (Name, DataSourceFrom, QueryText) — required before Iteration when the KEY DataSet is an empty stub. " +
             "When the user gives the Iteration SQL explicitly, CREATE a new DataSet with exactly that SQL (omit dataSetId); " +
+            "The menu runtime Search DataSet is platform-managed: never update it for Iteration. Use a separate name such as '<Workflow name> - Iteration'. " +
             "do not list_available_datasets to reuse a similar older DataSet. " +
             "For Path A KEY lists prefer a dedicated query (e.g. SELECT v.ReferenceId FROM (VALUES (N'3981'),(N'1570')) AS v(ReferenceId)), not an empty destination-table stub. " +
             "dataSourceFrom = tenant DB id (often the Form/Workflow Transaction.DataSourceFrom, e.g. 2100). " +

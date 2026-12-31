@@ -1497,6 +1497,8 @@ namespace App.BL
                 // (same as editor Add To Main Menu) — never under Application package root.
                 if (placeUnderWorkflowAutomationMainMenu || isWorkflowAutomation)
                 {
+                    if (!ValidateWorkflowRuntimeSearch(validationResult, transactionId, (int)searchDto.Id))
+                        return aOperationCallResult;
                     var displayName = !string.IsNullOrWhiteSpace(workflowMainMenuDisplayName)
                         ? workflowMainMenuDisplayName.Trim()
                         : (!string.IsNullOrWhiteSpace(txForMenu?.TransactionName)
@@ -1553,6 +1555,8 @@ namespace App.BL
                             // Workflow Automation → always system Workflow Automation menu (Add To Main Menu).
                             if (placeUnderWorkflowAutomationMainMenu || isWorkflow)
                             {
+                                if (!ValidateWorkflowRuntimeSearch(validationResult, transactionId, dbViewDto.SearchId.Value))
+                                    return aOperationCallResult;
                                 // Do not merge "Create Search View Successfully" into the result —
                                 // Agent must report Add To Main Menu only (runtime Search is scaffolding).
                                 var displayName = !string.IsNullOrWhiteSpace(workflowMainMenuDisplayName)
@@ -1597,6 +1601,15 @@ namespace App.BL
             return aOperationCallResult;
         }
 
+
+        private static bool ValidateWorkflowRuntimeSearch(ValidationResult validation, int transactionId, int searchId)
+        {
+            var error = WorkflowMenuConfigurationBL.ValidateSavedSearch(transactionId, searchId);
+            if (error == null) return true;
+            validation.Items.Add(new ValidationItem(typeof(AppSearchExDto), "Workflow_RuntimeSearch_Invalid",
+                ValidationItemType.Error, error));
+            return false;
+        }
 
         public static OperationCallResult<AppDataSetExDto> ResetTransactionDefaultNavigationSearchDataSet(int transactionId)
         {

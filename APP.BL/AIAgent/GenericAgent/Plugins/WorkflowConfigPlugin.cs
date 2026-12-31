@@ -174,6 +174,16 @@ namespace App.BL.AIAgent.GenericAgent.Plugins
 
                 var commands = (dto.CommandActionList ?? new List<AppProjectWorkFlowActionExDto>()).ToList();
                 var issues = WorkflowValidator.Validate(commands, ResolveExternalCommands);
+                var runtimeMenu = AppTreeListMenuBL.FindWorkflowMainMenuByTransactionId(tid);
+                if (runtimeMenu != null)
+                {
+                    var runtimeError = int.TryParse(runtimeMenu.Link, out var runtimeSearchId)
+                        ? WorkflowMenuConfigurationBL.ValidateSavedSearch(tid, runtimeSearchId)
+                        : "Workflow menu does not reference a valid runtime Search.";
+                    if (runtimeError != null)
+                        issues.Add(new WorkflowIssue { Severity = "error", Code = "WORKFLOW_RUNTIME_SEARCH_INVALID",
+                            Message = runtimeError, OwnerTransactionId = tid });
+                }
                 var activePlan = WorkflowBuildApproval.Load(context);
                 if (activePlan?.ScaffoldWorkflowTransactionId == tid)
                     issues.AddRange(WorkflowPeerTransactionPlan.Validate(activePlan, commands, ResolveExternalCommands));
